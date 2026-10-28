@@ -842,6 +842,15 @@ lifecycle types, were ever wanted.
 
 Settled in the 2026-09 session.
 
+> **Mostly superseded — read "Alternation: the producer chooses" below first** (noted 2026-10). This
+> subsection assumed `choice` embedded a selector expression. Once the producer chooses, everything here
+> about selectors falls away: where the `select` lives, selector provenance and cost, the mandatory
+> `else` and don't-care, selectors as register-free `expression`s. What **still stands**: spatial
+> alternation (sum types) is a language construct, not a stdlib function, by the circuit-vs-static-
+> guarantee line below; branches need not reconverge; nesting is allowed; DAG-only. Spatial alternation
+> itself — value-level sum types and `match` — now lives with the FSM-sugar track (`fsm-sugar.md`'s
+> `enum` + `match`), scheduled after layer 2, so that `match` covers both enum tags and `choice` tags.
+
 **The `select` lives in the datatype definition, not in the function body** (confirmed 2026-09). The
 header parser sketch writes it that way —
 `h1: single(select(h0.eth.ethertype) { 0x0800 => beat1_v4; ... })` — and the alternative of matching
@@ -1641,18 +1650,22 @@ feedback path it cannot.
 ```text
 // rate-preserving, protocol-polymorphic
 map(L: lifecycle, T: interface, U: interface, op: T => U)   i: L(T) => o: L(U)
-scan(T, U, S: interface, step: last(T), S => U, S, init: null => S)   i: stream(T) => o: stream(U)
+scan(T, U, S: interface, step: last(T), S => U, S)          i: stream(T), seed: single(S) => o: stream(U)
 
-// rate-reducing, @ready_valid only (output is inherently intermittent)
-fold(T, A: interface, step: T, A => A, init: null => A)     i: stream(T) => o: single(A)
+// rate-reducing, @valid or @ready_valid (output is inherently intermittent)
+fold(T, A: interface, step: T, A => A)                      i: stream(T), seed: single(A) => o: single(A)
 regroup(in_bytes: integer, out_bytes: integer)              i: stream(beat(in)) => o: stream(beat(out))
 
 // stateful transform with an optional trailing beat
 scan_with_tail(T, U, S: interface,
                step: last(T), S => U, S,
-               tail: S => valid(U),
-               init: null => S)                             i: stream(T) => o: stream(U)
+               tail: S => valid(U))                         i: stream(T), seed: single(S) => o: stream(U)
 ```
+
+> *Updated 2026-10:* the signatures originally took `init: null => S`, which could only seed from a
+> constant; the initial state now arrives as a `single` seed port (decided 2026-09, see "State scoping"
+> below and §10 item 16). And `fold` was originally marked `@ready_valid` only, which predates `@valid`'s
+> readmission — see the correction in the next bullet. The surface syntax for all of these is still open.
 
 - **`scan` is the primitive.** `map` = scan with unit state; `fold` = scan + take-last.
 - **`step` should be Mealy** (`T, S => U, S`), not `T, A => A`. The regex processor's state is an NFA-
@@ -1669,10 +1682,14 @@ scan_with_tail(T, U, S: interface,
   - extent ⟹ a layer-2 FSM exists ⟹ its state must not advance on a non-beat cycle ⟹ `fire` is
     required ⟹ a handshake is required.
 
-  Which is also why §5 rejects `@valid`: multi-beat-with-no-handshake is exactly the excluded case, and
-  it survives only in the hand-written wrapper, where the kernel takes `enable` and no `ready`.
+  > *Corrected 2026-10.* This passage originally went on: "Which is also why §5 rejects `@valid`:
+  > multi-beat-with-no-handshake is exactly the excluded case," and "extent forces `@ready_valid`". Both
+  > predate `@valid`'s readmission (§5). `@valid` **is** a handshake — `fire = valid` — so it satisfies the
+  > interlock above; it is exactly §2's "data-dependent extent, no backpressure" regime. The correct
+  > statement: **extent forces a handshake, i.e. at least `@valid`**; `@ready_valid` is needed only where
+  > a consumer can stall.
 
-  **The implication runs one way only.** Extent forces `@ready_valid`; an all-`single` signature does
+  **The implication runs one way only.** Extent forces at least `@valid`; an all-`single` signature does
   *not* force `@pure`, since a single-beat function containing a buffer may legitimately not be
   ready — §5's own `function g()@ready_valid i1: wire, i2: wire => o: wire` is the example. So this is a
   legality constraint on `@pure`, not a derivation of the protocol.
@@ -1680,7 +1697,7 @@ scan_with_tail(T, U, S: interface,
   **Consequently the fold family is two functions with a space/time conversion between them**, not a
   spectrum of protocols. The `@pure` fold is the *vector* fold — `fold() i: single(T),
   v: single(U[s]) => o: single(T)`, everything present at once, which is the stdlib's existing
-  `combinational_vector_fold`. Anything with temporal extent, `repeat(T, n)` included, is
+  `combinational_vector_fold`. Anything with temporal extent, `repeat(T, n)` included, is `@valid` or
   `@ready_valid`. You reach the first from the second by converting time into space, which is a
   `regroup`-shaped operation — Aetherling's space-time types (§9), here as a conversion step rather
   than a third protocol.
