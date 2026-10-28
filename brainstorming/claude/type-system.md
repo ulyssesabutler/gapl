@@ -250,6 +250,53 @@ random `ready`, five seeds of 40 items, every output's sequence checked against 
 done bits never set was caught (items delivered twice). Regression: byte-identical except
 `aes/register-minimization`, the known retiming variation (same 488 registers).
 
+**Reordered (2026-10): 2d and 2e wait until after layer 2 and some real applications.** Retiming is
+designed to be invisible to source, so deferring it costs applications no rework, while building them
+tests what matters most now — whether these constructs are pleasant and expressive — and tells 2d what it
+actually needs (is pipelining each island independently enough?). Layers 1 and 3 alone only express
+block-at-a-time kernels; every NetFPGA application in the roadmap processes packets, which are streams, so
+"applications first" means **layer 2 (stage 3) next, then applications in simulation** (`sim-test`,
+unretimed Verilator, `netfpga:sim-kernel-test`), **then 2d**, with real applications as its test cases and
+layer 2's state already in view. The cost: nothing runs on hardware until 2d, since real kernels (MD5's 64
+rounds are one combinational block) cannot meet the NetFPGA clock unretimed — and 2e's hardware half waits
+with it.
+
+Meanwhile **`--retime` is refused on any design using `@valid` or `@ready_valid`**
+(`Compiler.compile`, `RetimeGuardTest`). Without the guard it silently miscompiled: `--flatten all`
+inlined islands into the protocol'd root and the retimer then retimed handshake control along with
+datapath, free to add latency at the boundary and so delay `i$$ready` relative to `i$$valid`.
+
+**The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
+
+- *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
+  edges force all inputs onto one lag and all outputs onto another — so a combinational island retimed
+  alone gets exactly one latency *L* on every input→output path, readable afterwards. But `--flatten all`
+  inlines everything into one root, islands included, and retiming must never touch a protocol'd module
+  itself, since it adds latency at module boundaries.
+- *Flattening stops at protocol'd modules.* `@pure` modules flatten as today (existing designs
+  unchanged); a protocol'd module keeps its calls, and each island's callee is flattened internally into
+  one module. The protocol'd hierarchy survives into Verilog.
+- *Retiming skips protocol'd modules* (recognisable by their `$$` ports); each island module is retimed
+  alone; a post-retiming pass reads each island's *L* into its control — `ValidDelayFunction(depth = L)`,
+  and a new `depth` on `IslandControlFunction`. Instances of one island function share one module, hence
+  one *L*. The primitive needs to know its island, e.g. by recording the island node's name at build time.
+- *`IslandControlFunction` gains a `valid` pipeline and an `enable` output.* *L* valid registers shifting on
+  `enable`; `enable` = the head item is fully delivered, or there is none; inputs are consumed
+  (`in_ready = all_valid && enable`) exactly when the pipeline advances. At depth 0 this is exactly 2c's
+  behaviour. For coercion C the pipeline lives inside the `@valid` callee, and its instance is what gets
+  frozen.
+- *The per-instance `enable` exists only after retiming*: the same pass rebuilds each `@ready_valid`
+  island's call node with one extra input, wired from its control's `enable`, emitted in Verilog as
+  `.enable(enable & …)` on that instance. `@valid` islands run every cycle and keep the inherited `enable`.
+- *Scoping proposed at the time:* hierarchical retiming modes (`--flatten none`/`recursive`) rejected for
+  protocol'd designs, since they coordinate retiming across exactly the boundaries this keeps fixed;
+  `simengine` gets no `enable` support, since it only simulates unretimed IR where islands hold no state;
+  islands are pipelined independently (retiming cannot trade registers between them — inherent in keeping
+  their boundaries). Tests: retimed variants of both `valid-channels` and `ready-valid-channels` in
+  Verilator, the `@valid` harness made latency-insensitive.
+- *Still to settle:* how retiming's graph converters honour declared combinational paths, if anything
+  protocol'd ever does get retimed.
+
 ---
 
 ## 2. The three layers

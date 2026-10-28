@@ -1,6 +1,7 @@
 package com.uabutler
 
 import com.uabutler.diagnostics.DiagnosticsException
+import com.uabutler.netlistir.builder.util.HandshakePorts
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.transformer.ConstantSimplifier
 import com.uabutler.netlistir.transformer.Flattener
@@ -186,6 +187,23 @@ object Compiler {
         }
 
         val initialNetlistModules = analysis.modules!!
+
+        // Retiming a protocol'd function would add latency at its boundary - delaying i$$ready relative to
+        // i$$valid, say - which breaks the handshake. Retiming them correctly (islands only, with their
+        // latency fed back into the control) is stage 2d of type-system.md, deferred until after layer 2.
+        if (options.retime != null) {
+            val protocolFunctions = initialNetlistModules
+                .filter { module -> (module.getInputNodes() + module.getOutputNodes()).any { HandshakePorts.isHandshakePort(it.name()) } }
+                .map { it.invocation.gaplFunctionName }
+                .distinct()
+                .sorted()
+            if (protocolFunctions.isNotEmpty()) {
+                throw InvalidCompilerOptionsException(
+                    "--retime is not yet supported for designs using @valid or @ready_valid " +
+                        "(found in: ${protocolFunctions.joinToString(", ")})"
+                )
+            }
+        }
 
         val transformedModules = Logger.run("Transformers", Logger.Level.INFO) { runNetlistTransformers(initialNetlistModules, options) }
 

@@ -175,6 +175,11 @@ runnable `gapl` binary at `compiler/build/install/gapl/bin/gapl` without buildin
   mostly implemented (full bit-array constant folding for binary/unary ops and registers) except
   `MuxFunction`/`DemuxFunction`/`PriorityFunction`, which are separately stubbed `TODO("dont wanna")`
   — so even fixing the outer crash wouldn't make this fully functional yet.
+- **`--retime` is refused on any design using `@valid` or `@ready_valid`** (`Compiler.compile` throws
+  `InvalidCompilerOptionsException` if any module has `$$` handshake ports). Retiming a protocol'd module
+  adds latency at its boundary and breaks the handshake; doing it properly (retiming only islands, feeding
+  their latency back into the control) is stage 2d in `../brainstorming/claude/type-system.md`, deferred.
+  Remove the guard only as part of that work.
 - **Hierarchical retiming has hard cross-flag constraints, driven implicitly by `--flatten`, not
   obviously by anything `--retime`-related.** Any `--flatten` mode other than `all` forces
   `Retimer.Mode.HIERARCHICAL`, which requires `--retiming-solver`/`--retiming-min-clock-period-solver`
