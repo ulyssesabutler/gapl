@@ -850,6 +850,8 @@ Settled in the 2026-09 session.
 > guarantee line below; branches need not reconverge; nesting is allowed; DAG-only. Spatial alternation
 > itself — value-level sum types and `match` — now lives with the FSM-sugar track (`fsm-sugar.md`'s
 > `enum` + `match`), scheduled after layer 2, so that `match` covers both enum tags and `choice` tags.
+> *(Updated 2026-10: matching on a lifecycle's **phases** moved into layer 2 — see §6, "Producing
+> structured output…". The enum/value form stays with the FSM-sugar track and reuses the construct.)*
 
 **The `select` lives in the datatype definition, not in the function body** (confirmed 2026-09). The
 header parser sketch writes it that way —
@@ -1109,6 +1111,26 @@ datatype frames(n: integer) of axi_beat repeat(axi_beat, n)
   stdlib function is renamed `iterate`**, a mechanical edit made when `repeat` becomes a keyword; the
   constructor keeps the name the doc uses throughout. Renaming the constructor instead (`exactly`, `times`)
   was the alternative.
+
+**Compatibility, refined (2026-10).** Purely name-based compatibility left unnamed constructor applications
+unusable — a port `infinite(packet)` had no name to declare an intermediate node with. The standard fix from
+nominal languages with generics (`List<Packet>` equals `List<Packet>`):
+
+- **Declared names are nominal**: two `seq`/`choice` datatype declarations with identical structure are
+  distinct types (likewise views);
+- **constructor applications compare structurally over their arguments**: `infinite(packet)` equals
+  `infinite(packet)` — same constructor, same named argument — so `declare d: infinite(packet)` works;
+- **the alias form is transparent**, as for interfaces: `datatype pkts of axi_beat infinite(packet)` is just
+  a name for `infinite(packet)`.
+
+**In signatures and bodies** (decided 2026-10): one `datatypeExpression` rule serves ports, datatype
+definitions, declared nodes and generic arguments — a constructor applied to datatypes, a name (interface,
+view, datatype, generic parameter), or an interface expression like `wire[8]`. A `@pure` function's ports
+must all be `single`; a function with a multi-beat port must be `@valid` or `@ready_valid`. **A multi-beat
+channel connects whole in wiring** — routed, named, passed to a call, but never `.field`/`[i]`/sliced, since
+its beats arrive over time; unpacking happens through combinators and phase `match`. That rule was judged
+too restrictive to be usable *without* `match`, which is why phase `match` moved into layer 2 (§6,
+"Producing structured output…").
 
 ### A general principle, now decided three times
 
@@ -1764,6 +1786,74 @@ retire it — kept, it would be the easy path around every check.
 Also left open: naming (`scan` / `scan_indexed`, or one `scan` whose step always receives the full position
 record).
 
+### Producing structured output, and how much the language guarantees (decided 2026-10)
+
+**The asymmetry.** On input, position is *observed*: the per-channel tracker says which phase each beat is
+in. On output it must be *constructed*: phases emitted in declared order, each beat of its phase's view,
+`last` on the right beat, the branch tag set for every `choice` — and output beats need not align with
+input beats (encapsulation adds a header beat, decapsulation drops one, a summary changes the structure
+entirely). The lifecycle constructs also split by who supplies the boundary: **data-dependent** delimiters
+(`stream`'s `last`) must be signalled by someone, while **structural** ones (`single`, `seq`'s phase
+boundaries, `repeat`'s count) follow from their components ending — and the structural ones are what a
+type system can guarantee, because a correct producer has no freedom there.
+
+**What any solution must provide**: (1) type safety — phases in order, each of the right view, `last` only
+where the datatype allows; (2) an explicit rate relationship between input and output beats, as a rate
+contract; (3) visible cost — inserting a beat means holding an input beat or stalling the input, and which
+must be obvious; (4) causality — an output phase depending on input not yet seen (a header carrying the
+body's checksum) means buffering the whole lifecycle, and that buffer is written, not hidden.
+
+**Is a guarantee always possible? Two routes, with opposite limits.**
+
+- **By construction**: combinators whose types force conforming output. Fully safe, not complete — no
+  fixed set covers output whose structure depends on data arbitrarily (encapsulation chosen by content,
+  variable-length rewrites, compression).
+- **By checking an arbitrary producer**: decidable *in principle*, which is specific to hardware. Every
+  circuit is a finite-state machine, datatypes are regular languages over beats, and transducers preserve
+  regularity — so "does this machine only ever emit sentences of that language?" reduces to regular-language
+  inclusion. Infeasible in practice: the state space is 2^(register bits).
+- **The practical middle separates safety from liveness.** Safety ("never out of order, never the wrong
+  view, never `last` misplaced") is cheap if the compiler tracks only the *output's phase* as control state
+  — typestate, as in session types — checking that each arm emitting in phase *X* emits only phases legal
+  after *X*, while data still chooses among legal branches. Liveness ("eventually reaches `last`") becomes
+  a `simengine` assertion, as rate contracts already are: hangs are debuggable, silent corruption is not.
+
+**So the language offers a ladder**, each rung trading guarantee for expressiveness, and which rung code is
+on is always visible:
+
+| rung | guarantee | covers |
+|---|---|---|
+| 1. combinators | full, static, by construction | `map`, `scan`, `fold`, concatenation, splitting, phase-aligned transforms |
+| 2. a typed **unfold** producer | static safety (output-phase typestate) + runtime liveness | arbitrary data-dependent structure |
+| 3. raw registers (`@pure` + `register`, as today) | runtime assertions only | anything a circuit can do |
+
+The recursion-schemes vocabulary names the shape: consuming a structure is a **fold** (catamorphism —
+`match` plus `scan`), producing one is an **unfold** (anamorphism — the step yields the next output element
+and next state, and the output *type* fixes what is legal next), and transforming one into another is their
+composition (a hylomorphism). Hence rung 2 is designed as a typed unfold, not an arbitrary state machine.
+Precedents are listed in §9.
+
+**Decided: layer 2 is "by construction" only.** Rung 1, with a good set of combinators, grown by working
+through the application corpus and adding combinators as each application needs them. Rung 2 is deferred
+(§10 item 22). The initial output-structure combinators, all typed and rate-explicit:
+
+- **(A) phase-aligned transform** — the output `seq` has the input's shape; each input phase maps to the
+  corresponding output phase. Rate-preserving and cheap. Covers header *rewriting* (TTL decrement, NAT,
+  MAC swap). With phase `match`, it is one step whose arms each return the matching output variant, checked
+  for correspondence.
+- **(B) concatenation** — an output `seq` built from independently produced channels
+  (`single(eth)`, `single(ipv4)`, `stream(body)` → `seq { eth; ipv4; body }`). Rate contract: one lifecycle
+  of each. A small sequencer plus backpressure on its inputs. Covers encapsulation and recombining after a
+  split. §6's `merge` with the append policy.
+- **(C) splitting**, the dual of (B) — a `seq` into separate channels per phase. With (B), the
+  split → transform → concatenate architecture (§10 item 2); with a dropped channel, decapsulation. §6's
+  positional split.
+
+**Phase `match` moves into layer 2** (previously scheduled with the FSM-sugar track, after layer 2). Without
+it `seq` is barely usable — unpacking a `seq` means the error-prone phase-numbers-by-hand code in "How
+combinators are built…" above — and (A) needs it. The value/enum form of `match` stays with the FSM-sugar
+track and reuses the same construct.
+
 ### The combinator set
 
 ```text
@@ -2279,6 +2369,23 @@ a considered design choice, and the author wants to back out of it.
 
 Confidence marked. Unverified items were recalled, not checked.
 
+**Producing typed output** (added 2026-10 for §6, "Producing structured output…"; recalled, not checked)
+- *Session types* and *typestate* (Strom & Yemini) — a process must follow a protocol of sequence, choice
+  and recursion, with the checker tracking protocol state through the program. The closest match to the
+  *output* side, and the basis of rung 2's output-phase tracking.
+- *XDuce* (Hosoya & Pierce) and *CDuce* — regular-expression types for XML: types are regular languages,
+  programs transform one to another, and the checker verifies output conformance. Milo, Suciu & Vianu,
+  "Typechecking for XML Transformers" — undecidable for general transformations, decidable for restricted
+  transducer classes: the same split as combinators versus general producers.
+- *Streaming string transducers* (Alur & Černý) — finite state plus registers transforming streams, with
+  decidable type-checking; essentially what a GAPL `@valid`/`@ready_valid` function is. Connects to the
+  symbolic-automata work below.
+- *Recursion schemes* (Meijer, Fokkinga & Paterson, "Functional Programming with Bananas, Lenses, Envelopes
+  and Barbed Wire") — fold/catamorphism for consuming, unfold/anamorphism for producing, hylomorphism for
+  transforming one structure into another.
+- *Bidirectional programming* (Boomerang lenses; Kaitai Struct's serializer) — parsing and printing from one
+  description; relevant if a datatype should yield both a parser and a deparser.
+
 **Foundational**
 - *Theory of Latency-Insensitive Design* — Carloni, McMillan, Sangiovanni-Vincentelli, TCAD 2001.
   Proves informative-event sequence invariance under stalling. **This justifies the layer-2/3 split.**
@@ -2610,6 +2717,15 @@ Ordered roughly by how much they block.
     invertible permutation. (c) fixes both and was the lean; it needs a marker scoped to byte-multiple
     `wire[N]` paths (`.data`, not `.keep`). Adding it later is non-breaking if plain numbering stays the
     default.
+21. **Anonymous functions.** *Todo, recorded 2026-10.* Combinators take function parameters (`step`, `op`),
+    and today each must be a named top-level function. Lambdas would make `map`/`scan`-style code — and
+    phase `match` arms handing beats to small transforms — much lighter. Worth designing once the
+    combinator set has settled from the application corpus.
+22. **A typed unfold producer** (rung 2 of the ladder in §6, "Producing structured output…"). *Deferred
+    2026-10: layer 2 is by-construction only.* For output whose structure depends on data in ways no
+    combinator covers: a step yielding the next output element and next state, with the compiler tracking
+    the output's phase as typestate (static safety) and `simengine` asserting liveness. Revisit when an
+    application in the corpus needs something the combinators cannot express.
 
 ---
 
