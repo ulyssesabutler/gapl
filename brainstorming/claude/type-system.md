@@ -266,6 +266,23 @@ Meanwhile **`--retime` is refused on any design using `@valid` or `@ready_valid`
 inlined islands into the protocol'd root and the retimer then retimed handshake control along with
 datapath, free to add latency at the boundary and so delay `i$$ready` relative to `i$$valid`.
 
+**Layer 2 is staged too** (decided 2026-10), each sub-stage testable on its own:
+
+| sub-stage | scope | tested by |
+|---|---|---|
+| **3a — describe & check** | all the settled grammar (`datatype` definitions, constructor keywords, the `iterate` rename, datatype expressions in ports / `declare` / generic arguments, the `datatype` parameter kind with `stage of`, generic function types, lambdas, static `if` on types); all the type checks (anchoring to the `of` base, nominal-name / structural-constructor compatibility, `@pure` ports all `single`, multi-beat ports need `@valid`/`@ready_valid`, multi-beat channels connect whole, no two bounded `stream` inputs). **No codegen**: multi-beat designs are checked, then refused | analyzer tests; byte-identical regression |
+| **3b — streams end to end** | `last` as a transmitted handshake port (`i$$last`) wired beside `valid`/`ready`; `map`, the simplest combinator (per beat, stateless, `last` riding along); its rate-contract assertion | `sim-test` stream scoreboards (random lengths, gaps, backpressure, `last` on the right beat); Verilator |
+| **3c — state** | the per-channel stage tracker and the accumulator as compiler-built components; `scan` (seed port, `last(T)` step), `fold`, `standing_scan`, `scan_with_tail`, `oneach`; rate assertions; **then `@pure` becomes combinational** — `register` leaves user code, and CMS, regex, `count-min`, `email-with-opt` are rewritten with `scan` | checksum, running sum, MD5-style padding, a standing counter; the four migrated applications must match their old behaviour |
+| **3d — `seq` and stage-generic functions** | multi-stage tracking; `map_stages` / `scan_stages` instantiating once per stage, binding `I`/`O` pairwise; the coverage check from the `stage of` bound | the Ethernet + IPv4 header parser in simulation |
+| **3e — output structure** | concatenation, splitting, probably `regroup` (MD5 over packets needs two 256-bit beats per 512-bit block); their call syntax is settled here | encapsulation, decapsulation, split → transform → recombine round-trips |
+
+3a first for 2a's reason (no hardware, every type rule fixed before codegen depends on it); 3b before 3c
+because `map` needs no position tracking, so `last` wiring is tested alone; 3c is the core, where stage 2's
+lessons apply (first-class, never retimed, lowered late); 3d generalizes 3c's tracker to several stages;
+3e is driven by the applications that need it. `register` retirement sits inside 3c, honouring "in the same
+change as `scan`" (§6) — the alternative, a separate sub-stage after 3c, would leave a window with both.
+After 3e: corpus applications in simulation, then 2d, then 2e on hardware.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
