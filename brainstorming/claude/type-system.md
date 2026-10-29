@@ -1445,6 +1445,11 @@ signals already aligned there. Both are small, and smaller still because the ela
 "per module" means per island boundary, not per gate. The single-source-of-truth objection to deriving
 in N places dissolves too, since the derivation lives in one stdlib function instantiated N times.
 
+> **Superseded (2026-10):** the lifecycle FSM and the combinators are **compiler-built components**, not
+> stdlib GAPL — computing `fire` and position needs raw `valid`/`ready`, which bodies cannot see. See "How
+> combinators are built, and how position reaches user code" in §6. The paragraph below is the original
+> reasoning.
+
 **The lifecycle FSM is a stdlib GAPL function**, not compiler-synthesised nodes. Everything it needs —
 a register for the phase, one for the branch tag, comparators, an increment, muxes — is expressible in
 GAPL, and it is parameterised by *static* properties of the datatype (phase count, which phase is the
@@ -1644,6 +1649,85 @@ counting through stalls — so it has to live where nothing stalls, in `@valid` 
 problem below — is only safe if the compiler can prove successive iterations are independent. With state
 expressed as `scan`/`fold` over an explicit lifecycle it can; with a raw `register` in a user-written
 feedback path it cannot.
+
+### How combinators are built, and how position reaches user code (decided 2026-10)
+
+**Position reaches step functions as data; combinators are compiler-built; there is no body syntax for
+querying lifecycle machinery.** The model is Kotlin's `forEach` / `forEachIndexed`: alongside a plain
+combinator, an *indexed* variant whose step receives a position record (first, last, which phase) with
+each beat. This extends the rule already recorded below — "lifecycle position reaches such functions as
+*data*, via the stdlib's existing `last(T)` and `valid(U)` record interfaces, never as control" — of
+which `scan`'s `last(T)` step argument is the smallest case.
+
+It covers every case that seemed to need bodies to see position: a **parser** gets the phase with each
+beat and branches on it; a **producer choosing a `choice` branch** returns the branch as data in its step's
+output; a **truncated lifecycle** (§10 item 19's opt-in) shows up as `last` arriving during an early phase.
+
+**Why the combinators are then compiler-built.** Something must compute position and make an accumulator
+update only on beats that transfer (`fire`) and reload its seed on a lifecycle's first beat. GAPL code
+cannot do that without seeing `valid`/`ready` — the raw-handshake syntax stage 2 chose not to build — so
+`scan`, `fold` and their indexed variants are first-class compiler components in the style of stage 2's
+handshake control (§5, "the plumbing is first-class compiler primitives, lowered late"); users' step
+functions stay ordinary `@pure` GAPL. Their state lives inside those components, so it is opaque to
+retiming — the pinning §10 item 6 asks for — and it lives in protocol'd modules, which 2d never retimes.
+
+Three options were weighed: **(a)** this; **(b)** combinators and the per-channel position tracker written
+in stdlib GAPL, needing raw `valid`/`ready` access in bodies (the "Tier 4" of "Graduated access" below);
+**(c)** the tracker compiler-built but exposed to bodies through read-only predicates ("Tier 2"), with
+combinators as stdlib GAPL on top. (c) was the first recommendation, on the grounds that parsers would need
+Tier 2 anyway; position-as-data removes that need, so (a) costs nothing extra. What (a) gives up is
+combinators as readable source — the line §6 drew below between "hardware you can read the source of" and
+"hardware conjured from a type". The call itself stays explicit and its state type stays in the signature,
+so cost is still legible where the code is written. This **supersedes §5's "the lifecycle FSM is a stdlib
+GAPL function"**.
+
+**What this gives up until `match` exists, and when checking moves to the compiler.** Before `match`, the
+indexed step receives each beat as its **base** type — the only type every phase shares — plus the phase
+as a number. Projecting is free, so every phase's view is available on every beat:
+
+```text
+// illustrative only
+function step() p: indexed(axi_beat), s: hdr => o: …, s2: hdr {
+    p.beat => project(axi_beat, eth_beat)  => declare e: eth_beat;
+    p.beat => project(axi_beat, ipv4_beat) => declare v: ipv4_beat;
+    p.phase, literal(2, 0) => equals(2) => declare in_h0: boolean;
+    in_h0, e.dst, s.dst => if_else(wire[48]) => s2.dst;   // capture dst only during h0
+}
+```
+
+So it is the **user's** responsibility to read the right view in the right phase (reading `v.src_ip`
+during `h0` silently yields Ethernet bytes), to keep phase numbers in step with the datatype (`literal(2, 0)`
+means `h0` only because `h0` is listed first; inserting a phase shifts every constant after it), and to
+cover every phase. The damage is bounded: a wrong-view read gives wrong values, never undefined hardware,
+and lifecycle tracking (`last`, resynchronization) stays correct regardless.
+
+**Once `match` exists, the position type becomes a tagged union** whose variants are the datatype's phases,
+each carrying the beat already projected to that phase's view, reachable only by matching:
+
+```text
+// illustrative only
+match p {
+    h0(e)   => { e.dst => s2.dst; }   // e: eth_beat — ipv4 fields cannot even be named here
+    h1(v)   => { v.src_ip => s2.ip; }
+    body(b) => { … }
+}
+```
+
+The compiler then checks that each arm sees only its own phase's view, that arm names match the
+datatype's phase names (so renaming or inserting a phase is a compile error, not a silent shift), and that
+every phase is covered or an explicit default is written. The hardware is unchanged — free projections, and
+`match` lowers to a phase comparison plus muxes — so this is §4's "tagged union over a shared wire budget,
+where the FSM state is the tag", made visible to the type system. **Responsibility moves to the compiler
+exactly when the indexed combinator's position type changes from the untyped record to the tagged union.**
+The producer side moves at the same point: before `match`, a step choosing a `choice` branch returns a
+branch number plus base-type data, unchecked against each other; after, it returns a variant value
+(`v4(x)`) the compiler checks.
+
+Left for when `match` lands: whether the untyped record survives as an escape hatch. The lean is to
+retire it — kept, it would be the easy path around every check.
+
+Also left open: naming (`scan` / `scan_indexed`, or one `scan` whose step always receives the full position
+record).
 
 ### The combinator set
 
@@ -1881,6 +1965,13 @@ to catch it statically already present. Until the assertion exists in `simengine
 hardware.
 
 ### Graduated access to layers 2 and 3
+
+> **Status (2026-10):** this tier list came in with the original handoff and was never itself decided.
+> Two points are now settled against it. **Tier 2 is not adopted as body syntax**: position reaches step
+> functions as data instead (see "How combinators are built…" above), so no body queries lifecycle
+> machinery. **Tier 4's examples become compiler primitives, not stdlib**: an arbiter is the
+> `merge`/`select` family, which must drive `ready`, so it is built like stage 2's handshake control.
+> Tiers 0 and 1 describe what users write; Tier 3 (guarded actions) is untouched and undecided.
 
 The tier a function occupies should be legible from its signature.
 
@@ -2414,6 +2505,9 @@ Ordered roughly by how much they block.
 14. **Field-access syntax.** The *mechanism* is settled — current-phase access only, via the phase's
     view; cross-phase carry via `scan` state; lifecycle position reaching pure functions as data through
     wrapper records (§4, §6). The concrete surface syntax is not written down.
+    **Narrowed (2026-10):** bodies never query position at all — it arrives in an indexed combinator's
+    step as data (§6, "How combinators are built…"). What remains is the position record's shape, then its
+    tagged-union form once `match` exists, and the combinator naming.
 15. **The dynamic-offset path**, deliberately deferred as a package: a stdlib `parse(START, END)` over a
     stream (§6), **length-derived `last`** (a bounded sub-lifecycle whose extent comes from a parsed
     value — Kaitai's substream, a down-counter in hardware), and **opaque variable regions** (P4's
