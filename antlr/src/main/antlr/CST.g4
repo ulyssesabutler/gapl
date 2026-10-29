@@ -20,6 +20,14 @@ Inout: 'inout';
 Integer: 'integer';
 View: 'view';
 Of: 'of';
+Datatype: 'datatype';
+Single: 'single';
+Stream: 'stream';
+Infinite: 'infinite';
+Seq: 'seq';
+Choice: 'choice';
+Repeat: 'repeat';
+Stage: 'stage';
 
 // Punctuation
 ParenL: '(';
@@ -45,6 +53,7 @@ NotEquals: '!=';
 GreaterThanEquals: '>=';
 LessThanEquals: '<=';
 Connector: '=>';
+Arrow: '->';
 Comma: ',';
 Dot: '.';
 At: '@';
@@ -58,7 +67,7 @@ WhiteSpace: [ \t\r\n]+ -> skip;
 IntLiteral: [0-9]+;
 Id: [a-zA-Z_] [a-zA-Z0-9_]*;
 
-program: (interfaceDefinition | functionDefinition)+;
+program: (interfaceDefinition | datatypeDefinition | functionDefinition)+;
 
 atom: identifier=Id parameterValues?;
 
@@ -93,7 +102,7 @@ transformer:
 ;
 
 circuitExpressionType:
-      type=expression #basicCircuitExpressionType
+      type=datatypeExpression #basicCircuitExpressionType
     | transformer transformerType=(In|Out|Inout) interfaceType=expression #transformerCircuitExpressionType
 ;
 
@@ -111,14 +120,24 @@ circuitNodeExpression:
     | ParenL circuitExpression ParenR #parenCircuitExpression
 ;
 
-parameterValues: ParenL (expression Comma)* expression? ParenR;
+parameterValues: ParenL (parameterValue Comma)* parameterValue? ParenR;
+
+// A generic argument: a value or type (a datatype expression covers both), or - for built-in combinators
+// only - a lambda whose parameters the caller names (type-system.md §6, "Stage-generic functions").
+parameterValue: lambda | datatypeExpression;
+lambda: CurlyL Id (Comma Id)* Arrow body=expression CurlyR;
 
 // TODO: Support null
 parameterDefinitionTypeInterfaceList: (expression Comma)* expression?;
 parameterDefinitionType:
       Integer #integerParameterDefinitionType
     | Interface #interfaceParameterDefinitionType
+    | Datatype (Stage Of bound=expression)? #datatypeParameterDefinitionType
     | inputs=parameterDefinitionTypeInterfaceList Connector outputs=parameterDefinitionTypeInterfaceList #functionParameterDefinitionType
+    // A function generic over named parameters (`(I: stage of D, O: stage of E) -> I => O`); the part after
+    // `->` is an ordinary function type. Only built-in combinators may declare one.
+    | ParenL parameterDefinition (Comma parameterDefinition)* ParenR Arrow
+        inputs=parameterDefinitionTypeInterfaceList Connector outputs=parameterDefinitionTypeInterfaceList #genericFunctionParameterDefinitionType
 ;
 parameterDefinition: declaredIdenfier=Id Colon type=parameterDefinitionType;
 parameterDefinitionList: ParenL (parameterDefinition Comma)* parameterDefinition? ParenR;
@@ -151,7 +170,32 @@ viewInterfaceDefinition:
 
 interfaceDefinition: aliasInterfaceDefinition | recordInterfaceDefinition | viewInterfaceDefinition;
 
-functionIO: declaredIdentifier=Id Colon interfaceType=expression;
+// Layer 2 (type-system.md §4). A datatype is a lifecycle over beats of one base interface (`of base`); a
+// bare interface where a datatype is expected means `single`. `seq` and `choice` are the braced forms.
+datatypeExpression:
+      Null #nullDatatype
+    | Single ParenL datatypeExpression ParenR #singleDatatype
+    | Stream ParenL datatypeExpression ParenR #streamDatatype
+    | Infinite ParenL datatypeExpression ParenR #infiniteDatatype
+    | Repeat ParenL datatypeExpression Comma count=expression ParenR #repeatDatatype
+    | expression #namedDatatype
+;
+
+datatypeStage: declaredIdentifier=Id Colon datatypeExpression SemiColon;
+
+datatypeBody:
+      kind=(Seq | Choice) CurlyL datatypeStage* CurlyR #compoundDatatypeBody
+    | datatypeExpression #aliasDatatypeBody
+;
+
+datatypeDefinition:
+    Datatype declaredIdentifier=Id
+    parameterDefinitionList?
+    Of base=expression
+    body=datatypeBody
+;
+
+functionIO: declaredIdentifier=Id Colon interfaceType=datatypeExpression;
 // TODO: Add null
 functionIOList:
       Null

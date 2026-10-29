@@ -49,12 +49,24 @@ class ModuleBuilder(
     // Every island any function creates, with its call site - see NodeBuilder.islands.
     private val islands = mutableListOf<Pair<Module.Invocation, SourceSpan>>()
 
+    // Each built function with a multi-beat port, and that port's span - see refuseMultiBeatDesigns.
+    private val multiBeatFunctions = linkedMapOf<String, SourceSpan>()
+
     data class Result(
         val modules: List<MutableModule>,
         val diagnostics: List<Diagnostic>,
     )
 
     fun buildAllModules(): Result {
+        // Datatype definitions are checked where they are used, so check the non-generic ones here too.
+        programContext.concreteDatatypeDefinitions.forEach {
+            try {
+                programContext.buildDefinedDatatype(it, emptyList(), emptyList(), it.span)
+            } catch (e: BuilderDiagnosticException) {
+                diagnosticsCollector.report(e.diagnostic)
+            }
+        }
+
         /* First, add all concrete modules to the set of modules. These are modules that don't have any
          * generic parameters. These modules can be built without any additional information or context. To build
          * any other module, we need to know the actual parameter values.
@@ -137,6 +149,8 @@ class ModuleBuilder(
             }
         }
 
+        refuseMultiBeatDesigns()
+
         return Result(
             modules = modules,
             diagnostics = diagnosticsCollector.diagnostics(),
@@ -160,6 +174,19 @@ class ModuleBuilder(
         nodeBuilder.buildNodesIntoModule()
         nodeSpans.putAll(nodeBuilder.nodeSpans)
         islands.addAll(nodeBuilder.islands)
+        nodeBuilder.multiBeatPorts.firstOrNull()?.let { multiBeatFunctions.putIfAbsent(instantiation.astNode.identifier.value, it) }
+    }
+
+    /*
+     * Stage 3a describes and checks multi-beat datatypes but builds no hardware for them: a multi-beat channel
+     * is built as its base's wires alone, with no `last` and no stage tracking, so it would compile to the
+     * wrong circuit. Refused once everything else is clean, so a checked design's only error is this one.
+     */
+    private fun refuseMultiBeatDesigns() {
+        if (diagnosticsCollector.diagnostics().isNotEmpty()) return
+        multiBeatFunctions.forEach { (functionName, span) ->
+            diagnosticsCollector.reportError(BuilderDiagnosticKind.MultiBeatNotYetCompiled(functionName), span)
+        }
     }
 
     /*

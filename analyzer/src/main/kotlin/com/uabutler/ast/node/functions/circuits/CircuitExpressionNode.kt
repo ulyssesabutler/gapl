@@ -4,6 +4,7 @@ import com.uabutler.ast.node.GAPLNode
 import com.uabutler.ast.node.IdentifierNode
 import com.uabutler.ast.node.InstantiationNode
 import com.uabutler.ast.node.ProtocolAnnotationNode
+import com.uabutler.ast.node.datatypes.DatatypeExpressionNode
 import com.uabutler.ast.node.functions.interfaces.InterfaceTypeNode
 import com.uabutler.ast.node.interfaces.InterfaceExpressionNode
 import com.uabutler.diagnostics.SourceSpan
@@ -29,6 +30,13 @@ data class DeclaredInterfaceCircuitExpressionNode(
     val type: InterfaceExpressionNode,
 ): CircuitNodeExpressionNode
 
+/** `declare d: infinite(packet)` - a named channel whose type is a datatype rather than an interface. */
+data class DeclaredDatatypeCircuitExpressionNode(
+    override val span: SourceSpan,
+    val identifier: IdentifierNode,
+    val datatype: DatatypeExpressionNode,
+): CircuitNodeExpressionNode
+
 data class DeclaredFunctionCircuitExpressionNode(
     override val span: SourceSpan,
     val identifier: IdentifierNode,
@@ -46,6 +54,12 @@ data class AnonymousInterfaceCircuitExpressionNode(
     override val span: SourceSpan,
     val interfaceType: InterfaceTypeNode,
     val type: InterfaceExpressionNode,
+): CircuitNodeExpressionNode
+
+// Only an intermediate in the resolver: a datatype in a declaration's type position, before it is named.
+data class AnonymousDatatypeCircuitExpressionNode(
+    override val span: SourceSpan,
+    val datatype: DatatypeExpressionNode,
 ): CircuitNodeExpressionNode
 
 data class AnonymousFunctionCircuitExpressionNode(

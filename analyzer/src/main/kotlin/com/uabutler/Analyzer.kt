@@ -87,13 +87,15 @@ object Analyzer {
                 CSTLexer.Tokens.Interface, CSTLexer.Tokens.Wire, CSTLexer.Tokens.Function, CSTLexer.Tokens.Declare,
                 CSTLexer.Tokens.If, CSTLexer.Tokens.Else, CSTLexer.Tokens.Null, CSTLexer.Tokens.True, CSTLexer.Tokens.False,
                 CSTLexer.Tokens.In, CSTLexer.Tokens.Out, CSTLexer.Tokens.Inout, CSTLexer.Tokens.Integer,
-                CSTLexer.Tokens.View, CSTLexer.Tokens.Of ->
+                CSTLexer.Tokens.View, CSTLexer.Tokens.Of, CSTLexer.Tokens.Datatype, CSTLexer.Tokens.Single,
+                CSTLexer.Tokens.Stream, CSTLexer.Tokens.Infinite, CSTLexer.Tokens.Seq, CSTLexer.Tokens.Choice,
+                CSTLexer.Tokens.Repeat, CSTLexer.Tokens.Stage ->
                     listOf(SemanticToken(SourceSpan.of(token), SemanticTokenKind.KEYWORD))
 
                 CSTLexer.Tokens.Add, CSTLexer.Tokens.Subtract, CSTLexer.Tokens.Multiply, CSTLexer.Tokens.Divide,
                 CSTLexer.Tokens.Remainder, CSTLexer.Tokens.Equals, CSTLexer.Tokens.NotEquals,
                 CSTLexer.Tokens.GreaterThanEquals, CSTLexer.Tokens.LessThanEquals, CSTLexer.Tokens.Connector,
-                CSTLexer.Tokens.LogicalAnd, CSTLexer.Tokens.LogicalOr ->
+                CSTLexer.Tokens.LogicalAnd, CSTLexer.Tokens.LogicalOr, CSTLexer.Tokens.Arrow ->
                     listOf(SemanticToken(SourceSpan.of(token), SemanticTokenKind.OPERATOR))
 
                 CSTLexer.Tokens.IntLiteral -> listOf(SemanticToken(SourceSpan.of(token), SemanticTokenKind.NUMBER))
@@ -147,7 +149,8 @@ object Analyzer {
         val diagnostics: List<Diagnostic>,
         val definitions: List<DefinitionLink>,
         val semanticTokens: List<SemanticToken>,
-        // Null when resolver diagnostics blocked netlist-building.
+        // Null whenever an error was reported - by the resolver, which blocks netlist-building, or by the
+        // builder, whose modules may then be incomplete or (a multi-beat design, refused) wrong.
         val modules: List<MutableModule>?,
     )
 
@@ -165,7 +168,9 @@ object Analyzer {
         }
         val diagnostics = analysis.diagnostics + shiftToUserSource(netlistResult.diagnostics, options)
 
-        return FullAnalysisResult(analysis.ast, diagnostics, analysis.definitions, analysis.semanticTokens, netlistResult.modules)
+        val modules = netlistResult.modules.takeIf { diagnostics.none { it.severity == Diagnostic.Severity.ERROR } }
+
+        return FullAnalysisResult(analysis.ast, diagnostics, analysis.definitions, analysis.semanticTokens, modules)
     }
 
 }

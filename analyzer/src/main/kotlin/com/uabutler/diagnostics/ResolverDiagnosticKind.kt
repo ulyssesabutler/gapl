@@ -88,6 +88,27 @@ sealed interface ResolverDiagnosticKind : DiagnosticKind {
         override val message get() = "Unknown protocol '@$name' (expected @pure, @valid or @ready_valid)"
     }
 
+    data object DatatypeNeedsDeclaration : ResolverDiagnosticKind {
+        override val message get() = "A channel typed by a datatype must be named: write `declare name: <datatype>`"
+    }
+
+    data object ChoiceNotYetSupported : ResolverDiagnosticKind {
+        override val message get() = "`choice` datatypes are not yet supported (deferred from layer 2's first implementation)"
+    }
+
+    data object GenericFunctionParameterNotAllowed : ResolverDiagnosticKind {
+        override val message get() =
+            "A generic function parameter (`(I: …) -> …`) can only be declared by a built-in combinator"
+    }
+
+    data class LambdaNotAccepted(val functionName: String) : ResolverDiagnosticKind {
+        override val message get() = "'$functionName' does not take a lambda - only built-in combinators such as map_stages do"
+    }
+
+    data class NotADatatype(val identifierText: String) : ResolverDiagnosticKind {
+        override val message get() = "'$identifierText' is not a datatype"
+    }
+
     data object ProtocolAnnotationOnNonCall : ResolverDiagnosticKind {
         override val message get() =
             "A protocol annotation here must follow a function call - at a call site it marks an island"

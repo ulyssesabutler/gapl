@@ -62,8 +62,8 @@ class InterfaceExpressionScope(
 
                     is ResolvedSymbol.Interface -> {
                         val interfaceIdentifier = identifier.toIdentifierNode()
-                        val parameterValues = atom.parameterValues()?.expression() ?: emptyList()
-                        val parameters = GenericParameterValueScope(parentScope, parameterValues).ast()
+                        val parameterValues = atom.parameterValues()?.parameterValue() ?: emptyList()
+                        val parameters = GenericParameterValueScope(parentScope, parameterValues, calleeName = null).ast()
 
                         DefinedInterfaceExpressionNode(span, interfaceIdentifier, parameters.interfaces, parameters.parameters)
                     }

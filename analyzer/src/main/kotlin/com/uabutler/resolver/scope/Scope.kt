@@ -11,6 +11,8 @@ data class DeclaredSymbol(val name: String, val token: Token)
 fun semanticTokenKind(resolved: ResolvedSymbol): SemanticTokenKind = when (resolved) {
     is ResolvedSymbol.Function -> SemanticTokenKind.FUNCTION
     is ResolvedSymbol.Interface -> SemanticTokenKind.INTERFACE
+    is ResolvedSymbol.Datatype -> SemanticTokenKind.INTERFACE
+    is ResolvedSymbol.LambdaBinder -> SemanticTokenKind.TYPE_PARAMETER
     is ResolvedSymbol.Parameter -> SemanticTokenKind.TYPE_PARAMETER
     is ResolvedSymbol.CircuitNode -> SemanticTokenKind.VARIABLE
     is ResolvedSymbol.FunctionIO -> SemanticTokenKind.PARAMETER
@@ -52,6 +54,8 @@ interface Scope {
     private fun declarationSpan(resolved: ResolvedSymbol): SourceSpan? = when (resolved) {
         is ResolvedSymbol.Function -> resolved.ctx?.let { SourceSpan.of(it) }
         is ResolvedSymbol.Interface -> SourceSpan.of(resolved.ctx)
+        is ResolvedSymbol.Datatype -> SourceSpan.of(resolved.ctx)
+        is ResolvedSymbol.LambdaBinder -> SourceSpan.of(resolved.token)
         is ResolvedSymbol.Parameter -> SourceSpan.of(resolved.ctx)
         is ResolvedSymbol.CircuitNode -> SourceSpan.of(resolved.ctx)
         is ResolvedSymbol.FunctionIO -> SourceSpan.of(resolved.ctx)

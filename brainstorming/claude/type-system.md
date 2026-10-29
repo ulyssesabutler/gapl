@@ -283,6 +283,45 @@ lessons apply (first-class, never retimed, lowered late); 3d generalizes 3c's tr
 change as `scan`" (§6) — the alternative, a separate sub-stage after 3c, would leave a window with both.
 After 3e: corpus applications in simulation, then 2d, then 2e on hardware.
 
+**3a implemented (2026-10, branch `layer3`).** Grammar, AST and resolver cover the table's row except static
+`if` on types (below). The builder resolves every datatype expression to a canonical `Datatype`
+(`netlistir/builder/util/Datatype.kt`) whose equality *is* the compatibility rule: constructor applications
+compare structurally, a declared `seq` by name and generic values, an alias is replaced by what it names,
+and `single(D)` is `D`. A beat compares by interface structure, matching layer 1 as it stands (§10 item
+18). A multi-beat channel is built as its base's wires alone — no `last`, no stage tracking — so the
+checks run on an ordinary netlist; once a design passes them, `ModuleBuilder` reports
+`MultiBeatNotYetCompiled` per function with a multi-beat port. `Analyzer.analyzeFull` now withholds its
+modules whenever any error is reported — before, only resolver errors did, so `simgen`, the interpreter and
+`netfpga:sim-kernel-test` (which check only for missing modules) would have simulated a design the builder
+had rejected. Details settled along the way:
+
+- *A bare interface passed to a `datatype` parameter is `single` of it.* The grammar cannot tell it from
+  an interface argument, so the resolver consults the callee's declared parameter kinds.
+- *Rejected:* a `null` port or channel (no beats to carry), `repeat` counts below 1, a datatype containing
+  itself, and a stage or alias body whose beats are neither the `of` base nor a view of it.
+- *"Bounded" in the two-inputs rule* means bounded and variable-length: a `stream`, a `seq` with such a
+  stage, or a `repeat` of one. A fixed-size `seq` or `repeat` delimits nothing, so it does not count.
+- *Datatypes are compared only where a multi-beat channel is involved.* Two single beats stay under
+  layer 1's wire-count check. A group with no recorded datatype (a primitive's port, a lowered call, an
+  interface-typed `declare`) counts as a single beat, so it cannot carry a multi-beat channel.
+- *Non-generic datatype definitions are checked even if unused*; generic ones, like generic functions,
+  only when instantiated.
+- *`stage` is a keyword too* (for `stage of`), and it was in use: the `@valid` helper in the 2b/2c
+  `valid-channels` / `ready-valid-channels` fixtures (sim-test and verilator-test copies), now `step`.
+
+Deferred from 3a: **static `if` on types moves to 3d**, its only consumer, because its grammar (a type test
+in a predicate) is easier to settle against real stage-generic code. Lambdas and generic function types
+parse and resolve, but every lambda is rejected (`LambdaNotAccepted`) until `map_stages` exists, and a
+generic function parameter is rejected anywhere but a built-in. **Not checked yet, because no rule exists:**
+`infinite` nested inside a bounded constructor (`stream(infinite(T))`, or a `seq` stage after an infinite
+one) is accepted although it can never end.
+
+Verified by `DatatypeDiagnosticsTest` (22 cases: accepted designs, each rejection, nominal versus
+structural compatibility, alias transparency; a refused design yields no modules). Regression against the
+pre-3a commit (with the fixture rename applied to both): `gapl-example`, every `verilator-test` fixture and
+all eight NetFPGA applications byte-identical, except `aes/register-minimization`, the known retiming
+variation (same 488 registers).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

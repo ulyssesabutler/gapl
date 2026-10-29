@@ -1,5 +1,7 @@
 package com.uabutler.verilogir.builder.creator.util
 
+import com.uabutler.netlistir.builder.util.Datatype
+import com.uabutler.netlistir.builder.util.DatatypeParameterValue
 import com.uabutler.netlistir.builder.util.FunctionInstantiationParameterValue
 import com.uabutler.netlistir.builder.util.IntegerParameterValue
 import com.uabutler.netlistir.builder.util.InterfaceStructure
@@ -97,6 +99,25 @@ object Identifier {
                 append(module(parameterValue.value))
                 append("$")
             }
+            is DatatypeParameterValue -> buildString {
+                append("d")
+                append("_")
+                append(generateDatatypeDisambiguator(parameterValue.value))
+                append("$")
+            }
+        }
+    }
+
+    private fun generateDatatypeDisambiguator(datatype: Datatype): String = when (datatype) {
+        is Datatype.Null -> "n"
+        is Datatype.Beat -> "b_${generateInterfaceDisambiguator(datatype.structure)}$"
+        is Datatype.Stream -> "s_${generateDatatypeDisambiguator(datatype.inner)}$"
+        is Datatype.Infinite -> "i_${generateDatatypeDisambiguator(datatype.inner)}$"
+        is Datatype.Repeat -> "x_${generateDatatypeDisambiguator(datatype.inner)}$${datatype.count}$"
+        is Datatype.Seq -> buildString {
+            append("q_${datatype.name}$")
+            datatype.interfaceValues.forEach { append("i_${generateInterfaceDisambiguator(it)}$") }
+            datatype.parameterValues.forEach { append("p_${generateParameterDisambiguator(it)}$") }
         }
     }
 }

@@ -3,11 +3,13 @@ package com.uabutler.netlistir.builder.util
 import com.uabutler.ast.node.FunctionInstantiationGenericParameterValueNode
 import com.uabutler.ast.node.InstantiationNode
 import com.uabutler.ast.node.ProgramNode
+import com.uabutler.ast.node.datatypes.*
 import com.uabutler.ast.node.functions.circuits.MemberAccessOperationNode
 import com.uabutler.ast.node.functions.circuits.SingleArrayAccessOperationNode
 import com.uabutler.ast.node.interfaces.*
 import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
 import com.uabutler.diagnostics.BuilderDiagnosticKind
+import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.util.PredefinedFunctionNames
 import com.uabutler.util.Protocol
@@ -248,6 +250,156 @@ class ProgramContext(program: ProgramNode) {
                 "Reached NodeBuilder with an error node (${node.message}) that should have been caught by semantic analysis - this is a compiler bug"
             )
         }
+    }
+
+    // ---- Layer 2: datatypes (type-system.md §4) ----
+
+    private val datatypeDefinitions = program.datatypes.associateBy { it.identifier.value }
+
+    /** Definitions with no generic values, so they can be checked even if nothing uses them. */
+    val concreteDatatypeDefinitions get() =
+        datatypeDefinitions.values.filter { it.genericInterfaces.isEmpty() && it.genericParameters.isEmpty() }
+
+    // Definitions being built, to reject a datatype containing itself instead of recursing forever.
+    private val datatypesInProgress = mutableSetOf<String>()
+
+    fun buildDatatypeWithContext(
+        node: DatatypeExpressionNode,
+
+        interfaceValuesContext: Map<String, InterfaceStructure>,
+        parameterValuesContext: Map<String, ParameterValue<*>>,
+    ): Datatype {
+        fun build(inner: DatatypeExpressionNode) = buildDatatypeWithContext(inner, interfaceValuesContext, parameterValuesContext)
+
+        return when (node) {
+            is NullDatatypeNode -> Datatype.Null
+            is SingleDatatypeNode -> build(node.inner)
+            is StreamDatatypeNode -> Datatype.Stream(build(node.inner))
+            is InfiniteDatatypeNode -> Datatype.Infinite(build(node.inner))
+            is RepeatDatatypeNode -> {
+                val count = StaticExpressionEvaluator.evaluateStaticExpressionWithContext(node.count, parameterValuesContext)
+                if (count < BigInteger.ONE) {
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidRepeatCount(count.toString()), node.count.span)
+                }
+                Datatype.Repeat(build(node.inner), count.intValueExact())
+            }
+            is InterfaceDatatypeNode -> {
+                val structure = buildInterfaceWithContext(node.interfaceExpression, interfaceValuesContext, parameterValuesContext)
+                val viewOf = viewLayoutOf(node.interfaceExpression, interfaceValuesContext, parameterValuesContext)?.base
+                Datatype.Beat(structure, viewOf, describeInterface(node.interfaceExpression, structure))
+            }
+            is DefinedDatatypeNode -> {
+                val name = node.identifier.value
+                val definition = datatypeDefinitions[name]
+                    ?: throw BuilderDiagnosticException(BuilderDiagnosticKind.CannotFindDatatype(name), node.span)
+                buildDefinedDatatype(
+                    definition = definition,
+                    genericInterfaceValues = node.genericInterfaces.map {
+                        buildInterfaceWithContext(it.value, interfaceValuesContext, parameterValuesContext)
+                    },
+                    genericParameterValues = node.genericParameters.map {
+                        ParameterValue.fromNode(it, this, interfaceValuesContext, parameterValuesContext)
+                    },
+                    useSpan = node.span,
+                )
+            }
+            is DatatypeParameterReferenceNode -> {
+                val name = node.identifier.value
+                (parameterValuesContext[name] as? DatatypeParameterValue)?.value
+                    ?: throw BuilderDiagnosticException(BuilderDiagnosticKind.NotADatatypeValue(name), node.span)
+            }
+            is ErrorDatatypeNode -> throw IllegalStateException(
+                "Reached NodeBuilder with an error node (${node.message}) that should have been caught by semantic analysis - this is a compiler bug"
+            )
+        }
+    }
+
+    /**
+     * A declared datatype under its generic values. An alias is transparent - the result is what it names. A
+     * `seq` is nominal. Either way every beat must be the `of` base or a view of it (the anchoring rule).
+     */
+    fun buildDefinedDatatype(
+        definition: DatatypeDefinitionNode,
+        genericInterfaceValues: List<InterfaceStructure>,
+        genericParameterValues: List<ParameterValue<*>>,
+        useSpan: SourceSpan,
+    ): Datatype {
+        val name = definition.identifier.value
+        val interfaceValues = try {
+            GenericValueMatcher.getInterfaceValues(definition.genericInterfaces, genericInterfaceValues)
+        } catch (e: GenericArityMismatchException) {
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.GenericInterfaceArityMismatch(name, e.expected, e.actual), useSpan)
+        }
+        val parameterValues = try {
+            GenericValueMatcher.getParameterValues(definition.genericParameters, genericParameterValues)
+        } catch (e: GenericArityMismatchException) {
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.GenericParameterArityMismatch(name, e.expected, e.actual), useSpan)
+        }
+
+        if (!datatypesInProgress.add(name)) {
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.RecursiveDatatype(name), useSpan)
+        }
+        try {
+            val base = buildInterfaceWithContext(definition.base, interfaceValues, parameterValues)
+
+            fun anchored(stage: String?, datatype: Datatype, span: SourceSpan): Datatype {
+                datatype.leaves().forEach { leaf ->
+                    val isAnchored = when (leaf) {
+                        is Datatype.Beat -> leaf.structure == base || leaf.viewOf == base
+                        is Datatype.Seq -> leaf.base == base
+                        else -> true
+                    }
+                    if (!isAnchored) {
+                        throw BuilderDiagnosticException(BuilderDiagnosticKind.UnanchoredDatatype(name, stage, leaf.describe()), span)
+                    }
+                }
+                return datatype
+            }
+
+            return when (val body = definition.body) {
+                is AliasDatatypeBodyNode -> anchored(
+                    stage = null,
+                    datatype = buildDatatypeWithContext(body.datatype, interfaceValues, parameterValues),
+                    span = body.span,
+                )
+                is SeqDatatypeBodyNode -> Datatype.Seq(
+                    name = name,
+                    interfaceValues = genericInterfaceValues,
+                    parameterValues = genericParameterValues,
+                    base = base,
+                    stages = body.stages.map { stage ->
+                        val datatype = buildDatatypeWithContext(stage.datatype, interfaceValues, parameterValues)
+                        stage.identifier.value to anchored(stage.identifier.value, datatype, stage.span)
+                    },
+                )
+            }
+        } finally {
+            datatypesInProgress.remove(name)
+        }
+    }
+
+    /** The wires a channel of this datatype is made of: its base. A `null` channel carries nothing. */
+    fun channelStructure(datatype: Datatype, name: String, span: SourceSpan): InterfaceStructure =
+        datatype.base ?: throw BuilderDiagnosticException(BuilderDiagnosticKind.NullChannel(name), span)
+
+    // The beats a datatype is made of: a `seq` counts as one leaf, since it was anchored when it was built.
+    private fun Datatype.leaves(): List<Datatype> = when (this) {
+        is Datatype.Stream -> inner.leaves()
+        is Datatype.Infinite -> inner.leaves()
+        is Datatype.Repeat -> inner.leaves()
+        is Datatype.Beat, is Datatype.Seq, Datatype.Null -> listOf(this)
+    }
+
+    // How an interface is written, for diagnostics.
+    private fun describeInterface(node: InterfaceExpressionNode, structure: InterfaceStructure): String = when (node) {
+        is WireInterfaceExpressionNode -> "wire"
+        is VectorInterfaceExpressionNode -> {
+            val vector = structure as VectorInterfaceStructure
+            "${describeInterface(node.vectoredInterface, vector.vectoredInterface)}[${vector.size}]"
+        }
+        is IdentifierInterfaceExpressionNode -> node.interfaceIdentifier.value
+        is DefinedInterfaceExpressionNode -> node.interfaceIdentifier.value
+        is ErrorInterfaceExpressionNode -> "?"
     }
 
     fun buildModuleInvocationDataWithContext(

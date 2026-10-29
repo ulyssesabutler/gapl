@@ -32,11 +32,11 @@
         },
         {
           "name": "storage.type.gapl",
-          "match": "\\b(interface|view|function|wire|integer)\\b"
+          "match": "\\b(interface|view|datatype|function|wire|integer)\\b"
         },
         {
           "name": "keyword.other.gapl",
-          "match": "\\b(declare|in|out|inout|of)\\b"
+          "match": "\\b(declare|in|out|inout|of|stage|single|stream|infinite|repeat|seq|choice)\\b"
         },
         {
           "name": "storage.modifier.gapl",
@@ -64,7 +64,7 @@
       "patterns": [
         {
           "name": "keyword.operator.gapl",
-          "match": "=>|==|!=|>=|<=|&&|\\|\\||[+\\-*/%]"
+          "match": "=>|->|==|!=|>=|<=|&&|\\|\\||[+\\-*/%]"
         }
       ]
     },

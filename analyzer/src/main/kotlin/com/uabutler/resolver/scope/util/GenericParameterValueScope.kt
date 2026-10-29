@@ -1,11 +1,13 @@
 package com.uabutler.resolver.scope.util
 
+import com.uabutler.ast.node.DatatypeGenericParameterValueNode
 import com.uabutler.ast.node.ErrorGenericParameterValueNode
 import com.uabutler.ast.node.FunctionInstantiationGenericParameterValueNode
 import com.uabutler.ast.node.FunctionReferenceGenericParameterValueNode
 import com.uabutler.ast.node.GenericInterfaceValueNode
 import com.uabutler.ast.node.GenericParameterValueNode
 import com.uabutler.ast.node.InstantiationNode
+import com.uabutler.ast.node.LambdaGenericParameterValueNode
 import com.uabutler.ast.node.StaticExpressionGenericParameterValueNode
 import com.uabutler.diagnostics.ResolverDiagnosticKind
 import com.uabutler.diagnostics.SourceSpan
@@ -13,16 +15,27 @@ import com.uabutler.parsers.generated.CSTParser
 import com.uabutler.resolver.scope.DeclaredSymbol
 import com.uabutler.resolver.scope.ResolvedSymbol
 import com.uabutler.resolver.scope.Scope
+import com.uabutler.resolver.scope.datatypes.DatatypeExpressionScope
 import com.uabutler.resolver.scope.interfaces.InterfaceExpressionScope
 import com.uabutler.resolver.scope.staticexpressions.StaticExpressionScope
 
+/**
+ * Generic arguments. `calleeName` is the function being instantiated, when there is one: only built-in
+ * combinators accept a lambda (type-system.md §6, "Stage-generic functions").
+ */
 class GenericParameterValueScope(
     override val parentScope: Scope,
-    val genericParameterValues: List<CSTParser.ExpressionContext>,
+    val genericParameterValues: List<CSTParser.ParameterValueContext>,
+    val calleeName: String?,
 ): Scope {
     override fun resolveLocal(name: String): ResolvedSymbol? = null
 
     override fun symbols(): List<DeclaredSymbol> = emptyList()
+
+    companion object {
+        // Built-in combinators that take a lambda. None yet: map_stages / scan_stages arrive in stage 3d.
+        val combinatorsAcceptingLambdas: Set<String> = emptySet()
+    }
 
     // Horrible, hacky bridge between the grammar's lack of caring about a parameter type and the AST very much caring.
     data class ParameterValues(
@@ -30,12 +43,28 @@ class GenericParameterValueScope(
         val parameters: List<GenericParameterValueNode>,
     )
 
-    fun ast(): ParameterValues {
-        val parameterValues = genericParameterValues.map { singleParameter(it) }
+    // The callee's declared parameter kinds, by position, when the callee is a GAPL function or datatype.
+    private val expectedKinds: List<CSTParser.ParameterDefinitionTypeContext?> by lazy {
+        val definitions = when (val callee = calleeName?.let { resolveGlobal(it) }) {
+            is ResolvedSymbol.Function -> callee.ctx?.parameterDefinitionList()
+            is ResolvedSymbol.Datatype -> callee.ctx.parameterDefinitionList()
+            else -> null
+        }
+        definitions?.parameterDefinition()?.map { it.type } ?: emptyList()
+    }
 
+    fun ast(): ParameterValues {
+        val parameterValues = genericParameterValues.mapIndexed { index, value ->
+            // A bare interface passed to a `datatype` parameter is a datatype (`single` of it), not an interface.
+            val datatype = value.datatypeExpression()
+            if (expectedKinds.getOrNull(index) is CSTParser.DatatypeParameterDefinitionTypeContext && datatype != null) {
+                DatatypeGenericParameterValueNode(SourceSpan.of(datatype), DatatypeExpressionScope(parentScope, datatype).ast()).toParameterValue()
+            } else {
+                singleParameter(value)
+            }
+        }
         val interfaces = parameterValues.mapNotNull { it.singleInterface }
         val parameters = parameterValues.mapNotNull { it.singleParameter }
-
         return ParameterValues(interfaces, parameters)
     }
 
@@ -45,8 +74,46 @@ class GenericParameterValueScope(
     )
 
     private fun GenericInterfaceValueNode.toParameterValue(): ParameterValue = ParameterValue(singleInterface = this)
-
     private fun GenericParameterValueNode.toParameterValue(): ParameterValue = ParameterValue(singleParameter = this)
+
+    private fun singleParameter(value: CSTParser.ParameterValueContext): ParameterValue {
+        value.lambda()?.let { return lambda(it).toParameterValue() }
+
+        val datatype = value.datatypeExpression()!!
+        if (datatype !is CSTParser.NamedDatatypeContext) {
+            // A datatype constructor (`stream(word)`, ...) can only be a datatype argument.
+            return DatatypeGenericParameterValueNode(SourceSpan.of(datatype), DatatypeExpressionScope(parentScope, datatype).ast()).toParameterValue()
+        }
+        return singleParameter(datatype.expression()!!)
+    }
+
+    private fun lambda(lambda: CSTParser.LambdaContext): GenericParameterValueNode {
+        val span = SourceSpan.of(lambda)
+        if (calleeName == null || calleeName !in combinatorsAcceptingLambdas) {
+            diagnostics.reportError(ResolverDiagnosticKind.LambdaNotAccepted(calleeName ?: "this"), span)
+        }
+
+        val scope = LambdaScope(parentScope, lambda.Id().map { it.symbol })
+        val body = lambda.body!!
+        val atom = (body as? CSTParser.AtomExpressionContext)?.atom()
+        val resolved = atom?.let { scope.resolve(it.identifier!!) }
+        if (atom == null || resolved !is ResolvedSymbol.Function) {
+            diagnostics.reportError(ResolverDiagnosticKind.ExpectedCircuitExpressionGotValueExpression, SourceSpan.of(body))
+            return ErrorGenericParameterValueNode(span, "a lambda's body must instantiate a function")
+        }
+
+        val parameters = GenericParameterValueScope(scope, atom.parameterValues()?.parameterValue() ?: emptyList(), atom.identifier!!.text).ast()
+        return LambdaGenericParameterValueNode(
+            span = span,
+            binders = scope.binders.map { it.toIdentifierNode() },
+            body = InstantiationNode(
+                span = SourceSpan.of(body),
+                definitionIdentifier = atom.identifier!!.toIdentifierNode(),
+                genericInterfaces = parameters.interfaces,
+                genericParameters = parameters.parameters,
+            ),
+        )
+    }
 
     private fun singleParameter(value: CSTParser.ExpressionContext): ParameterValue {
         val span = SourceSpan.of(value)
@@ -64,10 +131,21 @@ class GenericParameterValueScope(
                 val atom = value.atom()!!
                 val identifier = atom.identifier!!
 
+                // Datatypes (declared, parameters, lambda binders) are resolved by DatatypeExpressionScope,
+                // which records the identifier itself - peek first so it is recorded once.
+                when (val peeked = resolveGlobal(identifier.text!!)) {
+                    is ResolvedSymbol.Datatype, is ResolvedSymbol.LambdaBinder ->
+                        return DatatypeGenericParameterValueNode(span, DatatypeExpressionScope.fromExpression(this, value)).toParameterValue()
+                    is ResolvedSymbol.Parameter -> if (peeked.ctx.type is CSTParser.DatatypeParameterDefinitionTypeContext) {
+                        return DatatypeGenericParameterValueNode(span, DatatypeExpressionScope.fromExpression(this, value)).toParameterValue()
+                    }
+                    else -> {}
+                }
+
                 when (val declaration = resolve(identifier)) {
                     is ResolvedSymbol.Function -> {
-                        val parameterValues = atom.parameterValues()?.expression() ?: emptyList()
-                        val parameters = GenericParameterValueScope(this, parameterValues).ast()
+                        val parameterValues = atom.parameterValues()?.parameterValue() ?: emptyList()
+                        val parameters = GenericParameterValueScope(this, parameterValues, identifier.text).ast()
 
                         FunctionInstantiationGenericParameterValueNode(
                             span = span,
@@ -85,13 +163,14 @@ class GenericParameterValueScope(
                             is CSTParser.IntegerParameterDefinitionTypeContext -> {
                                 StaticExpressionGenericParameterValueNode(span, StaticExpressionScope(parentScope, value).ast()).toParameterValue()
                             }
-                            is CSTParser.FunctionParameterDefinitionTypeContext -> {
+                            is CSTParser.FunctionParameterDefinitionTypeContext,
+                            is CSTParser.GenericFunctionParameterDefinitionTypeContext -> {
                                 FunctionReferenceGenericParameterValueNode(span, identifier.toIdentifierNode()).toParameterValue()
                             }
                             is CSTParser.InterfaceParameterDefinitionTypeContext -> GenericInterfaceValueNode(
                                 span, InterfaceExpressionScope(this, value).ast()
                             ).toParameterValue()
-                            // parameterDefinitionType only has these 3 grammar alternatives - unreachable for valid syntax.
+                            // A datatype parameter is handled above, before resolving.
                             else -> throw IllegalStateException(
                                 "Unexpected parameter definition type ${declaration.ctx.type} - this is a compiler bug"
                             )
@@ -119,4 +198,14 @@ class GenericParameterValueScope(
             else -> throw IllegalStateException("Unexpected expression context $value - this is a compiler bug")
         }
     }
+}
+
+/** A lambda's binders, in scope for its body. */
+private class LambdaScope(
+    override val parentScope: Scope,
+    val binders: List<org.antlr.v4.kotlinruntime.Token>,
+): Scope {
+    private val byName = binders.associateBy { it.text!! }
+    override fun resolveLocal(name: String): ResolvedSymbol? = byName[name]?.let { ResolvedSymbol.LambdaBinder(it) }
+    override fun symbols(): List<DeclaredSymbol> = binders.map { DeclaredSymbol(it.text!!, it) }
 }

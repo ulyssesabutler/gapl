@@ -68,18 +68,22 @@ class ModuleInstantiationTracker(
         }
 
         val input = astNode.inputFunctionIO.map {
+            val datatype = programContext.buildDatatypeWithContext(it.datatype, interfaceValues, parameterValues)
             InterfaceDescription(
                 name = it.identifier.value,
-                interfaceStructure = programContext.buildInterfaceWithContext(it.interfaceExpression, interfaceValues, parameterValues),
-                interfaceType = InterfaceType.fromInterfaceTypeNode(it.interfaceType)
+                interfaceStructure = programContext.channelStructure(datatype, it.identifier.value, it.span),
+                interfaceType = InterfaceType.fromInterfaceTypeNode(it.interfaceType),
+                datatype = datatype,
             )
         }
 
         val output = astNode.outputFunctionIO.map {
+            val datatype = programContext.buildDatatypeWithContext(it.datatype, interfaceValues, parameterValues)
             InterfaceDescription(
                 name = it.identifier.value,
-                interfaceStructure = programContext.buildInterfaceWithContext(it.interfaceExpression, interfaceValues, parameterValues),
-                interfaceType = InterfaceType.fromInterfaceTypeNode(it.interfaceType)
+                interfaceStructure = programContext.channelStructure(datatype, it.identifier.value, it.span),
+                interfaceType = InterfaceType.fromInterfaceTypeNode(it.interfaceType),
+                datatype = datatype,
             )
         }
 

@@ -1,5 +1,6 @@
 package com.uabutler.ast.node
 
+import com.uabutler.ast.node.datatypes.DatatypeExpressionNode
 import com.uabutler.ast.node.functions.AbstractFunctionIONode
 import com.uabutler.ast.node.interfaces.InterfaceExpressionNode
 import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
@@ -54,6 +55,22 @@ data class FunctionReferenceGenericParameterValueNode(
     val functionIdentifier: IdentifierNode,
 ): GenericParameterValueNode
 
+/** A datatype passed as a generic argument (to a `datatype` parameter). */
+data class DatatypeGenericParameterValueNode(
+    override val span: SourceSpan,
+    val datatype: DatatypeExpressionNode,
+): GenericParameterValueNode
+
+/**
+ * `{ I, O -> f(I, O) }` - a lambda whose parameters the caller names, accepted only by built-in combinators
+ * (type-system.md §6, "Stage-generic functions"). The binders stand for datatypes the combinator supplies.
+ */
+data class LambdaGenericParameterValueNode(
+    override val span: SourceSpan,
+    val binders: List<IdentifierNode>,
+    val body: InstantiationNode,
+): GenericParameterValueNode
+
 data class ErrorGenericParameterValueNode(
     override val span: SourceSpan,
     val message: String,
@@ -64,6 +81,12 @@ sealed interface GenericParameterTypeNode: GAPLNode
 data class IdentifierGenericParameterTypeNode(
     override val span: SourceSpan,
     val identifier: IdentifierNode,
+): GenericParameterTypeNode
+
+/** `D: datatype`, optionally bounded to the stages of a declared datatype (`D: stage of packet`). */
+data class DatatypeGenericParameterTypeNode(
+    override val span: SourceSpan,
+    val stageOf: IdentifierNode?,
 ): GenericParameterTypeNode
 
 data class FunctionGenericParameterTypeNode(

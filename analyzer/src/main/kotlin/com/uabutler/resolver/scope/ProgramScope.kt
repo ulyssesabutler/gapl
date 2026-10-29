@@ -7,6 +7,7 @@ import com.uabutler.parsers.generated.CSTParser
 import com.uabutler.resolver.scope.functions.FunctionDefinitionScope
 import com.uabutler.resolver.scope.interfaces.InterfaceDefinitionScope
 import com.uabutler.resolver.scope.util.declaredIdentifierToken
+import com.uabutler.resolver.scope.datatypes.DatatypeDefinitionScope
 
 class ProgramScope(
     val program: CSTParser.ProgramContext,
@@ -19,16 +20,19 @@ class ProgramScope(
 
     private val interfaces = program.interfaceDefinition().associateBy { it.declaredIdentifierToken.text!! }
     private val functions = program.functionDefinition().associateBy { it.declaredIdentifier!!.text!! }
+    private val datatypes = program.datatypeDefinition().associateBy { it.declaredIdentifier!!.text!! }
 
     override fun resolveLocal(name: String): ResolvedSymbol? {
         interfaces[name]?.let { return ResolvedSymbol.Interface(it) }
+        datatypes[name]?.let { return ResolvedSymbol.Datatype(it) }
         functions[name]?.let { return ResolvedSymbol.Function(it) }
         return null
     }
 
     override fun symbols(): List<DeclaredSymbol> {
         return interfaces.values.map { DeclaredSymbol(it.declaredIdentifierToken.text!!, it.declaredIdentifierToken) } +
-            functions.values.map { DeclaredSymbol(it.declaredIdentifier!!.text!!, it.declaredIdentifier!!) }
+            functions.values.map { DeclaredSymbol(it.declaredIdentifier!!.text!!, it.declaredIdentifier!!) } +
+            datatypes.values.map { DeclaredSymbol(it.declaredIdentifier!!.text!!, it.declaredIdentifier!!) }
     }
 
     fun ast(): ProgramNode {
@@ -36,8 +40,9 @@ class ProgramScope(
 
         val interfaceNodes = program.interfaceDefinition().map { InterfaceDefinitionScope(this, it).ast() }
         val functionNodes = program.functionDefinition().map { FunctionDefinitionScope(this, it).ast() }
+        val datatypeNodes = program.datatypeDefinition().map { DatatypeDefinitionScope(this, it).ast() }
 
-        return ProgramNode(SourceSpan.of(program), interfaceNodes, functionNodes)
+        return ProgramNode(SourceSpan.of(program), interfaceNodes, functionNodes, datatypeNodes)
     }
 
 }

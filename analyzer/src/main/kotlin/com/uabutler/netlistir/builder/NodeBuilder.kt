@@ -126,11 +126,25 @@ class NodeBuilder(
      */
     val islands = mutableListOf<Pair<Module.Invocation, SourceSpan>>()
 
+    /*
+     * Layer-2 datatypes (type-system.md §4). Each channel group with a known datatype is recorded here: ports,
+     * a callee's ports, `declare d: <datatype>` nodes. A group with none (a declared interface, a primitive's
+     * port, a lowered call) is a single beat of its structure.
+     */
+    private val groupDatatypes = java.util.IdentityHashMap<WireVectorGroup<*>, Datatype>()
+
+    private class PortDatatype(val name: String, val datatype: Datatype, val isInput: Boolean, val span: SourceSpan)
+    private val portDatatypes = mutableListOf<PortDatatype>()
+
+    /** This function's multi-beat ports: checked, but not yet compiled (stage 3a) - ModuleBuilder refuses them. */
+    val multiBeatPorts get() = portDatatypes.filter { !it.datatype.isSingle }.map { it.span }
+
     fun buildNodesIntoModule() {
         diagnosticsBeforeBuild = diagnosticsCollector.diagnostics().size
         validateInputCount()
         buildInputNodes()
         buildOutputNodes()
+        validatePortDatatypes()
         buildHandshakePorts()
         buildBodyNodes()
         wireChannels()
@@ -317,6 +331,11 @@ class NodeBuilder(
         }
     }
 
+    private fun describeGroup(group: WireVectorGroup<*>) = when (val node = group.parentNode) {
+        is IONode, is PassThroughNode -> node.name()
+        else -> "${node.name()}.${group.identifier}"
+    }
+
     private fun describe(group: OutputWireVectorGroup) = "${group.parentNode.name()}.${group.identifier}"
 
     // The channel (output group) driving this wire, looking back through declared nodes, which are just
@@ -423,13 +442,30 @@ class NodeBuilder(
         }
     }
 
+    // A @pure function's ports are all single; and at most one input may be bounded and of variable length,
+    // since its end is where an invocation ends.
+    private fun validatePortDatatypes() {
+        if (protocol == Protocol.PURE) {
+            portDatatypes.filter { !it.datatype.isSingle }.forEach {
+                diagnosticsCollector.reportError(
+                    BuilderDiagnosticKind.MultiBeatPortInPureFunction(functionName, it.name, it.datatype.describe()), it.span,
+                )
+            }
+        }
+
+        val boundedInputs = portDatatypes.filter { it.isInput && it.datatype.isBoundedVariable }
+        if (boundedInputs.size > 1) {
+            diagnosticsCollector.reportError(
+                BuilderDiagnosticKind.MultipleBoundedInputs(functionName, boundedInputs.map { it.name }), boundedInputs[1].span,
+            )
+        }
+    }
+
     private fun buildInputNodes() {
         inputAstNodes.map { astNode ->
-            val interfaceStructure = programContext.buildInterfaceWithContext(
-                node = astNode.interfaceExpression,
-                interfaceValuesContext = interfaceValuesContext,
-                parameterValuesContext = parameterValuesContext,
-            )
+            val datatype = programContext.buildDatatypeWithContext(astNode.datatype, interfaceValuesContext, parameterValuesContext)
+            val interfaceStructure = programContext.channelStructure(datatype, astNode.identifier.value, astNode.span)
+            portDatatypes += PortDatatype(astNode.identifier.value, datatype, isInput = true, astNode.span)
 
             val node = createInputNode(
                 identifier = astNode.identifier.value,
@@ -443,16 +479,15 @@ class NodeBuilder(
                 }
             )
             nodeSpans[node] = astNode.span
+            groupDatatypes[node.outputWireVectorGroups.single()] = datatype
         }
     }
 
     private fun buildOutputNodes() {
         outputAstNodes.map { astNode ->
-            val interfaceStructure = programContext.buildInterfaceWithContext(
-                node = astNode.interfaceExpression,
-                interfaceValuesContext = interfaceValuesContext,
-                parameterValuesContext = parameterValuesContext,
-            )
+            val datatype = programContext.buildDatatypeWithContext(astNode.datatype, interfaceValuesContext, parameterValuesContext)
+            val interfaceStructure = programContext.channelStructure(datatype, astNode.identifier.value, astNode.span)
+            portDatatypes += PortDatatype(astNode.identifier.value, datatype, isInput = false, astNode.span)
 
             val node = createOutputNode(
                 identifier = astNode.identifier.value,
@@ -466,6 +501,7 @@ class NodeBuilder(
                 }
             )
             nodeSpans[node] = astNode.span
+            groupDatatypes[node.inputWireVectorGroups.single()] = datatype
         }
     }
 
@@ -585,6 +621,26 @@ class NodeBuilder(
 
         checkForMismatch(previousOutputs.size, currentInputs.size)
 
+        // Layer 2: where either side is multi-beat, the datatypes must be equal (type-system.md §4). Two single
+        // beats are layer-1 interfaces, still checked only by wire count.
+        previousOutputs.zip(currentInputs).forEach { (previous, current) ->
+            val source = groupDatatypes[previous.sourceGroup]
+            val target = groupDatatypes[current.sourceGroup]
+            val multiBeat = (source != null && !source.isSingle) || (target != null && !target.isSingle)
+            if (multiBeat && source != target) {
+                throw BuilderDiagnosticException(
+                    BuilderDiagnosticKind.DatatypeMismatch(
+                        functionName = functionName,
+                        sourceName = describeGroup(previous.sourceGroup),
+                        sourceDatatype = source?.describe() ?: "a single beat",
+                        targetName = describeGroup(current.sourceGroup),
+                        targetDatatype = target?.describe() ?: "a single beat",
+                    ),
+                    connectionExpression.span,
+                )
+            }
+        }
+
         val wirePairs = previousOutputs.zip(currentInputs).flatMap { (previous, current) ->
             checkForMismatch(previous.wireVectors.size, current.wireVectors.size)
             previous.wireVectors.zip(current.wireVectors)
@@ -651,6 +707,31 @@ class NodeBuilder(
                     outputs = node.outputWireVectorGroups,
                 )
             }
+
+            is DeclaredDatatypeCircuitExpressionNode -> {
+                val name = nodeExpression.identifier.value
+                val datatype = programContext.buildDatatypeWithContext(nodeExpression.datatype, interfaceValuesContext, parameterValuesContext)
+                val structure = programContext.channelStructure(datatype, name, nodeExpression.span)
+
+                val node = createPassThroughNode(
+                    identifier = name,
+                    inputWireVectorGroupsBuilder = { node -> listOf(buildInputWireVectorGroups(structure, node)) },
+                    outputWireVectorGroupsBuilder = { node -> listOf(buildOutputWireVectorGroups(structure, node)) },
+                )
+                nodeSpans[node] = nodeExpression.span
+                groupDatatypes[node.inputWireVectorGroups.single()] = datatype
+                groupDatatypes[node.outputWireVectorGroups.single()] = datatype
+
+                IOGroups.fromWireVectorGroups(
+                    inputs = node.inputWireVectorGroups,
+                    outputs = node.outputWireVectorGroups,
+                )
+            }
+
+            // The resolver turns every one into a DeclaredDatatypeCircuitExpressionNode or reports it.
+            is AnonymousDatatypeCircuitExpressionNode -> throw IllegalStateException(
+                "Reached NodeBuilder with an unnamed datatype node - this is a compiler bug"
+            )
 
             is AnonymousInterfaceCircuitExpressionNode -> {
                 val structure = programContext.buildInterfaceWithContext(
@@ -749,6 +830,16 @@ class NodeBuilder(
                 val projectionInformation = getProjectionValues(nodeExpression.singleAccesses, nodeExpression.multipleAccess)
                 val inputWireVectorGroup = inputWireVectorGroups.firstOrNull()
                 val outputWireVectorGroup = outputWireVectorGroups.firstOrNull()
+
+                // A multi-beat channel connects whole: its beats arrive over time, so there is no one value to index.
+                if (nodeExpression.singleAccesses.isNotEmpty() || nodeExpression.multipleAccess != null) {
+                    val datatype = (inputWireVectorGroup ?: outputWireVectorGroup)?.let { groupDatatypes[it] }
+                    if (datatype != null && !datatype.isSingle) {
+                        throw BuilderDiagnosticException(
+                            BuilderDiagnosticKind.AccessorOnMultiBeatChannel(name, datatype.describe()), nodeExpression.span,
+                        )
+                    }
+                }
 
                 IOGroups(
                     inputs = inputWireVectorGroup?.let { listOf(getInputWireVectorGroupProjection(it, projectionInformation)) } ?: emptyList(),
@@ -1102,7 +1193,12 @@ class NodeBuilder(
                     }
                 },
                 invocation = invocation,
-            )
+            ).also { node ->
+                val datatypes = (instantiation.input + instantiation.output).associate { it.name to it.datatype }
+                (node.inputWireVectorGroups + node.outputWireVectorGroups).forEach { group ->
+                    datatypes[group.identifier]?.let { groupDatatypes[group] = it }
+                }
+            }
         }).also { nodeSpans[it] = callSiteSpan }
     }
 

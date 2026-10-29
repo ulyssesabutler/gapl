@@ -9,7 +9,7 @@ function split() p: pair => a: wire[8], b: wire[8] {
     p.b => b;
 }
 
-@valid function stage() i: wire[8] => o: wire[8] {
+@valid function step() i: wire[8] => o: wire[8] {
     i => inc()@valid => o;
 }
 
@@ -18,7 +18,7 @@ function split() p: pair => a: wire[8], b: wire[8] {
 // island (always valid).
 @valid function test() p: pair => a: wire[8], b: wire[8], c: wire[8], d: wire[8] {
     p => split()@valid => declare x: wire[8], declare y: wire[8];
-    x => stage() => a;
+    x => step() => a;
     x => inc()@valid => d;
     y => inc()@valid => b;
     literal(8, 42)@valid => c;

@@ -34,8 +34,9 @@ The single entry point, an `object` with two orchestration functions:
   immediately with `modules = null` (deliberately — `ModuleBuilder` assumes a well-formed resolved AST
   and can crash on a structurally incomplete one); otherwise runs
   `ModuleBuilder(analysis.ast, stdLibLineOffset(options)).buildAllModules()` and merges its
-  diagnostics in too. What `compiler` needs before generating Verilog, and what any test asserting on
-  `BuilderDiagnosticKind` diagnostics (undriven wires, width mismatches, combinational loops) must call
+  diagnostics in too. If the builder reported any error, `modules` is null as well — the simulator entry
+  points (`simgen`, `interpreter`, `netfpga:sim-kernel-test`) only check for null modules. What
+  `compiler` needs before generating Verilog, and what any test asserting on `BuilderDiagnosticKind` diagnostics (undriven wires, width mismatches, combinational loops) must call
   — see `AnalyzerDiagnosticsTestUtil.compileFullExpectingDiagnostics` in Testing below.
 
 **The stdlib-prepended-source trick**: `Options.includeStdLib` (default `true`) makes `preprocess()`
@@ -245,6 +246,14 @@ see one — their `when` branches for them just throw. **They declare their own 
 state, so all-to-all would invent loops between connected islands. Anything else that builds a
 combinational graph from primitives (retiming's converters, from stage 2d) must honour it too. See
 `brainstorming/claude/type-system.md` §5 for why.
+
+**Layer-2 datatypes (stage 3a: checked, not compiled).** A port or `declare` type is a datatype expression
+(`ast/node/datatypes/`); the builder resolves each to a canonical `netlistir/builder/util/Datatype`, whose
+equality is the compatibility rule (see its doc comment). A multi-beat channel is built as its base
+interface's wires only, with no `last` or stage tracking, so `NodeBuilder` can run the datatype checks on an
+ordinary netlist; `ModuleBuilder` then refuses any design with a multi-beat port
+(`MultiBeatNotYetCompiled`). Datatypes ride along per channel group in `NodeBuilder.groupDatatypes`; a group
+with none is a single beat. See `brainstorming/claude/type-system.md`, "3a implemented".
 
 ## Known gotchas
 

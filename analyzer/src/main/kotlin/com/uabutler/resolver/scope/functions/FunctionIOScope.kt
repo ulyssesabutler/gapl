@@ -8,6 +8,7 @@ import com.uabutler.resolver.scope.Scope
 import com.uabutler.resolver.scope.SemanticTokenKind
 import com.uabutler.resolver.scope.interfaces.InterfaceExpressionScope
 import com.uabutler.resolver.scope.util.toIdentifierNode
+import com.uabutler.resolver.scope.datatypes.DatatypeExpressionScope
 
 class FunctionIOScope(
     parentScope: Scope,
@@ -19,9 +20,9 @@ class FunctionIOScope(
         val identifier = functionIO.declaredIdentifier!!.toIdentifierNode()
         semanticTokens.record(identifier.span, SemanticTokenKind.PARAMETER)
         val interfaceType = DefaultInterfaceTypeNode(span)
-        val interfaceExpression = InterfaceExpressionScope(this, functionIO.interfaceType!!).ast()
+        val datatype = DatatypeExpressionScope(this, functionIO.interfaceType!!).ast()
 
-        return FunctionIONode(span, identifier, interfaceType, interfaceExpression)
+        return FunctionIONode(span, identifier, interfaceType, datatype)
     }
 
 }

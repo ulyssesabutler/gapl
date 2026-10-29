@@ -34,6 +34,9 @@ import com.uabutler.resolver.scope.staticexpressions.StaticExpressionScope
 import com.uabutler.resolver.scope.util.GenericParameterValueScope
 import com.uabutler.resolver.scope.util.ProtocolAnnotationScope
 import com.uabutler.resolver.scope.util.toIdentifierNode
+import com.uabutler.resolver.scope.datatypes.DatatypeExpressionScope
+import com.uabutler.ast.node.functions.circuits.AnonymousDatatypeCircuitExpressionNode
+import com.uabutler.ast.node.functions.circuits.DeclaredDatatypeCircuitExpressionNode
 
 class CircuitExpressionScope(
     parentScope: Scope,
@@ -73,7 +76,13 @@ class CircuitNodeExpressionScope(
 
         return when (body) {
             is CSTParser.LoneCircuitExpressionContext -> {
-                withCoercion(LoneCircuitExpressionScope(this, body.expression()!!).ast(), body.protocolAnnotation())
+                val lone = LoneCircuitExpressionScope(this, body.expression()!!).ast()
+                if (lone is AnonymousDatatypeCircuitExpressionNode) {
+                    // A channel typed by a datatype needs a name; there is no anonymous form.
+                    diagnostics.reportError(ResolverDiagnosticKind.DatatypeNeedsDeclaration, span)
+                    return ErrorCircuitNodeExpressionNode(span, "anonymous datatype node")
+                }
+                withCoercion(lone, body.protocolAnnotation())
             }
             is CSTParser.DeclaredCircuitExpressionContext -> {
                 val identifier = body.declaredIdentifier!!.toIdentifierNode()
@@ -85,7 +94,15 @@ class CircuitNodeExpressionScope(
                     return ErrorCircuitNodeExpressionNode(span, "unsupported transformer")
                 }
 
-                val declared = when (val circuitExpressionType = LoneCircuitExpressionScope(this, type.expression()!!).ast()) {
+                // A declared type is a datatype expression: a name goes through the usual lone-expression
+                // resolution (interface, function or datatype); a constructor (`stream(word)`) is a datatype.
+                val typeExpression = type.datatypeExpression()!!
+                val declaredType = if (typeExpression is CSTParser.NamedDatatypeContext) {
+                    LoneCircuitExpressionScope(this, typeExpression.expression()!!).ast()
+                } else {
+                    AnonymousDatatypeCircuitExpressionNode(SourceSpan.of(typeExpression), DatatypeExpressionScope(this, typeExpression).ast())
+                }
+                val declared = when (val circuitExpressionType = declaredType) {
                     is AnonymousFunctionCircuitExpressionNode -> DeclaredFunctionCircuitExpressionNode(
                         span, identifier, circuitExpressionType.instantiation,
                     )
@@ -94,6 +111,9 @@ class CircuitNodeExpressionScope(
                     )
                     is AnonymousInterfaceCircuitExpressionNode -> DeclaredInterfaceCircuitExpressionNode(
                         span, identifier, circuitExpressionType.interfaceType, circuitExpressionType.type,
+                    )
+                    is AnonymousDatatypeCircuitExpressionNode -> DeclaredDatatypeCircuitExpressionNode(
+                        span, identifier, circuitExpressionType.datatype,
                     )
                     is ErrorCircuitNodeExpressionNode -> circuitExpressionType
                     else -> {
@@ -157,6 +177,8 @@ class LoneCircuitExpressionScope(
                     is ErrorCircuitNodeExpressionNode -> accessed
 
                     is AnonymousFunctionCircuitExpressionNode,
+                    is AnonymousDatatypeCircuitExpressionNode,
+                    is DeclaredDatatypeCircuitExpressionNode,
                     is CircuitExpressionNodeCircuitExpression,
                     is DeclaredFunctionCircuitExpressionNode,
                     is DeclaredGenericFunctionCircuitExpressionNode,
@@ -248,9 +270,13 @@ class LoneCircuitExpressionScope(
                         )
                     }
 
+                    is ResolvedSymbol.Datatype, is ResolvedSymbol.LambdaBinder -> AnonymousDatatypeCircuitExpressionNode(
+                        span, DatatypeExpressionScope.fromExpression(this, body),
+                    )
+
                     is ResolvedSymbol.Function -> {
-                        val parameterValues = atom.parameterValues()?.expression() ?: emptyList()
-                        val parameters = GenericParameterValueScope(this, parameterValues).ast()
+                        val parameterValues = atom.parameterValues()?.parameterValue() ?: emptyList()
+                        val parameters = GenericParameterValueScope(this, parameterValues, identifier.text).ast()
 
                         AnonymousFunctionCircuitExpressionNode(
                             span = span,
@@ -264,6 +290,9 @@ class LoneCircuitExpressionScope(
                     }
 
                     is ResolvedSymbol.Parameter -> {
+                        if (referencedNode.ctx.type is CSTParser.DatatypeParameterDefinitionTypeContext) {
+                            return AnonymousDatatypeCircuitExpressionNode(span, DatatypeExpressionScope.fromExpression(this, body))
+                        }
                         if (referencedNode.ctx.type is CSTParser.InterfaceParameterDefinitionTypeContext) {
                             AnonymousInterfaceCircuitExpressionNode(
                                 span = span,

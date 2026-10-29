@@ -2,6 +2,7 @@ package com.uabutler.ast.node.functions
 
 import com.uabutler.ast.node.GAPLNode
 import com.uabutler.ast.node.IdentifierNode
+import com.uabutler.ast.node.datatypes.DatatypeExpressionNode
 import com.uabutler.ast.node.functions.interfaces.InterfaceTypeNode
 import com.uabutler.ast.node.interfaces.InterfaceExpressionNode
 import com.uabutler.diagnostics.SourceSpan
@@ -16,5 +17,6 @@ data class FunctionIONode(
     override val span: SourceSpan,
     val identifier: IdentifierNode,
     val interfaceType: InterfaceTypeNode,
-    val interfaceExpression: InterfaceExpressionNode,
+    // The port's lifecycle; a bare interface is `single` of it (InterfaceDatatypeNode).
+    val datatype: DatatypeExpressionNode,
 ): GAPLNode

@@ -134,6 +134,68 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
         override val message get() = "Invalid use of '$fork': $reason"
     }
 
+    // ---- Layer-2 datatype checks (type-system.md §4) ----
+
+    data class CannotFindDatatype(val identifierText: String) : BuilderDiagnosticKind {
+        override val message get() = "Cannot find datatype '$identifierText'"
+    }
+
+    data class NotADatatypeValue(val identifierText: String) : BuilderDiagnosticKind {
+        override val message get() = "'$identifierText' was given a value that is not a datatype"
+    }
+
+    data class InvalidRepeatCount(val count: String) : BuilderDiagnosticKind {
+        override val message get() = "A repeat count must be at least 1, but it is $count"
+    }
+
+    data class RecursiveDatatype(val datatypeName: String) : BuilderDiagnosticKind {
+        override val message get() = "Datatype '$datatypeName' contains itself"
+    }
+
+    data class UnanchoredDatatype(val datatypeName: String, val stage: String?, val leaf: String) : BuilderDiagnosticKind {
+        override val message get() =
+            (stage?.let { "Stage '$it' of datatype '$datatypeName'" } ?: "Datatype '$datatypeName'") +
+            " has beats of '$leaf', which is neither the datatype's base nor a view of it"
+    }
+
+    data class NullChannel(val name: String) : BuilderDiagnosticKind {
+        override val message get() = "'$name' has datatype null - a channel must carry at least one beat"
+    }
+
+    data class MultiBeatPortInPureFunction(val functionName: String, val portName: String, val datatype: String) : BuilderDiagnosticKind {
+        override val message get() =
+            "Port '$portName' of @pure function '$functionName' has datatype $datatype - every port of a @pure function " +
+            "is single; a multi-beat port needs @valid or @ready_valid"
+    }
+
+    data class MultipleBoundedInputs(val functionName: String, val portNames: List<String>) : BuilderDiagnosticKind {
+        override val message get() =
+            "Function '$functionName' has more than one bounded multi-beat input (${portNames.joinToString(", ")}) - " +
+            "which one's end delimits an invocation is ambiguous"
+    }
+
+    data class AccessorOnMultiBeatChannel(val nodeName: String, val datatype: String) : BuilderDiagnosticKind {
+        override val message get() =
+            "'$nodeName' has datatype $datatype, whose beats arrive over time - a multi-beat channel connects whole, " +
+            "so it cannot be accessed with '.', '[i]' or a slice"
+    }
+
+    data class DatatypeMismatch(
+        val functionName: String,
+        val sourceName: String,
+        val sourceDatatype: String,
+        val targetName: String,
+        val targetDatatype: String,
+    ) : BuilderDiagnosticKind {
+        override val message get() =
+            "In function '$functionName', '$sourceName' ($sourceDatatype) cannot connect to '$targetName' ($targetDatatype)"
+    }
+
+    data class MultiBeatNotYetCompiled(val functionName: String) : BuilderDiagnosticKind {
+        override val message get() =
+            "Function '$functionName' has a multi-beat port - multi-beat datatypes are checked, but not yet compiled"
+    }
+
     // ---- Layer-3 protocol checks (type-system.md §5). Protocols print as "@valid" etc. ----
 
     data class IllegalProtocolCall(

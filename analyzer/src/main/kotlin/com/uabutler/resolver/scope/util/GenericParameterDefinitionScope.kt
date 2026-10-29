@@ -9,6 +9,9 @@ import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.parsers.generated.CSTParser
 import com.uabutler.resolver.scope.Scope
 import com.uabutler.resolver.scope.SemanticTokenKind
+import com.uabutler.ast.node.DatatypeGenericParameterTypeNode
+import com.uabutler.diagnostics.ResolverDiagnosticKind
+import com.uabutler.resolver.scope.ResolvedSymbol
 
 class GenericParameterDefinitionScope(
     parentScope: Scope,
@@ -42,6 +45,19 @@ class GenericParameterDefinitionScope(
         return Definitions(parameterDefinitions, interfaceDefinitions)
     }
 
+    // `stage of D`: D must name a declared datatype.
+    private fun stageBound(bound: CSTParser.ExpressionContext): IdentifierNode? {
+        val atom = (bound as? CSTParser.AtomExpressionContext)?.atom()
+        val resolved = atom?.let { resolve(it.identifier!!) }
+        if (resolved !is ResolvedSymbol.Datatype) {
+            if (atom == null || resolved != null) {
+                diagnostics.reportError(ResolverDiagnosticKind.NotADatatype(bound.text), SourceSpan.of(bound))
+            }
+            return null
+        }
+        return atom.identifier!!.toIdentifierNode()
+    }
+
     private fun singleDefinition(definition: CSTParser.ParameterDefinitionContext): Definition {
         val span = SourceSpan.of(definition)
         val identifier = definition.declaredIdenfier!!.toIdentifierNode()
@@ -67,6 +83,20 @@ class GenericParameterDefinitionScope(
             ).toDefinition()
 
             is CSTParser.InterfaceParameterDefinitionTypeContext -> GenericInterfaceDefinitionNode(span, identifier).toDefinition()
+            is CSTParser.DatatypeParameterDefinitionTypeContext -> GenericParameterDefinitionNode(
+                span = span,
+                identifier = identifier,
+                type = DatatypeGenericParameterTypeNode(typeSpan, type.bound?.let { stageBound(it) }),
+            ).toDefinition()
+            // Only built-in combinators may take a generic function, and they are not written in GAPL.
+            is CSTParser.GenericFunctionParameterDefinitionTypeContext -> {
+                diagnostics.reportError(ResolverDiagnosticKind.GenericFunctionParameterNotAllowed, typeSpan)
+                GenericParameterDefinitionNode(
+                    span = span,
+                    identifier = identifier,
+                    type = FunctionGenericParameterTypeNode(typeSpan, emptyList(), emptyList()),
+                ).toDefinition()
+            }
 
             else -> throw IllegalStateException("Unexpected parameter definition type $type")
         }
