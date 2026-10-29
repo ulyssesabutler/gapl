@@ -850,8 +850,8 @@ Settled in the 2026-09 session.
 > guarantee line below; branches need not reconverge; nesting is allowed; DAG-only. Spatial alternation
 > itself — value-level sum types and `match` — now lives with the FSM-sugar track (`fsm-sugar.md`'s
 > `enum` + `match`), scheduled after layer 2, so that `match` covers both enum tags and `choice` tags.
-> *(Updated 2026-10: matching on a lifecycle's **phases** moved into layer 2 — see §6, "Producing
-> structured output…". The enum/value form stays with the FSM-sugar track and reuses the construct.)*
+> *(Updated 2026-10: matching on a lifecycle's phases briefly moved into layer 2, then was replaced by
+> stage-generic functions — see §6, "Stage-generic functions". `match` stays with the FSM-sugar track.)*
 
 **The `select` lives in the datatype definition, not in the function body** (confirmed 2026-09). The
 header parser sketch writes it that way —
@@ -1128,9 +1128,9 @@ definitions, declared nodes and generic arguments — a constructor applied to d
 view, datatype, generic parameter), or an interface expression like `wire[8]`. A `@pure` function's ports
 must all be `single`; a function with a multi-beat port must be `@valid` or `@ready_valid`. **A multi-beat
 channel connects whole in wiring** — routed, named, passed to a call, but never `.field`/`[i]`/sliced, since
-its beats arrive over time; unpacking happens through combinators and phase `match`. That rule was judged
-too restrictive to be usable *without* `match`, which is why phase `match` moved into layer 2 (§6,
-"Producing structured output…").
+its beats arrive over time; unpacking happens through combinators. That rule was judged too restrictive
+to be usable without a good way to unpack a `seq`, which is what stage-generic functions provide (§6,
+"Stage-generic functions").
 
 ### A general principle, now decided three times
 
@@ -1709,6 +1709,12 @@ feedback path it cannot.
 
 ### How combinators are built, and how position reaches user code (decided 2026-10)
 
+> **Partly superseded (2026-10) by "Stage-generic functions" below.** Still standing: combinators are
+> compiler-built, there is no body syntax for querying lifecycle machinery, and a stream's per-beat
+> position reaches a `scan` step as data (`last(T)`). Superseded: the *indexed* combinator with a
+> position record, the before/after-`match` picture, and with them the need for `match` in layer 2. A
+> beat's stage is never data at all — it selects which *instantiation* handles the beat.
+
 **Position reaches step functions as data; combinators are compiler-built; there is no body syntax for
 querying lifecycle machinery.** The model is Kotlin's `forEach` / `forEachIndexed`: alongside a plain
 combinator, an *indexed* variant whose step receives a position record (first, last, which phase) with
@@ -1849,10 +1855,91 @@ through the application corpus and adding combinators as each application needs 
   split → transform → concatenate architecture (§10 item 2); with a dropped channel, decapsulation. §6's
   positional split.
 
-**Phase `match` moves into layer 2** (previously scheduled with the FSM-sugar track, after layer 2). Without
-it `seq` is barely usable — unpacking a `seq` means the error-prone phase-numbers-by-hand code in "How
-combinators are built…" above — and (A) needs it. The value/enum form of `match` stays with the FSM-sugar
-track and reuses the same construct.
+~~**Phase `match` moves into layer 2.**~~ *Reversed the same day.* Without some way to unpack it, `seq` is
+barely usable, and (A) needs one — but stage-generic functions (next subsection) provide it with no
+`match` at all. `match` stays with the FSM-sugar track as originally scheduled.
+
+### Stage-generic functions (decided 2026-10)
+
+**A stage is handled by an instantiation, not by a value.** The user writes one function generic over
+datatypes, and branches on them with GAPL's existing static `if` — which is compile-time elaboration,
+not a mux. A combinator instantiates it once per stage and its stage tracker selects which instantiation's
+result each beat uses:
+
+```text
+// illustrative only
+function packet_processing(I: stage of packet, O: stage of out_packet) i: I => o: O {
+    if (I == eth_beat) { … }          // elaborated only in the instantiation for that stage
+    else if (I == ipv4_beat) { … }
+    else { … }
+}
+
+incoming => map_stages(packet, out_packet, { I, O -> packet_processing(I, O) }) => outgoing;
+```
+
+The stage is a **parameter, not a port**: resolved at compile time, with no hardware of its own; the runtime
+"which stage am I in" stays inside the combinator. This replaces three earlier shapes in turn — a position
+record handed to the step as a port, a handler function per stage passed as a list (`forEachStage`), and a
+dedicated `stage(D)` parameter kind — on the grounds that a function generic over datatypes reuses
+machinery GAPL already has.
+
+- **`I` is bound to the stage's whole datatype**, not its beat type. For a `single` stage that *is* the bare
+  interface (`single(eth_beat)` = `eth_beat`), so `i: I` is an ordinary one-beat port and the instantiation
+  behaves per beat. For a `stream` stage, `I` is `stream(axi_beat)`, so that instantiation receives the
+  stage's whole sub-stream and can `map`/`scan` inside it. One semantics, compositional. The cost: a function
+  generic over stages that include a `stream` must be `@valid` or `@ready_valid` — protocol belongs to the
+  function, not an instantiation — so its `single` instantiations carry it too, harmlessly.
+- **Checks mostly fall out of existing machinery.** In the `eth_beat` instantiation the `ipv4_beat` branch is
+  never elaborated, so a wrong-stage read cannot happen; a stage reaching no branch that drives the output
+  is today's undriven-output error, pointing at that stage's instantiation; code outside the `if`s is shared.
+  The bound (`I: stage of packet`) additionally gives the compiler the closed set of possible `I`s, so it can
+  check coverage directly. New: static `if` must compare **types** (`I == eth_beat`), where today it compares
+  only integers.
+- **The phase-aligned transform (A) is `map_stages`**, binding `I` and `O` pairwise to the input and output
+  datatypes' corresponding stages; the compiler checks the two datatypes' stages correspond.
+- **State across stages is `scan_stages`**: each instantiation receives the state when its stage starts and
+  returns it when the stage ends, threading state through the sequence — §4's "carry it in `scan` state",
+  stage by stage.
+- **Nesting.** A `choice` stage is presumably handled by a nested stage-generic combinator over its branches;
+  how that composes is not yet worked out.
+- **Known limitation, deferred (§10 item 23):** dispatching on *type* merges stages that share a datatype.
+
+**Grammar.** Two additions, against `CST.g4`:
+
+```antlr
+Arrow: '->';
+
+parameterDefinitionType:
+      Integer                                                    #integerParameterDefinitionType
+    | Interface                                                  #interfaceParameterDefinitionType
+    | Datatype (Stage Of bound=expression)?                      #datatypeParameterDefinitionType
+    | inputs=… Connector outputs=…                               #functionParameterDefinitionType
+    | ParenL parameterDefinition (Comma parameterDefinition)* ParenR
+        Arrow inputs=… Connector outputs=…                       #genericFunctionParameterDefinitionType
+;
+
+parameterValues: ParenL (parameterValue Comma)* parameterValue? ParenR;
+parameterValue:  expression | lambda;
+lambda:          CurlyL Id (Comma Id)* Arrow body=expression CurlyR;
+```
+
+- **A datatype parameter kind**, `I: datatype`, optionally bounded: `I: stage of D` (a datatype that is one of
+  `D`'s stages). This settles grammar piece 3 — the owed `lifecycle` kind is this kind. `stage` becomes a
+  keyword; `of` already is one.
+- **A generic function type**: `op: (I: stage of D, O: stage of E) -> I => O` reads "a function that, given
+  datatypes `I` and `O`, is a function from `I` to `O`." The part after `->` is today's function type. The
+  pairing of `I` with `O` is the combinator's job, not the type's.
+- **A lambda whose parameters the caller names**, after Kotlin: `{ I, O -> packet_processing(other1, I, O,
+  other2) }`. The binders' kinds come from the expected parameter type; the resolver only checks counts and
+  scope. The body is restricted to **one instantiation** for now, and grows into full anonymous functions
+  (§10 item 21) rather than being replaced. Kotlin's trailing-lambda form,
+  `map_stages(packet, out_packet) { I, O -> … }`, is a later convenience.
+- **Only built-in combinators may receive a generic function.** A user-written function cannot declare a
+  generic-function parameter, which keeps this from becoming general higher-rank polymorphism — and the
+  combinators are compiler-built anyway.
+- `->` is new as a token; it currently lexes as `-` then `>`, which never occur adjacent in valid GAPL.
+  Alternatives kept in reserve: the bound as `datatype in stages(D)` or `datatype < D`; and, if lambdas prove
+  heavier than expected, positional holes (`packet_processing(other1, _, _, other2)`), which lose the names.
 
 ### The combinator set
 
@@ -2647,9 +2734,9 @@ Ordered roughly by how much they block.
 14. **Field-access syntax.** The *mechanism* is settled — current-phase access only, via the phase's
     view; cross-phase carry via `scan` state; lifecycle position reaching pure functions as data through
     wrapper records (§4, §6). The concrete surface syntax is not written down.
-    **Narrowed (2026-10):** bodies never query position at all — it arrives in an indexed combinator's
-    step as data (§6, "How combinators are built…"). What remains is the position record's shape, then its
-    tagged-union form once `match` exists, and the combinator naming.
+    **Resolved (2026-10):** bodies never query position. A stage is handled by an instantiation of a
+    stage-generic function (§6, "Stage-generic functions"), and a stream's per-beat position reaches a
+    `scan` step as data (`last(T)`). There is no position record.
 15. **The dynamic-offset path**, deliberately deferred as a package: a stdlib `parse(START, END)` over a
     stream (§6), **length-derived `last`** (a bounded sub-lifecycle whose extent comes from a parsed
     value — Kaitai's substream, a down-counter in hardware), and **opaque variable regions** (P4's
@@ -2726,6 +2813,13 @@ Ordered roughly by how much they block.
     combinator covers: a step yielding the next output element and next state, with the compiler tracking
     the output's phase as typestate (static safety) and `simengine` asserting liveness. Revisit when an
     application in the corpus needs something the combinators cannot express.
+23. **Stage dispatch by type merges stages that share a datatype.** *Deferred 2026-10.* Stage-generic
+    functions (§6) dispatch on the stage's datatype, so two stages with the same datatype — two
+    `single(axi_beat)` header stages, say — get the same instantiation and the same treatment. Usually fine:
+    stages that differ usually have different views, and views are nominal, so two distinct views over the
+    same bits keep them apart. The possible future answer is a separate combinator family branching on a new
+    kind of enum parameter whose values are a datatype's stage *names*. Until then the compiler could at
+    least point it out (a bounded `if` on a type that matches two stages).
 
 ---
 
