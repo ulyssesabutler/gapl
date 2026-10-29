@@ -1075,6 +1075,41 @@ marker should serve the foreign-IP escape hatch §6 requires — a port connecti
 not generate — rather than inventing a second mechanism, and it also gives `Flattener` and the Verilog
 emitter a single thing to key off for "this module's port list is load-bearing."
 
+### Definition syntax (decided 2026-10)
+
+An alias form for a single constructor and a braced form for `seq` / `choice`, whose entries look like
+record fields — mirroring the existing `interface` forms:
+
+```text
+datatype words of word stream(word)
+
+datatype packet of axi_beat seq {
+    h0:   single(eth_beat);      // eth_beat is a view of axi_beat
+    h1:   single(ipv4_beat);
+    body: stream(axi_beat);
+}
+
+datatype ip_payload of axi_beat choice {
+    v4: stream(ipv4_beat);
+    v6: stream(ipv6_beat);
+}
+
+datatype frames(n: integer) of axi_beat repeat(axi_beat, n)
+```
+
+- **Constructor arguments are datatypes**, and a bare interface there means `single` — the same rule as in
+  function signatures — so `stream(stream(char))` and `infinite(packet)` nest naturally.
+- **The base is written explicitly, with `of`.** §4's anchoring rule — one base interface per datatype,
+  pinning the wire budget, since every beat on the channel is physically the base — could be inferred from
+  the leaves (every view knows its base), but writing it makes the wire budget visible in the declaration,
+  matches `view … of …`, and gives the checker a target: every leaf must be the base or a view of it.
+- **The constructors are keywords**: `datatype`, `single`, `stream`, `infinite`, `seq`, `choice`, `repeat`
+  (`null` already is one). None was in use as an identifier across the repo's GAPL — except `repeat`, an
+  existing stdlib function (`repeat(I, factor, operation)`, function iteration) with 15 call sites. **The
+  stdlib function is renamed `iterate`**, a mechanical edit made when `repeat` becomes a keyword; the
+  constructor keeps the name the doc uses throughout. Renaming the constructor instead (`exactly`, `times`)
+  was the alternative.
+
 ### A general principle, now decided three times
 
 **GAPL requires explicit conversions at layer boundaries.** No implicit widening (view → base), no
