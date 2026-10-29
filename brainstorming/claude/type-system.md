@@ -972,6 +972,12 @@ stage-surfacing question.
 
 ### Alternation: the producer chooses
 
+> **`choice` is deferred from layer 2's first implementation** (2026-10; §10 item 24). Nothing on the
+> near-term roadmap needs it: the fixed-protocol header parser never changes beat count by branch
+> (`header-parser-sketch.md`), and temporal `choice` first matters with IHL > 5, VLAN stacking and IPv6
+> extension headers — the same milestone as the deferred dynamic-offset package (§10 item 15). The design
+> below stands; it is just not built yet.
+
 **Decided 2026-09, superseding the embedded-selector `choice` material above.** `choice` survives as a
 constructor but carries **no selector**:
 
@@ -2825,6 +2831,23 @@ Ordered roughly by how much they block.
     same bits keep them apart. The possible future answer is a separate combinator family branching on a new
     kind of enum parameter whose values are a datatype's stage *names*. Until then the compiler could at
     least point it out (a bounded `if` on a type that matches two stages).
+24. **`choice`, and with it optional stages.** *Deferred 2026-10.* Nothing in the near-term corpus needs
+    temporal `choice` (see the note heading "Alternation: the producer chooses" in §4). Two consequences,
+    both accepted for now:
+    - **Choosing an interpretation from a field in the same beat** (IPv4 vs IPv6) stays at value level: the
+      stage's function projects both views and selects with `if_else` on a field saved in `scan` state,
+      unchecked until the FSM-sugar `match` exists. An IPv4-only parser does not meet this at all.
+    - **Packet bodies must be at least one beat.** The settled answer to empty bodies
+      (`header-parser-sketch.md` finding 3) was `choice { present: stream(T); absent: null }`. Without it,
+      `seq { h0: single(eth_beat); h1: single(ipv4_beat); body: stream(axi_beat) }` keeps its typed header
+      stages and simply requires `body` to be non-empty. **The cost is real:** a minimum-size Ethernet frame
+      is exactly two beats — the dominant case in switching benchmarks — so it ends during `h1`, which the
+      datatype treats as a truncated lifecycle: the tracker resynchronizes (§4, "`last` returns the FSM to
+      its initial state"), `body`'s function never runs, and what the consumer emits falls under §10 item 19.
+      Two ways out when this starts to matter: restructure the datatype so the trailing stream absorbs the
+      last header beat (`seq { h0; rest: stream(axi_beat) }`, losing the typed view for that beat), or add a
+      one-off optional trailing stage — `choice`'s simplest case, whose branch is derived for free from
+      whether `last` already arrived, so no tag is transmitted. General `choice` is not needed for either.
 
 ---
 

@@ -193,6 +193,9 @@ categorically different from the 296-bit cross-stage carry that motivated the re
 
 ### 3. `stream` is one-or-more, but the body is routinely zero beats
 
+> **Status (2026-10):** with `choice` deferred, bodies are required to be at least one beat for now, so
+> minimum-size frames are treated as truncated lifecycles. See `type-system.md` §10 item 24.
+
 A minimum-size Ethernet frame is 64 bytes — exactly two beats — and the headers alone account for 54 of
 them. So `body: stream(raw_beat)` must accept **zero** beats, while §4 defines `stream(T)` as "one or
 more beats, bounded."
