@@ -7,7 +7,7 @@ roadmap). Read this one first.
 
 > **Layer-2 session (2026-09).** A working session took layer 2 on its own, with layer 3 deliberately
 > set aside. It settled: the `interface`/`datatype` keyword split; **views** (§3); one base interface
-> per datatype; cross-phase access forbidden in favour of `scan` state (§4); the spatial-vs-temporal
+> per datatype; cross-stage access forbidden in favour of `scan` state (§4); the spatial-vs-temporal
 > alternation distinction (§4); the top-level type and the external-boundary rule (§4); nominal
 > compatibility (§4); `map`/`oneach`, scan state scoping and seeding, and rate contracts (§6); and the
 > line between what belongs in the language and what belongs in the stdlib (§6). Those sections carry
@@ -394,7 +394,7 @@ for this design, worth internalizing before arguing about layout:
 | tier | what | cost |
 |---|---|---|
 | 1 | wire naming, slicing, views, statically-known lifecycle extent | free — nothing emitted, or it constant-folds |
-| 2 | a data-dependent layer-2 FSM | small, bounded — sized by *phase count*, not data width; order of tens of FFs |
+| 2 | a data-dependent layer-2 FSM | small, bounded — sized by *stage count*, not data width; order of tens of FFs |
 | 3 | anything **stored** (buffers, skid buffers, a beat held across a stage) | real, proportional to width |
 | 4 | the datapath (MD5's 64 rounds, AES's 10, the CMS sketch) | dominant |
 
@@ -609,6 +609,11 @@ deferred; see §6.
 
 ## 4. Layer 2 — temporal (new)
 
+> **Terminology (2026-10):** a `seq`'s components are **stages**. Earlier text called them *phases*; it was
+> renamed throughout `brainstorming/claude/` (type-system, applications, the header-parser and MD5
+> sketches) when stage-generic functions (§6) made the word part of the language (`I: stage of D`).
+> `fsm-sugar.md` is untouched — its `phase` is an identifier in its FSM examples.
+
 ### The keyword, and what a datatype is anchored to
 
 `brainstorming/examples/md5-fsm.md` already established the keyword split, with each layer defined over
@@ -632,9 +637,9 @@ base.** Hard rule. The compact statement:
 > The base interface pins the wire budget, the views are the alphabet, and the datatype is the regex
 > over that alphabet.
 
-This is what keeps the wire budget explicit: on a 256-bit AXI beat, every phase is physically one
+This is what keeps the wire budget explicit: on a 256-bit AXI beat, every stage is physically one
 `axi_beat`, and the datatype describes only how the meaning of those same 256 bits changes over time.
-The apparent awkwardness of a narrow phase inside a wide base argues *for* the rule — anything crossing
+The apparent awkwardness of a narrow stage inside a wide base argues *for* the rule — anything crossing
 a physical channel has uniform width anyway, so the cost is identical either way and the rule merely
 makes you write it down. It also gives `regroup` a clean type: a function between two datatypes with
 *different* bases, i.e. crossing base interfaces requires an explicit gearbox.
@@ -702,7 +707,7 @@ single(T)          // exactly one beat — the default when a bare interface app
 stream(T)          // one or more beats, bounded, carries a derived `last`
 infinite(T)        // unbounded, no `last`
 repeat(T, n)       // exactly n beats, n a static parameter
-seq { a: D; b: E } // concatenation; phases may have DIFFERENT beat interfaces
+seq { a: D; b: E } // concatenation; stages may have DIFFERENT beat interfaces
 choice { a: D; b: E } // alternation — NO embedded selector; the producer chooses
 ```
 
@@ -756,7 +761,7 @@ Under an implicit outer stream there is nowhere to attach the longer scope. Cons
   `stream` exists, its `last` is where per-lifecycle state resets. Two bounded `stream` inputs is
   genuinely ambiguous and should be a type error requiring an explicit declaration.
 
-**`seq` phases may have different beat interfaces.** This subsumes the visibility idea from an earlier
+**`seq` stages may have different beat interfaces.** This subsumes the visibility idea from an earlier
 draft's state-machine sketch (`brainstorming/archive/protocols.md:110–140`, which frames a protocol as
 `hardware`/`states`/`transitions`): physically it is a **tagged union over a shared wire budget, where
 the FSM state is the tag**. No in-band tag bits are needed because the state *is* the tag — which is the
@@ -790,7 +795,7 @@ their costs differ by orders of magnitude:
 | | selector and selected content | mechanism | cost |
 |---|---|---|---|
 | **spatial** | in the *same* beat (ethertype at bytes 12–13 decides how bytes 14+ of beat 0 read) | comparator + mux, everything on the wires at once | combinational, cheap |
-| **temporal** (`choice`) | continuation differs in *beat count* after this phase | real FSM state | small but real |
+| **temporal** (`choice`) | continuation differs in *beat count* after this stage | real FSM state | small but real |
 
 Spatial alternation is the **sum type** — the thing this design started from, before views arrived —
 and it needs to come back in, because the straddling problem forces it: protocol headers do not align
@@ -850,13 +855,13 @@ Settled in the 2026-09 session.
 > guarantee line below; branches need not reconverge; nesting is allowed; DAG-only. Spatial alternation
 > itself — value-level sum types and `match` — now lives with the FSM-sugar track (`fsm-sugar.md`'s
 > `enum` + `match`), scheduled after layer 2, so that `match` covers both enum tags and `choice` tags.
-> *(Updated 2026-10: matching on a lifecycle's phases briefly moved into layer 2, then was replaced by
+> *(Updated 2026-10: matching on a lifecycle's stages briefly moved into layer 2, then was replaced by
 > stage-generic functions — see §6, "Stage-generic functions". `match` stays with the FSM-sugar track.)*
 
 **The `select` lives in the datatype definition, not in the function body** (confirmed 2026-09). The
 header parser sketch writes it that way —
 `h1: single(select(h0.eth.ethertype) { 0x0800 => beat1_v4; ... })` — and the alternative of matching
-inside a function body was raised only because the datatype form appears to read an earlier phase's
+inside a function body was raised only because the datatype form appears to read an earlier stage's
 field. That objection is resolved above: the compiler registers the *resolved branch index*, one bit
 for a two-way select rather than the selector's full width. Putting it in the datatype is also what
 makes the guarantee available to consumers, which is the point of the next decision.
@@ -869,13 +874,13 @@ cannot provide a compile-time property. This sharpens the language/stdlib line f
 > Anything whose value is a **circuit** may live in the stdlib. Anything whose value is a **static
 > guarantee** has to be in the language.
 
-**Selector provenance falls out of the access rule.** Since a phase's view is live only during that
-phase, `choice(hdr.ethertype)` is legal only while still in `hdr` — which is exactly the moment the
+**Selector provenance falls out of the access rule.** Since a stage's view is live only during that
+stage, `choice(hdr.ethertype)` is legal only while still in `hdr` — which is exactly the moment the
 transition out of it is computed. So:
 
 | selector reads | legality | cost |
 |---|---|---|
-| the phase being transitioned out of | legal | a comparator on the path to the FSM transition — §2's "late-arriving control" |
+| the stage being transitioned out of | legal | a comparator on the path to the FSM transition — §2's "late-arriving control" |
 | anything earlier | not reachable as a view; must be in `scan` state | registered, free |
 
 The two are syntactically distinct, so the cost is visible in the source without needing a report.
@@ -901,7 +906,7 @@ comparison, logical operators and accessors — enough for `ethertype == 0x0800`
 `version == 4 && ihl > 5` — with zero grammar delta and combinational-by-construction for free. Letting
 a full circuit expression into a datatype definition would embed the connection sublanguage inside type
 definitions. Anything more complex is computed into `scan` state by an ordinary function first and
-branched on there, which is already the idiom for cross-phase data.
+branched on there, which is already the idiom for cross-stage data.
 
 Selectors must additionally be **register-free**. Note this has an independent justification from
 `map`'s superficially similar rule: a selector sits in the FSM's state → next-state → state loop, so a
@@ -912,7 +917,7 @@ being pipelined away. Allowed, but worth keeping shallow.
 
 **Branches need not reconverge.** `seq { pre; choice { ... } }` is legal and is the common packet-
 processing shape; each branch then independently reaches `last`. Reconvergent branches are equally
-fine — the post-choice phase has one type on all paths, since it is one `seq` phase.
+fine — the post-choice stage has one type on all paths, since it is one `seq` stage.
 
 **Nesting is allowed.** Ethernet → IPv4 → TCP/UDP is two levels. DAG-only bans cycles, not depth.
 
@@ -925,7 +930,7 @@ for a lifecycle to end before the `seq` structure is exhausted?**
 **`null` is a zero-beat lifecycle.** It exists because `stream(T)` is one-or-more, and a body of zero
 beats is not an edge case — a minimum-size Ethernet frame is 64 bytes, exactly two beats, and the
 headers account for 54 of them, so the body is empty. `null` composes two ways: as a `choice` branch
-(`choice(...) { ... => stream(T); ... => null; }`) and as the way to declare a trailing phase absent.
+(`choice(...) { ... => stream(T); ... => null; }`) and as the way to declare a trailing stage absent.
 
 > *Naming:* GAPL already uses `null` in function IO for "no ports"
 > (`function md5_initial_state() null => o: md5_state`). Reusing the keyword for "no beats" is the same
@@ -936,7 +941,7 @@ also admit zero. That is the **length-derived `last`** already filed as §10 ite
 a down-counter rather than a flag). It does not help here — a packet body's extent comes from `tlast`,
 not from a declared count — so `null` is the answer for this case and the counted form stays deferred.
 
-**`last` returns the FSM to its initial state, regardless of phase.** A frame shorter than the datatype
+**`last` returns the FSM to its initial state, regardless of stage.** A frame shorter than the datatype
 permits — a runt, from a collision or a hostile sender — ends during `h0` when the type said at least
 two beats would arrive. Without a rule, the FSM can still be mid-`seq` when the next packet starts, so
 it reads that packet's first beat as its own second, and every subsequent packet is misparsed:
@@ -963,7 +968,7 @@ one-output-per-lifecycle rate that split/recombine depends on: the header path l
 the payload path does not, and the rejoin pairs every later header with the wrong payload — the same
 desynchronization one level up. Dropping, if wanted, belongs after the rejoin, as a filter on `runt`.
 Option (3) needs the body to observe "`last` arrived early", which is part of the grammar's
-phase-surfacing question.
+stage-surfacing question.
 
 ### Alternation: the producer chooses
 
@@ -976,7 +981,7 @@ datatype ip_payload choice { v4: stream(ipv4_beat); v6: stream(ipv6_beat) }
 
 The *producing* function decides which branch its output takes, using ordinary value-level logic in its
 own body, and publishes that decision as a **tag on the channel** — one more control wire alongside
-`valid`, `last`, `ready` and `phase`, costing log₂(branches) bits. Consumers are then bound by it: they
+`valid`, `last`, `ready` and `stage`, costing log₂(branches) bits. Consumers are then bound by it: they
 must match on the tag before reading branch-specific fields, and exhaustiveness is checkable.
 
 The virtue is that it puts three different things in three appropriate places:
@@ -997,14 +1002,14 @@ always picks a branch the type declares:
   no provenance question; the producer decides however it likes internally, and by the time the tag
   reaches the channel it is a registered value.
 
-**What it costs:** the phase FSM is not purely a counter. It gains a registered branch tag selecting
-which per-branch transition table applies — so it is sized by phase count × branch count rather than
-phase count alone. Still tens of bits, still no deep logic.
+**What it costs:** the stage FSM is not purely a counter. It gains a registered branch tag selecting
+which per-branch transition table applies — so it is sized by stage count × branch count rather than
+stage count alone. Still tens of bits, still no deep logic.
 
 **DAG-only still applies**, for the same reason as before: loops in the choice graph give unbounded,
 data-dependent extent and undecidable buffer sizing.
 
-**And it resolves the `null` question.** An optional trailing phase is just
+**And it resolves the `null` question.** An optional trailing stage is just
 `choice { present: stream(T); absent: null }`, with the producer picking — which it can, since it knows
 whether `last` already arrived. No separate mechanism needed.
 
@@ -1014,11 +1019,11 @@ up the type system's knowledge that beat structure varied ("type-safe parsed out
 lifecycle," `applications.md` option A). The producer-chooses model keeps that knowledge while still
 keeping expressions out of datatype definitions, which was the original motivation.
 
-### The access surface: a phase's view is live only during that phase
+### The access surface: a stage's view is live only during that stage
 
-**Cross-phase field access is forbidden. Anything you need later is `scan` state.** The L4 load
+**Cross-stage field access is forbidden. Anything you need later is `scan` state.** The L4 load
 balancer does not reach back for `i.eth.dst` while the body streams; it runs a `scan` whose accumulator
-is a `five_tuple`, filled during the header phases and read thereafter.
+is a `five_tuple`, filled during the header stages and read thereafter.
 
 Two reasons, and the second is the real one:
 
@@ -1028,8 +1033,8 @@ Two reasons, and the second is the real one:
    the same reasoning §7 used to reject LSP inlay hints for island boundaries.
 2. §2 says a layer-2 description is schedule-neutral only if its transitions are **causal and local** —
    next state a function of the current beat and current state. That is exactly what `scan`'s `step`
-   receives. So forbidding cross-phase access is not an arbitrary restriction; **it is §2's causality
-   criterion made syntactic.** Cross-phase field access would permit descriptions that violate it,
+   receives. So forbidding cross-stage access is not an arbitrary restriction; **it is §2's causality
+   criterion made syntactic.** Cross-stage field access would permit descriptions that violate it,
    which is precisely why it would then need cost-reporting to stay honest.
 
 A useful consequence for the alternation work: since a selector can only reference what is already in
@@ -1039,12 +1044,12 @@ by construction** rather than needing scoping rules to enforce it.
 ### Position is unambiguous, because a channel can delimit only one variable extent
 
 A `packet = seq { h1: single(V1); h2: single(V2); hb: single(V3); body: stream(V4) }` carries exactly
-one `last` — the body's — and because `body` is the final phase, the body's `last` *is* the packet's
-end. The three `single` phases are statically sized, so tracking them is a 2-bit counter: §2's
+one `last` — the body's — and because `body` is the final stage, the body's `last` *is* the packet's
+end. The three `single` stages are statically sized, so tracking them is a 2-bit counter: §2's
 "static extent → the FSM evaporates" row.
 
 This generalizes: **at most one variable-extent level is delimitable per channel**, because the bus
-carries one `tlast`. A datatype with two variable-extent phases (`seq { a: stream(X); b: stream(Y) }`)
+carries one `tlast`. A datatype with two variable-extent stages (`seq { a: stream(X); b: stream(Y) }`)
 is not physically expressible on a single AXI-Stream at all — there is no delimiter to mark where `a`
 ends. So the rule falls out of the boundary rule below rather than needing to be imposed.
 
@@ -1433,7 +1438,7 @@ summaries.
   propagates correctly with no enable at all. Deferred for three reasons:
   - **The elastic graph is coarse — islands are its nodes.** All the deep combinational paths (MD5's 64
     rounds, AES's 10, the hash functions) live *inside* islands, where plain registers are correct. What
-    remains between them is shallow: a phase counter, a comparator, a join computing
+    remains between them is shallow: a stage counter, a comparator, a join computing
     `fire = (∧ valid_i) && ready_out`. Few edges, so few buffers. Contrast fine-grained elastic HLS,
     where every operation is a node — which is why buffer placement is MILP-hard there (Josipović et
     al., §9) and a much smaller problem here.
@@ -1466,7 +1471,7 @@ structure, and its presence needn't be represented per channel. Mark **protocol 
 | `valid` | protocol — `@valid`, `@ready_valid` |
 | `ready` | protocol — `@ready_valid` only |
 | `last` | datatype — one per bounded level |
-| `phase` | datatype — `seq` |
+| `stage` | datatype — `seq` |
 | branch tag | datatype — `choice` |
 | `enable` | coercion structure — where the islands are |
 
@@ -1477,7 +1482,7 @@ representation is unnecessary, and this matches a pattern the codebase already u
 **Transmitted vs derived.** The useful split among those signals is not by name but by *who holds the
 information*:
 
-- **Derived** — computable by the consumer from a counter against the static structure: `phase`, a
+- **Derived** — computable by the consumer from a counter against the static structure: `stage`, a
   `repeat`'s iteration index, and `last` *when the extent is static*.
 - **Transmitted** — the consumer cannot compute it: `last` when the extent is **data-dependent** (a
   `stream`), and a `choice`'s branch tag.
@@ -1490,13 +1495,13 @@ a wire for the same reason a `stream`'s FSM cannot evaporate at compile time.
 > **A channel carries exactly what the consumer cannot derive, and nothing else.**
 
 So the crossing set is `{valid, ready, last, branch tag}` — the transmitted signals, which cross by
-definition since the producer holds information the consumer lacks. **`phase` is re-derived locally**,
+definition since the producer holds information the consumer lacks. **`stage` is re-derived locally**,
 per module, by counting `fire`s against the static structure and resetting on `fire && last`. Note a
-`choice` makes the phase structure differ per branch, so deriving `phase` needs the branch tag — which
+`choice` makes the stage structure differ per branch, so deriving `stage` needs the branch tag — which
 is transmitted anyway, so the dependency is already satisfied.
 
-The alternative — transmitting `phase` — is not free: it would have to stay aligned with its data
-exactly as `valid` and `last` do, widening the delay lines those already require by log₂(phases) bits
+The alternative — transmitting `stage` — is not free: it would have to stay aligned with its data
+exactly as `valid` and `last` do, widening the delay lines those already require by log₂(stages) bits
 per stage. Re-deriving costs a counter but *no* delay line, since it is computed at each stage from
 signals already aligned there. Both are small, and smaller still because the elastic layer is coarse —
 "per module" means per island boundary, not per gate. The single-source-of-truth objection to deriving
@@ -1508,8 +1513,8 @@ in N places dissolves too, since the derivation lives in one stdlib function ins
 > reasoning.
 
 **The lifecycle FSM is a stdlib GAPL function**, not compiler-synthesised nodes. Everything it needs —
-a register for the phase, one for the branch tag, comparators, an increment, muxes — is expressible in
-GAPL, and it is parameterised by *static* properties of the datatype (phase count, which phase is the
+a register for the stage, one for the branch tag, comparators, an increment, muxes — is expressible in
+GAPL, and it is parameterised by *static* properties of the datatype (stage count, which stage is the
 trailing stream, branch count). Lowering a datatype becomes *instantiating* it. That keeps it on §6's
 stdlib line (hardware whose source you can read), makes it testable as ordinary GAPL through `sim-test`,
 and needs no new synthesis machinery in `NodeBuilder`. The `fire` gating and the lifecycle reset are
@@ -1583,7 +1588,7 @@ plumbing is a **post-retiming pass**. This is precisely why §5 cares about the 
 constraint: forcing all of a module's outputs to share one lag is what makes "the island's latency" a
 single well-defined number rather than a per-path one.
 
-**Open from this work:** how `phase` and the branch tag are *surfaced* to a consumer's body (§10 item
+**Open from this work:** how `stage` and the branch tag are *surfaced* to a consumer's body (§10 item
 14 — really a grammar question); and two small checks — whether a static `clog2` exists or needs
 writing by static recursion, and `if_else`'s actual signature. (Scope-tagging of lifecycle registers,
 formerly listed here, turned out to need no mechanism — see "State scoping" in §6.)
@@ -1717,14 +1722,14 @@ feedback path it cannot.
 
 **Position reaches step functions as data; combinators are compiler-built; there is no body syntax for
 querying lifecycle machinery.** The model is Kotlin's `forEach` / `forEachIndexed`: alongside a plain
-combinator, an *indexed* variant whose step receives a position record (first, last, which phase) with
+combinator, an *indexed* variant whose step receives a position record (first, last, which stage) with
 each beat. This extends the rule already recorded below — "lifecycle position reaches such functions as
 *data*, via the stdlib's existing `last(T)` and `valid(U)` record interfaces, never as control" — of
 which `scan`'s `last(T)` step argument is the smallest case.
 
-It covers every case that seemed to need bodies to see position: a **parser** gets the phase with each
+It covers every case that seemed to need bodies to see position: a **parser** gets the stage with each
 beat and branches on it; a **producer choosing a `choice` branch** returns the branch as data in its step's
-output; a **truncated lifecycle** (§10 item 19's opt-in) shows up as `last` arriving during an early phase.
+output; a **truncated lifecycle** (§10 item 19's opt-in) shows up as `last` arriving during an early stage.
 
 **Why the combinators are then compiler-built.** Something must compute position and make an accumulator
 update only on beats that transfer (`fire`) and reload its seed on a lifecycle's first beat. GAPL code
@@ -1745,27 +1750,27 @@ so cost is still legible where the code is written. This **supersedes §5's "the
 GAPL function"**.
 
 **What this gives up until `match` exists, and when checking moves to the compiler.** Before `match`, the
-indexed step receives each beat as its **base** type — the only type every phase shares — plus the phase
-as a number. Projecting is free, so every phase's view is available on every beat:
+indexed step receives each beat as its **base** type — the only type every stage shares — plus the stage
+as a number. Projecting is free, so every stage's view is available on every beat:
 
 ```text
 // illustrative only
 function step() p: indexed(axi_beat), s: hdr => o: …, s2: hdr {
     p.beat => project(axi_beat, eth_beat)  => declare e: eth_beat;
     p.beat => project(axi_beat, ipv4_beat) => declare v: ipv4_beat;
-    p.phase, literal(2, 0) => equals(2) => declare in_h0: boolean;
+    p.stage, literal(2, 0) => equals(2) => declare in_h0: boolean;
     in_h0, e.dst, s.dst => if_else(wire[48]) => s2.dst;   // capture dst only during h0
 }
 ```
 
-So it is the **user's** responsibility to read the right view in the right phase (reading `v.src_ip`
-during `h0` silently yields Ethernet bytes), to keep phase numbers in step with the datatype (`literal(2, 0)`
-means `h0` only because `h0` is listed first; inserting a phase shifts every constant after it), and to
-cover every phase. The damage is bounded: a wrong-view read gives wrong values, never undefined hardware,
+So it is the **user's** responsibility to read the right view in the right stage (reading `v.src_ip`
+during `h0` silently yields Ethernet bytes), to keep stage numbers in step with the datatype (`literal(2, 0)`
+means `h0` only because `h0` is listed first; inserting a stage shifts every constant after it), and to
+cover every stage. The damage is bounded: a wrong-view read gives wrong values, never undefined hardware,
 and lifecycle tracking (`last`, resynchronization) stays correct regardless.
 
-**Once `match` exists, the position type becomes a tagged union** whose variants are the datatype's phases,
-each carrying the beat already projected to that phase's view, reachable only by matching:
+**Once `match` exists, the position type becomes a tagged union** whose variants are the datatype's stages,
+each carrying the beat already projected to that stage's view, reachable only by matching:
 
 ```text
 // illustrative only
@@ -1776,10 +1781,10 @@ match p {
 }
 ```
 
-The compiler then checks that each arm sees only its own phase's view, that arm names match the
-datatype's phase names (so renaming or inserting a phase is a compile error, not a silent shift), and that
-every phase is covered or an explicit default is written. The hardware is unchanged — free projections, and
-`match` lowers to a phase comparison plus muxes — so this is §4's "tagged union over a shared wire budget,
+The compiler then checks that each arm sees only its own stage's view, that arm names match the
+datatype's stage names (so renaming or inserting a stage is a compile error, not a silent shift), and that
+every stage is covered or an explicit default is written. The hardware is unchanged — free projections, and
+`match` lowers to a stage comparison plus muxes — so this is §4's "tagged union over a shared wire budget,
 where the FSM state is the tag", made visible to the type system. **Responsibility moves to the compiler
 exactly when the indexed combinator's position type changes from the untyped record to the tagged union.**
 The producer side moves at the same point: before `match`, a step choosing a `choice` branch returns a
@@ -1794,19 +1799,19 @@ record).
 
 ### Producing structured output, and how much the language guarantees (decided 2026-10)
 
-**The asymmetry.** On input, position is *observed*: the per-channel tracker says which phase each beat is
-in. On output it must be *constructed*: phases emitted in declared order, each beat of its phase's view,
+**The asymmetry.** On input, position is *observed*: the per-channel tracker says which stage each beat is
+in. On output it must be *constructed*: stages emitted in declared order, each beat of its stage's view,
 `last` on the right beat, the branch tag set for every `choice` — and output beats need not align with
 input beats (encapsulation adds a header beat, decapsulation drops one, a summary changes the structure
 entirely). The lifecycle constructs also split by who supplies the boundary: **data-dependent** delimiters
-(`stream`'s `last`) must be signalled by someone, while **structural** ones (`single`, `seq`'s phase
+(`stream`'s `last`) must be signalled by someone, while **structural** ones (`single`, `seq`'s stage
 boundaries, `repeat`'s count) follow from their components ending — and the structural ones are what a
 type system can guarantee, because a correct producer has no freedom there.
 
-**What any solution must provide**: (1) type safety — phases in order, each of the right view, `last` only
+**What any solution must provide**: (1) type safety — stages in order, each of the right view, `last` only
 where the datatype allows; (2) an explicit rate relationship between input and output beats, as a rate
 contract; (3) visible cost — inserting a beat means holding an input beat or stalling the input, and which
-must be obvious; (4) causality — an output phase depending on input not yet seen (a header carrying the
+must be obvious; (4) causality — an output stage depending on input not yet seen (a header carrying the
 body's checksum) means buffering the whole lifecycle, and that buffer is written, not hidden.
 
 **Is a guarantee always possible? Two routes, with opposite limits.**
@@ -1819,8 +1824,8 @@ body's checksum) means buffering the whole lifecycle, and that buffer is written
   regularity — so "does this machine only ever emit sentences of that language?" reduces to regular-language
   inclusion. Infeasible in practice: the state space is 2^(register bits).
 - **The practical middle separates safety from liveness.** Safety ("never out of order, never the wrong
-  view, never `last` misplaced") is cheap if the compiler tracks only the *output's phase* as control state
-  — typestate, as in session types — checking that each arm emitting in phase *X* emits only phases legal
+  view, never `last` misplaced") is cheap if the compiler tracks only the *output's stage* as control state
+  — typestate, as in session types — checking that each arm emitting in stage *X* emits only stages legal
   after *X*, while data still chooses among legal branches. Liveness ("eventually reaches `last`") becomes
   a `simengine` assertion, as rate contracts already are: hangs are debuggable, silent corruption is not.
 
@@ -1829,8 +1834,8 @@ on is always visible:
 
 | rung | guarantee | covers |
 |---|---|---|
-| 1. combinators | full, static, by construction | `map`, `scan`, `fold`, concatenation, splitting, phase-aligned transforms |
-| 2. a typed **unfold** producer | static safety (output-phase typestate) + runtime liveness | arbitrary data-dependent structure |
+| 1. combinators | full, static, by construction | `map`, `scan`, `fold`, concatenation, splitting, stage-aligned transforms |
+| 2. a typed **unfold** producer | static safety (output-stage typestate) + runtime liveness | arbitrary data-dependent structure |
 | 3. raw registers (`@pure` + `register`, as today) | runtime assertions only | anything a circuit can do |
 
 The recursion-schemes vocabulary names the shape: consuming a structure is a **fold** (catamorphism —
@@ -1843,19 +1848,19 @@ Precedents are listed in §9.
 through the application corpus and adding combinators as each application needs them. Rung 2 is deferred
 (§10 item 22). The initial output-structure combinators, all typed and rate-explicit:
 
-- **(A) phase-aligned transform** — the output `seq` has the input's shape; each input phase maps to the
-  corresponding output phase. Rate-preserving and cheap. Covers header *rewriting* (TTL decrement, NAT,
-  MAC swap). With phase `match`, it is one step whose arms each return the matching output variant, checked
+- **(A) stage-aligned transform** — the output `seq` has the input's shape; each input stage maps to the
+  corresponding output stage. Rate-preserving and cheap. Covers header *rewriting* (TTL decrement, NAT,
+  MAC swap). With stage `match`, it is one step whose arms each return the matching output variant, checked
   for correspondence.
 - **(B) concatenation** — an output `seq` built from independently produced channels
   (`single(eth)`, `single(ipv4)`, `stream(body)` → `seq { eth; ipv4; body }`). Rate contract: one lifecycle
   of each. A small sequencer plus backpressure on its inputs. Covers encapsulation and recombining after a
   split. §6's `merge` with the append policy.
-- **(C) splitting**, the dual of (B) — a `seq` into separate channels per phase. With (B), the
+- **(C) splitting**, the dual of (B) — a `seq` into separate channels per stage. With (B), the
   split → transform → concatenate architecture (§10 item 2); with a dropped channel, decapsulation. §6's
   positional split.
 
-~~**Phase `match` moves into layer 2.**~~ *Reversed the same day.* Without some way to unpack it, `seq` is
+~~**Stage `match` moves into layer 2.**~~ *Reversed the same day.* Without some way to unpack it, `seq` is
 barely usable, and (A) needs one — but stage-generic functions (next subsection) provide it with no
 `match` at all. `match` stays with the FSM-sugar track as originally scheduled.
 
@@ -1895,7 +1900,7 @@ machinery GAPL already has.
   The bound (`I: stage of packet`) additionally gives the compiler the closed set of possible `I`s, so it can
   check coverage directly. New: static `if` must compare **types** (`I == eth_beat`), where today it compares
   only integers.
-- **The phase-aligned transform (A) is `map_stages`**, binding `I` and `O` pairwise to the input and output
+- **The stage-aligned transform (A) is `map_stages`**, binding `I` and `O` pairwise to the input and output
   datatypes' corresponding stages; the compiler checks the two datatypes' stages correspond.
 - **State across stages is `scan_stages`**: each instantiation receives the state when its stage starts and
   returns it when the stage ends, threading state through the sequence — §4's "carry it in `scan` state",
@@ -2190,7 +2195,7 @@ The tier a function occupies should be legible from its signature.
 - **Tier 0** — pure datapath, `T => U`. Sees neither layer. Should be the overwhelming majority.
 - **Tier 1** — combinator instantiation. Signature mentions lifecycles; body is combinators fed pure
   functions. Where essentially all pipeline-level business logic belongs.
-- **Tier 2** — lifecycle-aware bodies. Read-only derived predicates (`i.first`, `i.last`, `i.phase`) and
+- **Tier 2** — lifecycle-aware bodies. Read-only derived predicates (`i.first`, `i.last`, `i.stage`) and
   lifecycle-scoped state (`register_per_lifecycle`). Never raw wires.
 - **Tier 3** — rate control as guarded actions: declare "consume a beat" / "emit a beat" and let the
   compiler derive valid/ready. This is Bluespec's guarded-method model, and it is precisely what
@@ -2204,7 +2209,7 @@ The tier a function occupies should be legible from its signature.
 
 > **Lifecycle structure belongs in the language. Field extraction belongs in the stdlib.**
 
-Layer 2's job is temporal agreement and delimiters — `stream`/`seq`/`choice`, `last`, phase — because
+Layer 2's job is temporal agreement and delimiters — `stream`/`seq`/`choice`, `last`, stage — because
 that is what producer and consumer must agree on and what nothing else can check. Offsets, straddling,
 shifting, and accumulation move out.
 
@@ -2398,11 +2403,11 @@ Surveyed in the 2026-09 session across `gapl_wrapper.v`, `util/**` and `packet_p
 finite state machine the author wrote by hand. This is the most direct evidence available of what the
 language needs to absorb, because **these modules are in Verilog precisely because GAPL could not
 express them.** Sixteen state machines (8 with named states, 8 implicit — counters or flags driving
-distinct phases), plus the three that MD5 and AES-CTR would add.
+distinct stages), plus the three that MD5 and AES-CTR would add.
 
 | FSM kind | instances | covered by | status |
 |---|---|---|---|
-| **Position** within a lifecycle | `packet_packer` (eth→ip→udp→body), `packet_processor` (header vs body), `axis_mask_back`, `axis_trim_front`, `variable_width_queue`'s first-beat flag | `seq` + compiler-derived phase/`first`/`last` | designed |
+| **Position** within a lifecycle | `packet_packer` (eth→ip→udp→body), `packet_processor` (header vs body), `axis_mask_back`, `axis_trim_front`, `variable_width_queue`'s first-beat flag | `seq` + compiler-derived stage/`first`/`last` | designed |
 | **Accumulation** across a lifecycle | `axis_parser` (field assembly), MD5's byte count, AES-CTR's counter | `scan` state, auto-reset on `last` | designed |
 | **Conditional trailing emission** | `axis_pad_output`, MD5's extra padding block | `scan_with_tail`'s `tail: S => valid(U)` | designed |
 | **Per-lifecycle reset by serialization** | `axis_mutual_exclusion`, `packet_parser`'s nine-parser reset | `scan`/`fold` reset on `last` — *deletes* these | designed |
@@ -2459,7 +2464,7 @@ Confidence marked. Unverified items were recalled, not checked.
 **Producing typed output** (added 2026-10 for §6, "Producing structured output…"; recalled, not checked)
 - *Session types* and *typestate* (Strom & Yemini) — a process must follow a protocol of sequence, choice
   and recursion, with the checker tracking protocol state through the program. The closest match to the
-  *output* side, and the basis of rung 2's output-phase tracking.
+  *output* side, and the basis of rung 2's output-stage tracking.
 - *XDuce* (Hosoya & Pierce) and *CDuce* — regular-expression types for XML: types are regular languages,
   programs transform one to another, and the checker verifies output conformance. Milo, Suciu & Vianu,
   "Typechecking for XML Transformers" — undecidable for general transformations, decidable for restricted
@@ -2572,7 +2577,7 @@ Ordered roughly by how much they block.
    **Reshaped (2026-09): `choice` exists, but carries no selector — the producer chooses.** See
    "Alternation: the producer chooses" in §4. That settles the semantics and eliminates the mandatory
    `else` and the selector-provenance analysis entirely, since a producer can only pick a branch the
-   type declares. It also resolves `null`'s optional-trailing-phase spelling. What remains of this item:
+   type declares. It also resolves `null`'s optional-trailing-stage spelling. What remains of this item:
    - **Surface syntax**, for `view`, `datatype`, and the boundary keyword — folded into the grammar
      work that has to happen before implementation regardless.
    - ~~**Datatype compatibility: nominal or structural?**~~ **Resolved (2026-09): nominal.** Aliases
@@ -2632,7 +2637,7 @@ Ordered roughly by how much they block.
 3. ~~**`map` is overloaded**~~ — **resolved (2026-09):** the per-lifecycle sense is now `oneach`, a
    type-level operator that emits nothing; `map` keeps the beat-wise, logic-generating meaning. See §6.
 4. **Direction reversal / control plane.** Runtime-configurable rule tables need a host write path
-   (AXI4-Lite: address, write-enable, request/response). Information flow reverses by phase, which the
+   (AXI4-Lite: address, write-enable, request/response). Information flow reverses by stage, which the
    unidirectional lifecycle language cannot express. This is the deferred session-types case. An
    `optional<T>` sketch was recalled from the original conversation as reaching for this, but **it could
    not be located anywhere in the current tree** (not in `brainstorming/archive/interfaces.md`,
@@ -2731,8 +2736,8 @@ Ordered roughly by how much they block.
     `CombinationalLoopDetector`'s old flattening approach and already fixed. Whether layer-2/3 work
     reintroduces a compile-time concern worth tracking is genuinely open, but the specific evidence
     cited for it was wrong.
-14. **Field-access syntax.** The *mechanism* is settled — current-phase access only, via the phase's
-    view; cross-phase carry via `scan` state; lifecycle position reaching pure functions as data through
+14. **Field-access syntax.** The *mechanism* is settled — current-stage access only, via the stage's
+    view; cross-stage carry via `scan` state; lifecycle position reaching pure functions as data through
     wrapper records (§4, §6). The concrete surface syntax is not written down.
     **Resolved (2026-10):** bodies never query position. A stage is handled by an instantiation of a
     stage-generic function (§6, "Stage-generic functions"), and a stream's per-beat position reaches a
@@ -2806,12 +2811,12 @@ Ordered roughly by how much they block.
     default.
 21. **Anonymous functions.** *Todo, recorded 2026-10.* Combinators take function parameters (`step`, `op`),
     and today each must be a named top-level function. Lambdas would make `map`/`scan`-style code — and
-    phase `match` arms handing beats to small transforms — much lighter. Worth designing once the
+    stage `match` arms handing beats to small transforms — much lighter. Worth designing once the
     combinator set has settled from the application corpus.
 22. **A typed unfold producer** (rung 2 of the ladder in §6, "Producing structured output…"). *Deferred
     2026-10: layer 2 is by-construction only.* For output whose structure depends on data in ways no
     combinator covers: a step yielding the next output element and next state, with the compiler tracking
-    the output's phase as typestate (static safety) and `simengine` asserting liveness. Revisit when an
+    the output's stage as typestate (static safety) and `simengine` asserting liveness. Revisit when an
     application in the corpus needs something the combinators cannot express.
 23. **Stage dispatch by type merges stages that share a datatype.** *Deferred 2026-10.* Stage-generic
     functions (§6) dispatch on the stage's datatype, so two stages with the same datatype — two

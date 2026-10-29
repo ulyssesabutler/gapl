@@ -11,7 +11,7 @@ closely onto what follows.
 
 | # | application | feasible now? | tests / blocked on |
 |---|---|---|---|
-| 1 | Fixed-protocol header parser | yes | `seq` heterogeneous phases |
+| 1 | Fixed-protocol header parser | yes | `seq` heterogeneous stages |
 | 2 | CRC32 / Ethernet FCS | yes | `fold`, without MD5's Fmax problem |
 | 3 | AES-CTR | yes | contrast case: pipelineable recurrence |
 | 4 | L4 load balancer | yes | `seq` + in-flight rewrite + config latch |
@@ -34,7 +34,7 @@ the existing CMS).
 ### 1. Fixed-protocol header parser (Ethernet + IPv4)
 
 Extract MACs, IPs, ports, protocol, payload length at **fixed byte offsets**. The purest test of `seq`
-with heterogeneous phases — header beats and body beats on the same wires meaning different things —
+with heterogeneous stages — header beats and body beats on the same wires meaning different things —
 which is the one layer-2 feature MD5 does not exercise at all. No memory, no rate relationships, no
 recurrences.
 
@@ -53,13 +53,13 @@ version feasible while making the general version an explicit, scheduled piece o
 `seq { header1: single(V1); header2: single(V2); headerbody: single(V3); body: stream(V4) }` and every
 `Vn` is a **view** of the one base interface `axi_beat` (`type-system.md` §3–§4). So views are not
 optional decoration for this application — the one-base-per-datatype rule makes them the mechanism that
-lets a `seq` have heterogeneous phases at all. The conversion itself generates only the phase-tracking
+lets a `seq` have heterogeneous stages at all. The conversion itself generates only the stage-tracking
 FSM: same base, re-typed temporal structure, no datapath.
 
 Two things this application will run straight into:
 
 - **Headers do not align to beat boundaries.** An Ethernet header is 14 bytes and an IPv4 header 20, so
-  on a 32-byte beat they share beat 0 and the 5-tuple straddles beats 0 and 1. A phase's view therefore
+  on a 32-byte beat they share beat 0 and the 5-tuple straddles beats 0 and 1. A stage's view therefore
   routinely covers the tail of one protocol header and the head of the next — which is why the view
   should be a struct of structs, and why **spatial alternation** (choosing an interpretation from a
   field in the *same* beat) is needed alongside `choice`. See `type-system.md` §4.
@@ -88,7 +88,7 @@ before/after on exactly the recurrence problem — same framework, one hits the 
 ### 4. L4 load balancer
 
 Parse the 5-tuple, hash it, pick a backend, rewrite the destination. Three things at once: `seq`
-phases, modifying the header while the body passes through untouched, and a backend table supplied as
+stages, modifying the header while the body passes through untouched, and a backend table supplied as
 `single(table)` over an `infinite` lifetime — the first real use of the sticky-latch config path. Small
 enough to be tractable, realistic enough to be worth publishing.
 
@@ -156,7 +156,7 @@ is a fixed-latency rate-preserving shift, and `valid`/`last` stay aligned with i
 - **Compile-time constants**: feasible today, zero new features, fine for a demo.
 - **Runtime-configurable**: what makes it a real classifier, and **GAPL has no control-plane concept at
   all**. In real hardware the rules arrive over AXI4-Lite — address, write-enable, request/response.
-  Information flow reverses by phase, which is the deferred **direction-reversal** gap
+  Information flow reverses by stage, which is the deferred **direction-reversal** gap
   (`type-system.md` §10 item 4), not the alternation gap.
 
   > **Unverified.** The original note claimed an "`optional<T>` sketch in the `Brainstorming Interfaces`

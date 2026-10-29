@@ -48,7 +48,7 @@ single(T)          // exactly one beat — the default when a bare interface app
 stream(T)          // one or more beats, bounded, carries a derived `last`
 infinite(T)        // unbounded, no `last`
 repeat(T, n)       // exactly n beats
-seq { a: D; b: E } // concatenation; phases may have different beat interfaces
+seq { a: D; b: E } // concatenation; stages may have different beat interfaces
 ```
 
 ```text

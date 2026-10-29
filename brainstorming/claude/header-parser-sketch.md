@@ -132,7 +132,7 @@ interface five_tuple {
 }
 ```
 
-Cross-phase carry is `scan` state, per `type-system.md` §4 — during `h0` the step function writes
+Cross-stage carry is `scan` state, per `type-system.md` §4 — during `h0` the step function writes
 `protocol`, `src_ip` and the high half of `dst_ip` into the accumulator; during `h1` it writes the low
 half and the ports. The accumulator type is written in the signature, so its cost (≈296 bits at the
 IPv6 width, or 104 if IPv4-only) is visible in the source rather than inferred.
@@ -153,7 +153,7 @@ Let `N` = beats in the packet.
 One lifecycle in, one lifecycle plus one key out. The `seq` ends when `body` ends, and `body`'s `last`
 is the packet's `last` — one delimiter, matching `tlast`, per the one-variable-extent-per-channel rule.
 
-The derived FSM is a 2-bit phase counter plus one registered bit for the resolved `select` branch. No
+The derived FSM is a 2-bit stage counter plus one registered bit for the resolved `select` branch. No
 datapath. That is the entire layer-2 cost of this application.
 
 ---
@@ -179,17 +179,17 @@ rather than on a two-way spatial/temporal split.
 
 ### 2. The natural syntax violates our own access rule — and the fix is principled
 
-`select(h0.eth.ethertype)` in the `h1` phase reads a *previous* phase's view, and §4 says a phase's view
-is live only during that phase. Taken literally, the parser cannot be written as declared; the ethertype
+`select(h0.eth.ethertype)` in the `h1` stage reads a *previous* stage's view, and §4 says a stage's view
+is live only during that stage. Taken literally, the parser cannot be written as declared; the ethertype
 would have to be threaded through `scan` state by hand, which makes datatype definitions
 non-self-contained — the format would no longer be describable in one place.
 
-The resolution: **selectors in a datatype definition may reference earlier phases' fields, and the
+The resolution: **selectors in a datatype definition may reference earlier stages' fields, and the
 compiler registers the result as part of the FSM state it already derives.** This is not an exception to
 the access rule, it is §4's own "the state is the tag" principle — and crucially the compiler holds the
 *resolved branch index*, not the raw selector field. For a two-way `select` that is **one bit**, not the
 16 bits of ethertype. Cost is bounded by branch count, not by field width, which is what makes it
-categorically different from the 296-bit cross-phase carry that motivated the restriction.
+categorically different from the 296-bit cross-stage carry that motivated the restriction.
 
 ### 3. `stream` is one-or-more, but the body is routinely zero beats
 
@@ -198,7 +198,7 @@ them. So `body: stream(raw_beat)` must accept **zero** beats, while §4 defines 
 more beats, bounded."
 
 This is not an edge case; minimum-size frames are the dominant case in switching benchmarks. Either
-`stream` becomes zero-or-more, or `seq` needs an optional trailing phase. Worth noting the choice has a
+`stream` becomes zero-or-more, or `seq` needs an optional trailing stage. Worth noting the choice has a
 downstream consequence: if `stream` is zero-or-more, then "this stream is non-empty" stops being a type
 guarantee that a `fold` can rely on, which interacts with §4's rule that `fold` requires a bounded
 stream.
@@ -264,7 +264,7 @@ dynamic-offset package. Those two features are therefore a single milestone, not
 - **Zero-length `stream`** (finding 3) — new; not currently in `type-system.md` §10.
 - **Early `last` / runt frames** (finding 4) — new.
 - **Restating alternation on two axes** (finding 1) — supersedes part of §4.
-- **Selectors referencing earlier phases** (finding 2) — resolved here, needs recording in §4.
+- **Selectors referencing earlier stages** (finding 2) — resolved here, needs recording in §4.
 - **Pulling the stdlib `parse` forward** (finding 5) — changes §6's "future work" framing and
   §10 item 15's packaging.
 - **Rate relationships** (finding 6) — §10 item 2, arriving earlier than expected.
