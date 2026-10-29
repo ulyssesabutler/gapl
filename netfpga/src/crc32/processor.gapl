@@ -41,7 +41,7 @@ function crc32_add_byte() i: wire[8], crc: wire[32] => o: wire[32] {
 }
 
 function crc32_division() crc_in: wire[32] => crc_out: wire[32] {
-    crc_in => repeat(wire[32], 8, crc32_division_round()) => crc_out;
+    crc_in => iterate(wire[32], 8, crc32_division_round()) => crc_out;
 }
 
 function crc32_division_round() crc_in: wire[32] => crc_out: wire[32] {

@@ -484,7 +484,7 @@ function reverse_endianess() i: word => o: word
 
 function left_rotate_by(count: integer) i: word => o: word
 {
-    i => repeat(word, count, left_rotate) => o;
+    i => iterate(word, count, left_rotate) => o;
 }
 
 function md5_hash_block() i: md5_input_block, input_state: md5_state => output_state: md5_state

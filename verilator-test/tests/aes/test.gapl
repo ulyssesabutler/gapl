@@ -24,7 +24,7 @@ function rotate_word() i: aes_block_column => o: aes_block_column
 
 function rotate_word_by(factor: integer) i: aes_block_column => o: aes_block_column
 {
-    i => repeat(aes_block_column, factor, rotate_word()) => o;
+    i => iterate(aes_block_column, factor, rotate_word()) => o;
 }
 
 function substitute_word(substitution: aes_block_item => aes_block_item) i: aes_block_column => o: aes_block_column

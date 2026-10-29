@@ -7,7 +7,7 @@ enum class StandardLibraryFunctions(val identifier: String) {
     BOOLEAN_TO_INT("boolean_to_int"),
     INDEX_LIST("index_list"),
     REPLICATE("replicate"),
-    REPEAT("repeat"),
+    ITERATE("iterate"),
     REVERSE("reverse"),
     UNPAIR("unpair"),
     MAKE_PAIR("make_pair"),
@@ -89,9 +89,9 @@ function ${StandardLibraryFunctions.REPLICATE.identifier}(I: interface, factor: 
     }
 }
 
-function ${StandardLibraryFunctions.REPEAT.identifier}(I: interface, factor: integer, operation: I => I) i: I => o: I {
+function ${StandardLibraryFunctions.ITERATE.identifier}(I: interface, factor: integer, operation: I => I) i: I => o: I {
     if (factor > 1) {
-        i => operation => ${StandardLibraryFunctions.REPEAT.identifier}(I, factor - 1, operation) => o;
+        i => operation => ${StandardLibraryFunctions.ITERATE.identifier}(I, factor - 1, operation) => o;
     } else {
         i => operation => o;
     }
@@ -266,10 +266,10 @@ function ${StandardLibraryFunctions.SINGLE_SHIFT_LEFT.identifier}(size: integer)
 }
 
 function ${StandardLibraryFunctions.CONSTANT_SHIFT_RIGHT.identifier}(size: integer, shift_amount: integer) i: wire[size] => o: wire[size] {
-    i => ${StandardLibraryFunctions.REPEAT.identifier}(wire[size], shift_amount, ${StandardLibraryFunctions.SINGLE_SHIFT_RIGHT.identifier}(size)) => o;
+    i => ${StandardLibraryFunctions.ITERATE.identifier}(wire[size], shift_amount, ${StandardLibraryFunctions.SINGLE_SHIFT_RIGHT.identifier}(size)) => o;
 }
 
 function ${StandardLibraryFunctions.CONSTANT_SHIFT_LEFT.identifier}(size: integer, shift_amount: integer) i: wire[size] => o: wire[size] {
-    i => ${StandardLibraryFunctions.REPEAT.identifier}(wire[size], shift_amount, ${StandardLibraryFunctions.SINGLE_SHIFT_LEFT.identifier}(size)) => o;
+    i => ${StandardLibraryFunctions.ITERATE.identifier}(wire[size], shift_amount, ${StandardLibraryFunctions.SINGLE_SHIFT_LEFT.identifier}(size)) => o;
 }
 """

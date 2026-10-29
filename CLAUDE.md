@@ -127,7 +127,7 @@ Concretely, as Gradle subprojects:
   and several `gapl-example/wip/*.gapl` files use `<T>` generics and a `parameter` keyword that do **not**
   exist in the grammar. The authority is `antlr/src/main/antlr/CST.g4`: generic parameters are ordinary
   parameters (`interface pair(T: interface, U: interface)`,
-  `function repeat(I: interface, factor: integer, operation: I => I)`), there is no `<>` syntax and no
+  `function iterate(I: interface, factor: integer, operation: I => I)`), there is no `<>` syntax and no
   `parameter` keyword, and `parameterDefinitionType` is `integer | interface | <inputs> => <outputs>`.
   Check the grammar, or a current `.gapl` file under `netfpga/src/`, before writing GAPL.
 - **Uncommitted work does not survive.** Sessions run in ephemeral containers that get reclaimed; a
