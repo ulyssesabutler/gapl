@@ -371,6 +371,19 @@ beats with random gaps, random `ready` per output, five seeds of 20 packets, eve
 sequence checked against a model. A mutant wiring every `last` from `valid` was caught. Regression:
 `gapl-example`, every existing `verilator-test` fixture and all eight NetFPGA applications byte-identical.
 
+**3c's validation, revised (decided 2026-10).** "The four migrated applications must match their old
+behaviour" is replaced. Read with their wrapper, all four are per-packet — the mutex resets the kernel after
+each packet's output (§8, "The wrapper is a list of missing features") — so they are `oneach` over packets
+with a `scan` (CMS) or `fold` (regex, `count-min`, `email-with-opt`) inside; no beat-granular standing scan
+or standing fold is needed (§10 item 17 stays deferred). `netfpga:sim-kernel-test` already builds a fresh
+engine per packet, so the existing `test.properties` vectors are a per-packet oracle. **3c's exit test is its
+own fixtures plus CMS and regex rewritten in simulation against those vectors** — CMS exercises `scan`, regex
+`fold` with a constant seed. That needs `sim-kernel-test` to drive `i$$valid` / `i$$last` instead of record
+fields; the hardware wrapper stays until 2d/2e. `count-min` and `email-with-opt` follow regex's pattern and
+can come later, and **`register` retirement waits until all four are rewritten** — a window with both
+`register` and `scan`, recorded as pending rather than avoided, since the rewrites are lower priority.
+`scan_with_tail` waits for MD5.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
