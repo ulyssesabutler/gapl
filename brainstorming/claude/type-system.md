@@ -384,6 +384,41 @@ can come later, and **`register` retirement waits until all four are rewritten**
 `register` and `scan`, recorded as pending rather than avoided, since the rewrites are lower priority.
 `scan_with_tail` waits for MD5.
 
+**3c design (decided 2026-10, before implementation).**
+
+- **Signatures.** The type arguments name the beat interfaces and the state; the lifecycle is fixed by the
+  combinator, so — unlike `map`, which works over any lifecycle — there is no datatype argument:
+
+  | combinator | call | ports | step |
+  |---|---|---|---|
+  | `scan` | `scan(T, S, U, step)` | `i: stream(T), seed: single(S) => o: stream(U)` | `last(T), S => U, S` |
+  | `fold` | `fold(T, A, step)` | `i: stream(T), seed: single(A) => o: single(A)` | `T, A => A` |
+  | `standing_scan` | `standing_scan(T, S, U, step)` | `i: infinite(T), seed: single(S) => o: infinite(U)` | `T, S => U, S` |
+
+  `repeat(T, n)` as a scan's input would need a derived counter and waits for a use.
+- **The step holds no state between executions — permanently.** All of a combinator's state is `S`, held
+  in its accumulator, which is what makes the scope right (reload on a lifecycle's first beat, advance only
+  on beats that transfer). A register inside the step would get neither. Costs no expressiveness: whatever
+  the step must remember goes in `S`.
+- **The step is combinational — a v1 restriction, to lift.** A scan's state is a feedback loop, so a step
+  of latency L makes the next beat wait L cycles: possible under `@ready_valid` (drop `ready`), not under
+  `@valid`. The planned lift: a `@ready_valid` scan or fold may take a protocol'd step, fed one beat at a
+  time; with it, a time-multiplexed `iterate` (a `loop(S, n, round)` combinator owning a round counter) so
+  that MD5's 64 rounds can run one per cycle. That is MD5's route to timing other than C-slow; it is not
+  scheduled — the stage order stands, and MD5 comes after 3e with a combinational step, as today's
+  `md5-stream` has. `map`'s `op` has the same restrictions, but its combinational one lifts with 2d for
+  free: no feedback loop, so a slow `op` is simply pipelined, like any island.
+- **Per-lifecycle lifting takes the outer lifecycle explicitly, mirroring `map`.** `map(D, U, op)` replaces
+  each beat of `D`; the lifting combinator `(D, F)` replaces each inner lifecycle of `D` with `F`'s output —
+  `stream(stream(byte))` through `parse(): stream(byte) => stream(field)` gives `stream(stream(field))`. `F`'s
+  other ports (a seed) take the same outer lifecycle: one per inner lifecycle. It builds no hardware of its
+  own. **It is to become an overload of `map`**, resolving by whether the function works on beats or on
+  lifecycles; §6's objection — a reader cannot tell whether a `map` builds a datapath or nothing — stands
+  against that and is to be answered when the overload lands. The name `oneach` is dropped: in Kotlin
+  `onEach` runs a side effect and returns the container unchanged, the opposite of this.
+- **Nested streams are in 3c** — a channel may carry more than one `last` — so the lifting combinator works
+  over a bounded outer `stream` from the start, not only over `infinite`.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
