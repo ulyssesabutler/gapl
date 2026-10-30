@@ -415,9 +415,36 @@ can come later, and **`register` retirement waits until all four are rewritten**
   own. **It is to become an overload of `map`**, resolving by whether the function works on beats or on
   lifecycles; §6's objection — a reader cannot tell whether a `map` builds a datapath or nothing — stands
   against that and is to be answered when the overload lands. The name `oneach` is dropped: in Kotlin
-  `onEach` runs a side effect and returns the container unchanged, the opposite of this.
+  `onEach` runs a side effect and returns the container unchanged, the opposite of this. **Until the overload,
+  it is `map_lifecycles(D, F)`** — visibly in the `map` family (so the merge is a rename) and parallel to 3d's
+  `map_stages`.
 - **Nested streams are in 3c** — a channel may carry more than one `last` — so the lifting combinator works
   over a bounded outer `stream` from the start, not only over `infinite`.
+- **One `last` flag per `stream` depth, numbered from the top.** A flag's index is its depth counted from the
+  outermost bounded level, counting only `stream` constructors (`infinite`, `single`, `repeat` and `seq` add
+  none): `i$$last` is depth 0, then `i$$last1`, `i$$last2` inward — so `stream(stream(T))` has `i$$last` for
+  the outer level and `i$$last1` for the inner, and single-level designs keep 3b's `i$$last`. Numbering from
+  the inside was the first proposal and is ill-defined once a `seq`'s stages sit at different depths; the
+  datatype has one root, so depth from the top always exists. Depth 0 is also the level AXI's one `tlast`
+  carries — the packet — matching §4's boundary rule. **Lifecycles at the same depth share a wire** (two
+  `stream` stages of a `seq`, two branches of a `choice`): only one is live at a time, and the position —
+  derived for a `seq`, the transmitted tag for a `choice` — says which. That is §4's "tagged union over a
+  shared wire budget" applied to delimiters; a channel needs as many flags as its deepest point, and 3d's
+  stage tracker interprets them.
+- **Every flag rides `valid`'s path**, as 3b's single `last` does. Beat-level `map` and forks pass all of
+  them through. **`map_lifecycles(D, F)` strips one level**: `F` receives depths 1 and deeper renumbered from
+  0, so a `scan` inside always sees its own `last` as `last`; depth 0 is routed around `F` and attached to the
+  output beat that ends `F`'s corresponding lifecycle. In 3c that is a wire — nothing in a protocol'd body
+  has latency before 2d, and `scan` and `fold` emit in the cycle they consume an inner lifecycle's last
+  beat. `scan_with_tail` (its extra beat follows the input's end) and 2d break that alignment; both will
+  need the outer flags held from `F`'s input end to its output end, in a small queue.
+- **Combinators stay at one level**: `scan`, `fold` and `standing_scan` take exactly their one-level types,
+  and nested use always goes through `map_lifecycles` — no implicit lifting.
+- **Flag well-formedness is checked in 3d, not 3c.** "An outer flag implies the inner ones" holds only for
+  chains of streams: in `stream(seq { a: stream(X); b: single(Y) })` the outer flag lands on `b`'s beat,
+  with `a`'s long clear. The real rule — a flag is set only where the datatype lets a lifecycle at that
+  depth end — needs the position, i.e. 3d's stage tracker, which is also where §4's early `last` (a
+  truncated lifecycle) is handled.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
