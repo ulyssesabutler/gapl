@@ -322,6 +322,31 @@ pre-3a commit (with the fixture rename applied to both): `gapl-example`, every `
 all eight NetFPGA applications byte-identical, except `aes/register-minimization`, the known retiming
 variation (same 488 registers).
 
+**3b design (decided 2026-10, before implementation).**
+
+- **`map` is an island that carries `last`.** A `@pure` call coerced into a protocol'd body already runs
+  once per beat with its control carrying `valid` (and `ready`); `map` adds `last`, riding beside `valid`
+  (a wire today; in 2d delayed by the island's latency like `valid`), and keeps the lifecycle type. It is
+  built on the island machinery, so `op` gets the register-free check and 2d's island retiming for free.
+  `map` takes its caller's protocol, so the call carries no coercion mark.
+- **Call syntax `map(D, U, op)`**: `D` the input datatype, `U` the output beat interface; `op` must be
+  `T => U` for `D`'s beat interface `T`, and the output datatype is `D` with `T` replaced by `U` — always
+  nameable, since constructor applications compare structurally. Explicit like `vector_map(T, U, n, op)`
+  because GAPL has no type inference yet, not as a position against it: inference is a long-term goal (low
+  priority), and with it this shortens to `map(op)`. Rejected: `map(D, E, op)` with both datatypes, which
+  repeats the lifecycle and admits a mismatch needing its own check. `D` may not be a `seq` in 3b —
+  replacing beats inside a named `seq` yields a type with no name; that is `map_stages` (3d).
+- **`last` is one `i$$last` port per channel whose datatype has a `stream` level**, wired along exactly the
+  path `valid` takes. A datatype with more than one `stream` level (`stream(stream(T))`) stays refused until
+  something needs it.
+- **After 3b everything compiles except `seq` (3d) and `choice`**: `single`, `stream`, `infinite`, `repeat`,
+  and nestings with at most one `stream` level. Forks take a datatype as well as an interface, so a stream
+  can be forked explicitly under `@ready_valid`.
+- **No rate assertion in 3b.** Nothing in 3b can violate a rate contract: `map` is combinational, so
+  `|o| = |i|` holds by construction, and no two stream channels can meet (islands take single beats; `map`
+  has one input). The first assertion arrives with the first contract that can fail — 3c's `scan`, whose
+  seed is `single` per lifecycle.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
