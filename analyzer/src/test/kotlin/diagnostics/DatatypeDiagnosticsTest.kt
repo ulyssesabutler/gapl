@@ -15,9 +15,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /**
- * Layer-2 datatypes, stage 3a (type-system.md §4): definitions, datatypes in ports / `declare` / generic
- * arguments, and every type check. Nothing multi-beat is compiled yet, so a design using a multi-beat port is
- * accepted only in the sense that its sole diagnostic is `MultiBeatNotYetCompiled`.
+ * Layer-2 datatypes (type-system.md §4): definitions, datatypes in ports / `declare` / generic arguments, and
+ * every type check. A `seq` is not compiled yet (stage 3d), so a design using one is accepted only in the sense
+ * that its sole diagnostics are `DatatypeNotYetCompiled`. Streams and `map` are in StreamDiagnosticsTest.
  */
 class DatatypeDiagnosticsTest {
 
@@ -32,10 +32,10 @@ class DatatypeDiagnosticsTest {
         assertNotNull(result.modules)
     }
 
-    // Every check passed; only the stage-3a refusal remains, once per function with a multi-beat port.
+    // Every check passed; only the refusal of uncompiled datatypes remains, once per function.
     private fun checksCleanly(gapl: String) {
         val diagnostics = compileFullExpectingDiagnostics(gapl)
-        diagnostics.forEach { assertIs<BuilderDiagnosticKind.MultiBeatNotYetCompiled>(it.kind, it.message) }
+        diagnostics.forEach { assertIs<BuilderDiagnosticKind.DatatypeNotYetCompiled>(it.kind, it.message) }
         // No modules, so neither the compiler nor any simulator entry point can run the design.
         assertNull(Analyzer.analyzeFull(gapl, defaultOptions).modules)
     }
@@ -114,7 +114,7 @@ class DatatypeDiagnosticsTest {
 
     @Test
     fun `an alias is transparent`() {
-        checksCleanly("""
+        compilesCleanly("""
             $types
 
             @valid function f() i: words => o: stream(beat) {

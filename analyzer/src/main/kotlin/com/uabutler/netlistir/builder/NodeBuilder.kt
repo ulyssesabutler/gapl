@@ -136,8 +136,8 @@ class NodeBuilder(
     private class PortDatatype(val name: String, val datatype: Datatype, val isInput: Boolean, val span: SourceSpan)
     private val portDatatypes = mutableListOf<PortDatatype>()
 
-    /** This function's multi-beat ports: checked, but not yet compiled (stage 3a) - ModuleBuilder refuses them. */
-    val multiBeatPorts get() = portDatatypes.filter { !it.datatype.isSingle }.map { it.span }
+    /** Ports whose datatype is checked but not yet compiled - ModuleBuilder refuses them. */
+    val uncompiledPorts get() = portDatatypes.filter { !it.datatype.isCompiled }.map { Triple(it.name, it.datatype, it.span) }
 
     fun buildNodesIntoModule() {
         diagnosticsBeforeBuild = diagnosticsCollector.diagnostics().size
@@ -167,25 +167,34 @@ class NodeBuilder(
 
     private var diagnosticsBeforeBuild = 0
 
-    private class ChannelSource(val description: String, val span: SourceSpan, val valid: OutputWire, val ready: InputWire?)
-    private class ChannelSink(val groups: List<InputWireVectorGroup>, val valids: List<InputWire>, val ready: OutputWire?, val description: String)
+    // `last` is set for a channel whose datatype has a stream level, and is wired along exactly valid's path.
+    private class ChannelSource(val description: String, val span: SourceSpan, val valid: OutputWire, val ready: InputWire?, val last: OutputWire? = null)
+    private class ChannelSink(
+        val groups: List<InputWireVectorGroup>,
+        val valids: List<InputWire>,
+        val ready: OutputWire?,
+        val description: String,
+        val lasts: List<InputWire> = emptyList(),
+    )
 
     /** Every channel's handshake, by the output group carrying its data. */
     private val channelSources = mutableMapOf<OutputWireVectorGroup, ChannelSource>()
     private val channelSinks = mutableListOf<ChannelSink>()
 
     // An island's data groups and call site. `calleeValids` is set for a @valid callee inside @ready_valid
-    // (coercion C): the callee's own valid ports, by data group name.
+    // (coercion C): the callee's own valid ports, by data group name. `carriesLast` is set for an island over
+    // a stream channel (`map`, or a fork of one): its one input's `last` passes to every output.
     private class ChannelIsland(
         val inputs: List<InputWireVectorGroup>,
         val outputs: List<OutputWireVectorGroup>,
         val span: SourceSpan,
         val calleeValids: Map<String, WireVectorGroup<*>>? = null,
+        val carriesLast: Boolean = false,
     )
     private val channelIslands = mutableListOf<ChannelIsland>()
 
     // fork_lazy calls: the input group and the branch groups.
-    private class LazyFork(val input: InputWireVectorGroup, val branches: List<OutputWireVectorGroup>, val span: SourceSpan)
+    private class LazyFork(val input: InputWireVectorGroup, val branches: List<OutputWireVectorGroup>, val span: SourceSpan, val carriesLast: Boolean)
     private val lazyForks = mutableListOf<LazyFork>()
 
     // The single wire of a one-bit control port, by IO index.
@@ -204,6 +213,11 @@ class NodeBuilder(
 
         val inputValids = inputAstNodes.associate { it.identifier.value to inputPort(HandshakePorts.valid(it.identifier.value), it.span) }
         val outputValids = outputAstNodes.associate { it.identifier.value to outputPort(HandshakePorts.valid(it.identifier.value), it.span) }
+        val withLast = portDatatypes.filter { it.datatype.hasLast }.map { it.name }.toSet()
+        val inputLasts = inputAstNodes.filter { it.identifier.value in withLast }
+            .associate { it.identifier.value to inputPort(HandshakePorts.last(it.identifier.value), it.span) }
+        val outputLasts = outputAstNodes.filter { it.identifier.value in withLast }
+            .associate { it.identifier.value to outputPort(HandshakePorts.last(it.identifier.value), it.span) }
         val outputReadys = if (readyValid) outputAstNodes.associate { it.identifier.value to inputPort(HandshakePorts.ready(it.identifier.value), it.span) } else emptyMap()
         val inputReadys = if (readyValid) inputAstNodes.associate { it.identifier.value to outputPort(HandshakePorts.ready(it.identifier.value), it.span) } else emptyMap()
 
@@ -214,6 +228,7 @@ class NodeBuilder(
                 span = astNode.span,
                 valid = inputValids.getValue(name).outputWires().single(),
                 ready = inputReadys[name]?.inputWires()?.single(),
+                last = inputLasts[name]?.outputWires()?.single(),
             )
         }
         outputAstNodes.forEach { astNode ->
@@ -223,6 +238,7 @@ class NodeBuilder(
                 valids = listOf(outputValids.getValue(name).inputWires().single()),
                 ready = outputReadys[name]?.outputWires()?.single(),
                 description = "output '$name'",
+                lasts = listOfNotNull(outputLasts[name]?.inputWires()?.single()),
             )
         }
     }
@@ -238,9 +254,10 @@ class NodeBuilder(
         }
         lazyForks.forEach { fork ->
             val control = createHandshakeNode(LazyForkFunction(fork.branches.size), fork.span)
-            channelSinks += ChannelSink(listOf(fork.input), listOf(inputBit(control, 0)), outputBit(control, 0), "the input of fork_lazy")
+            val last = if (fork.carriesLast) lastRelay(fork.span) else null
+            channelSinks += ChannelSink(listOf(fork.input), listOf(inputBit(control, 0)), outputBit(control, 0), "the input of fork_lazy", listOfNotNull(last?.first))
             fork.branches.forEachIndexed { k, branch ->
-                channelSources[branch] = ChannelSource(describe(branch), fork.span, outputBit(control, 1 + k), inputBit(control, 1 + k))
+                channelSources[branch] = ChannelSource(describe(branch), fork.span, outputBit(control, 1 + k), inputBit(control, 1 + k), last?.second)
             }
         }
 
@@ -263,6 +280,8 @@ class NodeBuilder(
                 }
                 sources.size == 1 -> {
                     sink.valids.forEach { module.connect(it as InputWire, sources.single().valid) }
+                    // Datatype checks make both sides carry a last or neither; a mismatch was already reported.
+                    sources.single().last?.let { last -> sink.lasts.forEach { module.connect(it, last) } }
                     consumers.getOrPut(sources.single()) { mutableListOf() } += sink
                 }
                 // No source: the data itself is undriven, which validateWiresConnected reports.
@@ -292,22 +311,29 @@ class NodeBuilder(
 
         val delay = createHandshakeNode(ValidDelayFunction(depth = 0), island.span)
         val valid = delay.outputWires().single()
-        island.outputs.forEach { channelSources[it] = ChannelSource(describe(it), island.span, valid, ready = null) }
+        val last = if (island.carriesLast) lastRelay(island.span) else null
+        island.outputs.forEach { channelSources[it] = ChannelSource(describe(it), island.span, valid, ready = null, last = last?.second) }
 
         if (island.inputs.isEmpty()) {
             val one = createHandshakeNode(LiteralFunction(1, BigInteger.ONE), island.span)
             module.connect(delay.inputWires().single(), one.outputWires().single())
         } else {
-            channelSinks += ChannelSink(island.inputs, listOf(delay.inputWires().single()), ready = null, description = "an island's input")
+            channelSinks += ChannelSink(
+                island.inputs, listOf(delay.inputWires().single()), ready = null, description = "an island's input", lasts = listOfNotNull(last?.first),
+            )
         }
     }
 
     // A @ready_valid island's control (IslandControlFunction): a join over its inputs, an eager fork over its
     // outputs. For a @valid callee (coercion C) the callee's own valids also see the input's valid, and the
-    // control learns which outputs it produced from the callee's output valids.
+    // control learns which outputs it produced from the callee's output valids; a stream port's `last` goes
+    // into the callee and comes out of it the same way.
     private fun wireReadyValidIsland(island: ChannelIsland) {
+        fun calleePort(name: String) = island.calleeValids?.get(name)?.wires()?.single()
+
         val function = IslandControlFunction(island.inputs.size, island.outputs.size, producedByCallee = island.calleeValids != null)
         val control = createHandshakeNode(function, island.span)
+        val last = if (island.carriesLast) lastRelay(island.span) else null
 
         island.inputs.forEachIndexed { i, input ->
             val calleeValid = island.calleeValids?.get(HandshakePorts.valid(input.identifier))?.wires()?.single()
@@ -316,6 +342,7 @@ class NodeBuilder(
                 valids = listOfNotNull(inputBit(control, function.inValid(i)), calleeValid as InputWire?),
                 ready = outputBit(control, function.inReady(i)),
                 description = "an island's input",
+                lasts = listOfNotNull(last?.first, calleePort(HandshakePorts.last(input.identifier)) as InputWire?),
             )
         }
         island.outputs.forEachIndexed { o, output ->
@@ -327,8 +354,18 @@ class NodeBuilder(
                 span = island.span,
                 valid = outputBit(control, function.outValid(o)),
                 ready = inputBit(control, function.outReady(o)),
+                last = last?.second ?: calleePort(HandshakePorts.last(output.identifier)) as OutputWire?,
             )
         }
+    }
+
+    /*
+     * A stream island's `last`: a one-bit pass-through from its input's last to every output's. A wire for
+     * now, since islands are combinational until retiming; 2d must delay it alongside valid.
+     */
+    private fun lastRelay(span: SourceSpan): Pair<InputWire, OutputWire> {
+        val relay = conversionPassThrough(WireInterfaceStructure, span)
+        return relay.inputWires().single() to relay.outputWires().single()
     }
 
     private fun describeGroup(group: WireVectorGroup<*>) = when (val node = group.parentNode) {
@@ -957,6 +994,9 @@ class NodeBuilder(
         callSiteSpan: SourceSpan,
         coercion: ProtocolAnnotationNode?,
     ): IOGroups {
+        if (PredefinedFunctionNames.from(invocation.gaplFunctionName) == PredefinedFunctionNames.MAP) {
+            return lowerMap(invocationName, invocation, callSiteSpan, coercion)
+        }
         val isIsland = validateCallProtocol(invocation, callSiteSpan, coercion)
 
         val lowered = when (PredefinedFunctionNames.from(invocation.gaplFunctionName)) {
@@ -1004,8 +1044,10 @@ class NodeBuilder(
         when {
             isIsland -> channelIslands += ChannelIsland(inputs, outputs, callSiteSpan, calleeValids = handshake.takeIf { calleeProtocol == Protocol.VALID })
             calleeProtocol != protocol -> {} // an illegal call, already reported
-            PredefinedFunctionNames.from(calleeName) == PredefinedFunctionNames.FORK_EAGER -> channelIslands += ChannelIsland(inputs, outputs, callSiteSpan)
-            PredefinedFunctionNames.from(calleeName) == PredefinedFunctionNames.FORK_LAZY -> lazyForks += LazyFork(inputs.single(), outputs, callSiteSpan)
+            PredefinedFunctionNames.from(calleeName) == PredefinedFunctionNames.FORK_EAGER ->
+                channelIslands += ChannelIsland(inputs, outputs, callSiteSpan, carriesLast = forkDatatype(invocation)?.hasLast == true)
+            PredefinedFunctionNames.from(calleeName) == PredefinedFunctionNames.FORK_LAZY ->
+                lazyForks += LazyFork(inputs.single(), outputs, callSiteSpan, carriesLast = forkDatatype(invocation)?.hasLast == true)
             else -> {
                 inputs.forEach { group ->
                     channelSinks += ChannelSink(
@@ -1013,6 +1055,7 @@ class NodeBuilder(
                         valids = listOf(handshake.getValue(HandshakePorts.valid(group.identifier)).wires().single() as InputWire),
                         ready = handshake[HandshakePorts.ready(group.identifier)]?.wires()?.single() as OutputWire?,
                         description = "an input of '$calleeName'",
+                        lasts = listOfNotNull(handshake[HandshakePorts.last(group.identifier)]?.wires()?.single() as InputWire?),
                     )
                 }
                 outputs.forEach { group ->
@@ -1021,6 +1064,7 @@ class NodeBuilder(
                         span = callSiteSpan,
                         valid = handshake.getValue(HandshakePorts.valid(group.identifier)).wires().single() as OutputWire,
                         ready = handshake[HandshakePorts.ready(group.identifier)]?.wires()?.single() as InputWire?,
+                        last = handshake[HandshakePorts.last(group.identifier)]?.wires()?.single() as OutputWire?,
                     )
                 }
             }
@@ -1085,7 +1129,50 @@ class NodeBuilder(
             }
         }
 
+        forkDatatype(invocation)?.let { datatype ->
+            groupDatatypes[source.inputWireVectorGroups.single()] = datatype
+            branches.forEach { groupDatatypes[it.outputWireVectorGroups.single()] = datatype }
+        }
+
         return LoweredCall(source.inputWireVectorGroups, branches.flatMap { it.outputWireVectorGroups })
+    }
+
+    // fork(D, n)'s datatype, after its count (see ProgramContext); null for fork(T, n).
+    private fun forkDatatype(invocation: Module.Invocation) = (invocation.parameters.getOrNull(1) as? DatatypeParameterValue)?.value
+
+    /*
+     * map(D, U, op): an island over `op` that keeps the lifecycle and carries `last` (type-system.md, "3b design").
+     * Its protocol is the caller's, so it takes no coercion mark; `op` is @pure (checked with every function
+     * argument) and must be register-free, like any island.
+     */
+    private fun lowerMap(invocationName: String, invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        fun invalid(reason: String): Nothing = throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidMapCall(reason), callSiteSpan)
+
+        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - map needs a @valid or @ready_valid caller")
+        if (coercion != null) invalid("map takes its caller's protocol, so it is never marked with one")
+
+        val input = (invocation.parameters[0] as DatatypeParameterValue).value
+        val output = (invocation.parameters[1] as DatatypeParameterValue).value
+        val op = (invocation.parameters[2] as FunctionInstantiationParameterValue).value
+
+        val node = createNodeFromFunctionInvocation(invocationName, op, callSiteSpan)
+        val inputs = node.inputWireVectorGroups
+        val outputs = node.outputWireVectorGroups
+        if (inputs.size != 1 || outputs.size != 1) {
+            invalid("'${op.gaplFunctionName}' must take one input and produce one output")
+        }
+        if (inputs.single().gaplStructure != input.base) {
+            invalid("'${op.gaplFunctionName}' takes a different interface than the beats of ${input.describe()}")
+        }
+        if (outputs.single().gaplStructure != output.base) {
+            invalid("'${op.gaplFunctionName}' produces a different interface than ${output.describe()}")
+        }
+
+        groupDatatypes[inputs.single()] = input
+        groupDatatypes[outputs.single()] = output
+        islands += op to callSiteSpan
+        channelIslands += ChannelIsland(inputs, outputs, callSiteSpan, carriesLast = input.hasLast)
+        return IOGroups.fromWireVectorGroups(inputs = inputs, outputs = outputs)
     }
 
     // An anonymous PassThroughNode of one structure - the building block lowered calls are made of.

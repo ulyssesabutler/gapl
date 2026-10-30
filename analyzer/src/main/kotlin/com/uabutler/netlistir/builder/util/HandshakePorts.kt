@@ -18,6 +18,7 @@ object HandshakePorts {
 
     fun valid(port: String) = "$port${SEPARATOR}valid"
     fun ready(port: String) = "$port${SEPARATOR}ready"
+    fun last(port: String) = "$port${SEPARATOR}last"
 
     fun isHandshakePort(name: String) = SEPARATOR in name
 
@@ -26,19 +27,21 @@ object HandshakePorts {
     /**
      * A function's full port list given its data ports: under @valid, a valid beside each data port;
      * under @ready_valid, also a ready per port, in the opposite direction - an input channel's ready is
-     * an output, and an output channel's ready is an input.
+     * an output, and an output channel's ready is an input. A port whose datatype has a `stream` level also
+     * gets a `last`, flowing with its valid (type-system.md §5, "Realization": transmitted, not derived).
      */
     fun withHandshake(inputs: List<InterfaceDescription>, outputs: List<InterfaceDescription>, protocol: Protocol): Signature {
         fun bit(name: String) = InterfaceDescription(name, WireInterfaceStructure, InterfaceType.SIGNAL)
+        fun lasts(ports: List<InterfaceDescription>) = ports.filter { it.datatype?.hasLast == true }.map { bit(last(it.name)) }
         return when (protocol) {
             Protocol.PURE -> Signature(inputs, outputs)
             Protocol.VALID -> Signature(
-                inputs = inputs + inputs.map { bit(valid(it.name)) },
-                outputs = outputs + outputs.map { bit(valid(it.name)) },
+                inputs = inputs + inputs.map { bit(valid(it.name)) } + lasts(inputs),
+                outputs = outputs + outputs.map { bit(valid(it.name)) } + lasts(outputs),
             )
             Protocol.READY_VALID -> Signature(
-                inputs = inputs + inputs.map { bit(valid(it.name)) } + outputs.map { bit(ready(it.name)) },
-                outputs = outputs + outputs.map { bit(valid(it.name)) } + inputs.map { bit(ready(it.name)) },
+                inputs = inputs + inputs.map { bit(valid(it.name)) } + lasts(inputs) + outputs.map { bit(ready(it.name)) },
+                outputs = outputs + outputs.map { bit(valid(it.name)) } + lasts(outputs) + inputs.map { bit(ready(it.name)) },
             )
         }
     }

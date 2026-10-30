@@ -6,6 +6,7 @@ import com.uabutler.diagnostics.Diagnostic
 import com.uabutler.diagnostics.DiagnosticsCollector
 import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.netlistir.builder.util.BuilderDiagnosticException
+import com.uabutler.netlistir.builder.util.Datatype
 import com.uabutler.netlistir.builder.util.ModuleInstantiationTracker
 import com.uabutler.netlistir.builder.util.ProgramContext
 import com.uabutler.netlistir.builder.util.findCombinationalLoops
@@ -49,8 +50,8 @@ class ModuleBuilder(
     // Every island any function creates, with its call site - see NodeBuilder.islands.
     private val islands = mutableListOf<Pair<Module.Invocation, SourceSpan>>()
 
-    // Each built function with a multi-beat port, and that port's span - see refuseMultiBeatDesigns.
-    private val multiBeatFunctions = linkedMapOf<String, SourceSpan>()
+    // Each built function's first port with a datatype not yet compiled - see refuseUncompiledDatatypes.
+    private val uncompiledPorts = linkedMapOf<String, Triple<String, Datatype, SourceSpan>>()
 
     data class Result(
         val modules: List<MutableModule>,
@@ -149,7 +150,7 @@ class ModuleBuilder(
             }
         }
 
-        refuseMultiBeatDesigns()
+        refuseUncompiledDatatypes()
 
         return Result(
             modules = modules,
@@ -174,18 +175,20 @@ class ModuleBuilder(
         nodeBuilder.buildNodesIntoModule()
         nodeSpans.putAll(nodeBuilder.nodeSpans)
         islands.addAll(nodeBuilder.islands)
-        nodeBuilder.multiBeatPorts.firstOrNull()?.let { multiBeatFunctions.putIfAbsent(instantiation.astNode.identifier.value, it) }
+        nodeBuilder.uncompiledPorts.firstOrNull()?.let { uncompiledPorts.putIfAbsent(instantiation.astNode.identifier.value, it) }
     }
 
     /*
-     * Stage 3a describes and checks multi-beat datatypes but builds no hardware for them: a multi-beat channel
-     * is built as its base's wires alone, with no `last` and no stage tracking, so it would compile to the
-     * wrong circuit. Refused once everything else is clean, so a checked design's only error is this one.
+     * Every datatype is checked, but not all are compiled yet: a channel is built as its base's wires plus
+     * valid / ready / one `last`, with no stage tracking - so a `seq` (stage 3d) or a second stream level
+     * would compile to the wrong circuit. Refused once everything else is clean, so a checked design's only
+     * error is this one.
      */
-    private fun refuseMultiBeatDesigns() {
+    private fun refuseUncompiledDatatypes() {
         if (diagnosticsCollector.diagnostics().isNotEmpty()) return
-        multiBeatFunctions.forEach { (functionName, span) ->
-            diagnosticsCollector.reportError(BuilderDiagnosticKind.MultiBeatNotYetCompiled(functionName), span)
+        uncompiledPorts.forEach { (functionName, port) ->
+            val (portName, datatype, span) = port
+            diagnosticsCollector.reportError(BuilderDiagnosticKind.DatatypeNotYetCompiled(functionName, portName, datatype.describe()), span)
         }
     }
 

@@ -191,9 +191,14 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
             "In function '$functionName', '$sourceName' ($sourceDatatype) cannot connect to '$targetName' ($targetDatatype)"
     }
 
-    data class MultiBeatNotYetCompiled(val functionName: String) : BuilderDiagnosticKind {
+    data class DatatypeNotYetCompiled(val functionName: String, val portName: String, val datatype: String) : BuilderDiagnosticKind {
         override val message get() =
-            "Function '$functionName' has a multi-beat port - multi-beat datatypes are checked, but not yet compiled"
+            "Port '$portName' of '$functionName' has datatype $datatype, which is checked but not yet compiled " +
+            "(a seq arrives in stage 3d; a channel with more than one stream level is unsupported)"
+    }
+
+    data class InvalidMapCall(val reason: String) : BuilderDiagnosticKind {
+        override val message get() = "Invalid use of 'map': $reason"
     }
 
     // ---- Layer-3 protocol checks (type-system.md §5). Protocols print as "@valid" etc. ----

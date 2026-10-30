@@ -1,0 +1,27 @@
+interface beat wire[8]
+
+function inc() i: beat => o: beat {
+    i, literal(8, 1) => add(8) => o;
+}
+
+function flip() i: beat => o: beat {
+    i, literal(8, 255) => bitwise_xor(8) => o;
+}
+
+@ready_valid function bump() i: stream(beat) => o: stream(beat) {
+    i => map(stream(beat), beat, inc()) => o;
+}
+
+@valid function flipped() i: stream(beat) => o: stream(beat) {
+    i => map(stream(beat), beat, flip()) => o;
+}
+
+// Exercises every way stage 3b carries `last`: through map, an eager fork, a @ready_valid call, a @valid
+// function as an island (coercion C), and a lazy fork whose branches drain independently.
+@ready_valid function test() i: stream(beat) => a: stream(beat), b: stream(beat), c: stream(beat), d: stream(beat) {
+    i => map(stream(beat), beat, inc()) => declare m: stream(beat);
+    m => fork_eager(stream(beat), 3) => declare m1: stream(beat), declare m2: stream(beat), declare m3: stream(beat);
+    m1 => bump() => a;
+    m2 => flipped()@ready_valid => b;
+    m3 => fork_lazy(stream(beat), 2) => c, d;
+}

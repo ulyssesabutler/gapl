@@ -347,6 +347,30 @@ variation (same 488 registers).
   has one input). The first assertion arrives with the first contract that can fail — 3c's `scan`, whose
   seed is `single` per lifecycle.
 
+**3b implemented (2026-10, branch `layer3`).** A port whose datatype has a `stream` level gets `i$$last`
+beside its `valid` (signature order: data, valids, lasts, readys). `NodeBuilder`'s channel model carries an
+optional `last` on every source and sink, so `last` follows exactly the trace `valid` does — through
+declared nodes, into and out of calls, through `@valid` implicit forks. An island that carries `last` (`map`,
+or an explicit fork of a stream) routes it through a one-bit pass-through relay, a plain wire until 2d
+delays it alongside `valid`; a `@valid` stream function coerced into `@ready_valid` (coercion C) takes and
+gives its own `last`. No new primitive, so `HandshakeLowering`, `simengine` and Verilog emission are
+unchanged. Details settled along the way:
+
+- *`map` is lowered in `NodeBuilder`* to an island over `op`'s ordinary call node. `op` must have one input
+  and one output matching the beats on each side; `map` is rejected in a `@pure` function and with a
+  coercion mark. A bare interface as `D` is accepted — an island by another name.
+- *Forks take `fork(D, n)`* as well as `fork(T, n)`; the datatype rides after the count in the invocation,
+  so the existing lowering is unchanged.
+- *The refusal narrowed* to `DatatypeNotYetCompiled`, per function, for a port whose datatype contains a
+  `seq` or has more than one `stream` level.
+
+Verified by `StreamDiagnosticsTest` (15 cases: ports, where each `last` comes from, every rejection) and a
+`streams` scoreboard in `sim-test` and `verilator-test` — a `@ready_valid` top that maps, eager-forks,
+calls a `@ready_valid` stream function, calls a `@valid` one as an island, and lazy-forks; packets of 1–8
+beats with random gaps, random `ready` per output, five seeds of 20 packets, every output's (value, `last`)
+sequence checked against a model. A mutant wiring every `last` from `valid` was caught. Regression:
+`gapl-example`, every existing `verilator-test` fixture and all eight NetFPGA applications byte-identical.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

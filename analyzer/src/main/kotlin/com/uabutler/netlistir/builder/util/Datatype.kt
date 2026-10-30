@@ -22,6 +22,38 @@ sealed interface Datatype {
 
     fun describe(): String
 
+    /** Bounded variable-length levels: each needs a transmitted `last`. */
+    val streamLevels: Int get() = when (this) {
+        is Stream -> 1 + inner.streamLevels
+        is Infinite -> inner.streamLevels
+        is Repeat -> inner.streamLevels
+        is Seq -> stages.maxOfOrNull { it.second.streamLevels } ?: 0
+        is Beat, Null -> 0
+    }
+
+    /** Whether a channel of this datatype carries a `last` (`i$$last`, see HandshakePorts). */
+    val hasLast: Boolean get() = streamLevels == 1
+
+    val containsSeq: Boolean get() = when (this) {
+        is Seq -> true
+        is Stream -> inner.containsSeq
+        is Infinite -> inner.containsSeq
+        is Repeat -> inner.containsSeq
+        is Beat, Null -> false
+    }
+
+    /** Compiled as of stage 3b: anything without a `seq` (3d) and with at most one `last`. */
+    val isCompiled: Boolean get() = !containsSeq && streamLevels <= 1
+
+    /** The same lifecycle over a different beat - `map`'s output. Only defined without a `seq`. */
+    fun withBeat(beat: Beat): Datatype = when (this) {
+        is Beat -> beat
+        is Stream -> Stream(inner.withBeat(beat))
+        is Infinite -> Infinite(inner.withBeat(beat))
+        is Repeat -> Repeat(inner.withBeat(beat), count)
+        is Seq, Null -> throw IllegalStateException("withBeat on $this - callers rule out seq and null")
+    }
+
     data object Null : Datatype {
         override val base: InterfaceStructure? get() = null
         override val isBoundedVariable get() = false

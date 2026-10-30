@@ -467,13 +467,54 @@ class ProgramContext(program: ProgramNode) {
                 }
             }
             PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY -> {
-                val count = (parameterValues.singleOrNull() as? IntegerParameterValue)?.value
-                if (interfaces.size != 1 || count == null || count < BigInteger.ONE) {
+                // fork(T, n) for a single beat of T, or fork(D, n) for a channel of datatype D.
+                val datatype = (parameterValues.firstOrNull() as? DatatypeParameterValue)?.value
+                val count = (parameterValues.drop(if (datatype != null) 1 else 0).singleOrNull() as? IntegerParameterValue)?.value
+                val structure = if (datatype != null) datatype.base.takeIf { interfaces.isEmpty() } else interfaces.singleOrNull()
+                if (structure == null || count == null || count < BigInteger.ONE) {
                     throw BuilderDiagnosticException(
-                        BuilderDiagnosticKind.InvalidForkCall(functionName, "expected one interface and a positive branch count, e.g. $functionName(T, 2)"),
+                        BuilderDiagnosticKind.InvalidForkCall(
+                            functionName, "expected an interface or datatype and a positive branch count, e.g. $functionName(T, 2)",
+                        ),
                         node.span,
                     )
                 }
+                // The datatype rides after the count, so lowerFork finds the count where it always has.
+                if (datatype != null) {
+                    return Module.Invocation(functionName, listOf(structure), listOf(IntegerParameterValue(count), DatatypeParameterValue(datatype)))
+                }
+            }
+            PredefinedFunctionNames.MAP -> {
+                fun invalidMap(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidMapCall(reason), node.span)
+
+                // map(D, U, op). D is a datatype - or a bare interface, which arrives as an interface argument.
+                val usage = "expected map(D, U, op): the input datatype, the output beat's interface, and a function"
+                val datatype = when {
+                    interfaces.size == 1 && parameterValues.size == 2 -> (parameterValues[0] as? DatatypeParameterValue)?.value
+                    interfaces.size == 2 && parameterValues.size == 1 -> Datatype.Beat(
+                        interfaces[0], viewLayoutOf(node.genericInterfaces[0].value, interfaceValuesContext, parameterValuesContext)?.base,
+                        describeInterface(node.genericInterfaces[0].value, interfaces[0]),
+                    )
+                    else -> null
+                } ?: invalidMap(usage)
+                val op = parameterValues.last() as? FunctionInstantiationParameterValue ?: invalidMap(usage)
+
+                if (datatype.containsSeq) invalidMap("it cannot map over a datatype containing a seq - that is map_stages (stage 3d)")
+                if (datatype.base == null) invalidMap("there are no beats to map in a null datatype")
+
+                val beatInterface = node.genericInterfaces.last().value
+                val beatStructure = interfaces.last()
+                val beat = Datatype.Beat(
+                    beatStructure,
+                    viewLayoutOf(beatInterface, interfaceValuesContext, parameterValuesContext)?.base,
+                    describeInterface(beatInterface, beatStructure),
+                )
+                return Module.Invocation(
+                    gaplFunctionName = functionName,
+                    interfaces = listOf(beatStructure),
+                    parameters = listOf(DatatypeParameterValue(datatype), DatatypeParameterValue(datatype.withBeat(beat)), op),
+                )
             }
             else -> {}
         }

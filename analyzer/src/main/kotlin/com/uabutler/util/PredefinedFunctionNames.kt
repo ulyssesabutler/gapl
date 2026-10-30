@@ -36,6 +36,9 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     // Also lowered to wiring by NodeBuilder; the handshake each one implies is stage 2c's work.
     FORK_EAGER("fork_eager"),
     FORK_LAZY("fork_lazy"),
+
+    // Layer-2 combinators (type-system.md §6). Lowered by NodeBuilder to an island over the step function.
+    MAP("map"),
     ;
 
     companion object {
