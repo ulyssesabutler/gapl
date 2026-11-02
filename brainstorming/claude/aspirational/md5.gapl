@@ -155,7 +155,8 @@ external @ready_valid function md5_kernel() i: frames => o: frames {        // I
 
     // Recombine: 42 header bytes then 16 digest bytes — the digest starts at beat 1, byte 10. concat (3e) at
     // byte granularity is a packer, not a sequencer. ISSUE 5 again.
-    header, digest => map(digest_beat()) => concat()           // 3e; byte-packing concat — see ISSUE 5
+    digest => map(digest_beat()) => declare digest_out: axi_beat;          // 16 bytes, keep 0..15
+    header, digest_out => concat()                             // 3e; byte-packing concat — see ISSUE 5
            => pad_to_minimum(60)                               // 58 bytes < Ethernet's 60-byte minimum
            => erase()                                          // INVENTED (ISSUE 8)
            => o;

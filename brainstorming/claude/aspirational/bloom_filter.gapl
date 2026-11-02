@@ -31,7 +31,9 @@ interface filter_index wire[16]                                // 64 Ki bits per
  * The compiler builds the memory, the read latency, and the forwarding for the read-modify-write hazard
  * (element n+1 reading the entry element n is still writing) — the hazard §10 item 5 and applications.md #7
  * both flag. It is to memory what `scan` is to registers: the user writes a combinational step; the
- * combinator owns the state and its timing. ISSUE 30 is resolved this way for the common case.
+ * combinator owns the state and its timing. ISSUE 30 is resolved this way for the common case. ISSUE 37:
+ * keyed_scan should be on the combinator list as the memory-backed accumulator, designed before the raw
+ * memory primitive below rather than after it — it is what CMS, HyperLogLog and this file actually need.
  * ------------------------------------------------------------------------------------------------------ */
 
 function bloom_index(seed: integer) k: five_tuple => j: filter_index { k => seeded_hash(seed) => j; }
