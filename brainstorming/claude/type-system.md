@@ -387,13 +387,14 @@ can come later, and **`register` retirement waits until all four are rewritten**
 **3c design (decided 2026-10, before implementation).**
 
 - **Signatures.** The type arguments name the beat interfaces and the state; the lifecycle is fixed by the
-  combinator, so — unlike `map`, which works over any lifecycle — there is no datatype argument:
+  combinator, so — unlike `map`, which works over any lifecycle — there is no datatype argument. The initial
+  state is a constant, `init: null => S` (see "Seeds" below):
 
   | combinator | call | ports | step |
   |---|---|---|---|
-  | `scan` | `scan(T, S, U, step)` | `i: stream(T), seed: single(S) => o: stream(U)` | `last(T), S => U, S` |
-  | `fold` | `fold(T, A, step)` | `i: stream(T), seed: single(A) => o: single(A)` | `T, A => A` |
-  | `standing_scan` | `standing_scan(T, S, U, step)` | `i: infinite(T), seed: single(S) => o: infinite(U)` | `T, S => U, S` |
+  | `scan` | `scan(T, S, U, step, init)` | `i: stream(T) => o: stream(U)` | `last(T), S => U, S` |
+  | `fold` | `fold(T, A, step, init)` | `i: stream(T) => o: single(A)` | `T, A => A` |
+  | `standing_scan` | `standing_scan(T, S, U, step, init)` | `i: infinite(T) => o: infinite(U)` | `T, S => U, S` |
 
   `repeat(T, n)` as a scan's input would need a derived counter and waits for a use.
 - **The step holds no state between executions — permanently.** All of a combinator's state is `S`, held
@@ -440,6 +441,24 @@ can come later, and **`register` retirement waits until all four are rewritten**
   need the outer flags held from `F`'s input end to its output end, in a small queue.
 - **Combinators stay at one level**: `scan`, `fold` and `standing_scan` take exactly their one-level types,
   and nested use always goes through `map_lifecycles` — no implicit lifting.
+- **Seeds are constants: no seed port** (decided 2026-11, reversing §10 item 16's 2026-09 resolution). A
+  survey of every application on the roadmap, plus real MD5 / SHA / AES modes, found three kinds of initial
+  state and none that needs a seed arriving on its own channel:
+
+  | kind | examples | what it needs |
+  |---|---|---|
+  | **constant** | CRC32 / FCS (`0xFFFFFFFF`), IPv4 / TCP checksums (0), MD5 / SHA-1 / SHA-256 (the standard IV — block chaining and the length count are the fold's own state), CMS, regex, `count-min`, `email-with-opt`, HyperLogLog, token bucket | a compile-time value: `init: null => S` |
+  | **configuration** | keys (AES, HMAC's key-derived state), the L4 load balancer's backend table, a token bucket's rate, a fixed needle | a standing value set by a control plane before traffic — often an *operand* on every beat, not a seed at all. A separate, later feature: configuration inputs, §4's sticky latch, first used by the load balancer |
+  | **data from earlier in the same packet** | AES-CTR / CBC / GCM's IV in the header; the load balancer's header hash used to rewrite a later field | no seed: one scan over the whole packet, starting from a constant, whose header stage writes the value into the state — 3d's `scan_stages`. Same channel, earlier beats, so causality holds by construction |
+
+  Item 16's three motivating cases dissolve accordingly: AES-CTR's nonce and "a scan seeded from a parsed
+  header field" are header-stage state (3d), and the round-level fold of a time-multiplexed core takes the
+  block as its *input* (`loop(S, n, round)`'s one input), not as a seed. A real per-lifecycle value on an
+  **independent** channel — a needle per haystack on a separate input, sideband metadata from another
+  pipeline stage, and above all **the result of a memory lookup keyed by the header**, which returns with
+  latency — is the case that needs a join; it arrives with the memory primitive (`applications.md` tier 3).
+  So every 3c combinator has exactly one input channel, and joins, seed timing and the seed's rate
+  assertion all leave 3c. **The join design worked out first is kept for that return** — §10 item 25.
 - **Flag well-formedness is checked in 3d, not 3c.** "An outer flag implies the inner ones" holds only for
   chains of streams: in `stream(seq { a: stream(X); b: single(Y) })` the outer flag lands on `b`'s beat,
   with `a`'s long clear. The real rule — a flag is set only where the datatype lets a lifecycle at that
@@ -2947,7 +2966,11 @@ Ordered roughly by how much they block.
     unrelated directions, which usually means the signature is wrong rather than the use cases being
     exotic. **Resolved (2026-09):** the initial state arrives as a `single` port, for both bounded and
     infinite scans, with its scope inherited from the lifecycle the scan is applied to. See "State
-    scoping" in §6.
+    scoping" in §6. **Reversed (2026-11): the initial state is a constant again (`init: null => S`).** The
+    three motivating cases dissolve — the nonce and the header-field seed are state written by a header
+    stage (3d's `scan_stages`), and the time-multiplexed fold takes the block as its input — and a survey of
+    the roadmap found no seed that must arrive on an independent channel before memories exist. See "Seeds
+    are constants" in §1's 3c design, and item 25 for what a real data seed will need.
 17. **Round-tripping outer state, and the beat-granular standing scan.** *Not a blocker; deferred
     2026-10.* When an outer state only round-trips an inner scan's state — outer's next value is exactly
     the inner's final value, and the inner's seed is exactly the outer's current value — the two
@@ -3028,6 +3051,70 @@ Ordered roughly by how much they block.
       last header beat (`seq { h0; rest: stream(axi_beat) }`, losing the typed view for that beat), or add a
       one-off optional trailing stage — `choice`'s simplest case, whose branch is derived for free from
       whether `last` already arrived, so no tag is transmitted. General `choice` is not needed for either.
+25. **Joins between channels whose relative timing must be proved — a clock analysis.** *Designed in outline,
+    deferred 2026-11 until memories (or another independent per-lifecycle input) arrive.* Worked out while
+    seeds were still ports; kept because a real data seed or a lookup result will need it.
+
+    *The problem.* A seed is a join of two channels. Under `@valid` nothing can wait, so a join is sound only
+    when the second channel is known to arrive in time; under `@ready_valid` a join waits, but can deadlock.
+    The motivating bad program folds a stream and uses the result to seed a scan over **the same** stream:
+    under `@valid` the scan's first beat arrives long before the seed (silently wrong), under `@ready_valid`
+    the scan holds the first beat waiting for a seed that needs every later beat, and the fork feeding both
+    cannot advance (deadlock).
+
+    *The insight.* 2b's no-join rule is a coarse approximation of "channels may only be combined when their
+    relative timing is known". 2b already exempts one join — an island's outputs share a `valid` — and a
+    seed latch is a one-deep buffer, sound exactly when ordering is guaranteed. This is synchronous
+    languages' clock calculus (Lustre: every flow has a clock; operators combine flows on the same clock;
+    `when` / `current` move between clocks under a static check) and Esterel's causality analysis (reject a
+    value that depends on its own future).
+
+    *Logical clocks, not cycles.* `@ready_valid` stalls and 2d adds latency, so a clock must count a source's
+    own beats and lifecycles, not cycles — which also makes the analysis immune to retiming. Clocks:
+    `always` (constants), `beats(x)` (inputs, `map`, `scan`, forks, islands), `ends(x, d)` (`fold`: one per
+    depth-*d* lifecycle, at its last beat), `starts(x, d)` (a header-derived value), `stage(x, s)` (3d), where
+    `x` is an independent source.
+
+    *Derived, not annotated.* Combinators are compiler-built, so each has a fixed timing rule (`map` keeps
+    its input's clock, `fold` maps `beats` to `ends`, `map_lifecycles` shifts depths by one, an island
+    needs one clock on all inputs). User functions get **inferred summaries** per instantiation, bottom-up,
+    like `CombinationalLoopDetector`'s port summaries. State lives only in combinators, so the channel graph
+    is acyclic and inference is one topological pass — Esterel's hard part, cyclic causality, cannot arise.
+
+    *The checks.* A join needs equal clocks — which **loosens** 2b's rule: forking `i` and recombining two
+    `map`s of it is `beats(i)` with `beats(i)`, legal under `@valid` (2d must then balance the branches'
+    latencies). A seed or other sample-and-hold must be no later than `starts(in)`; the fold-then-seed program
+    is `ends(i)` against `starts(i)` and is rejected under both protocols. The same labels give §10 item 9's
+    deadlock diagnostics and §5's deferred `fork_lazy` reconvergence check.
+
+    *Where the user must say something.* Only between **independent** inputs (separate top-level inputs,
+    separate inputs of a `@ready_valid` function), whose relationship cannot be derived. Default: independent
+    — they meet only through a `@ready_valid` join, an obligation on the environment checked in `simengine`.
+    Optionally, a boundary declaration ("same clock", "`seed` precedes `i`"), naturally on §4's boundary
+    keyword. Harder cases, all still compiler-derived: data-dependent sampling (Lustre's `when`: flows sampled
+    by the **same** wire share a clock, conservatively), and combinators with data-dependent output counts
+    (`scan_with_tail`, `regroup`), whose output gets a fresh beat clock aligned with the input only at
+    lifecycle ends.
+
+    *Realization of the runtime half.* `simengine` has no assertions; combinators are lowered before it sees
+    them. An `AssertFunction` primitive (a boolean input and a message) survives lowering, is checked by
+    `simengine` every cycle and dropped by Verilog emission; every rate contract reuses it.
+
+    *Under `@ready_valid`, one gap remains even with the analysis:* an **extra** seed on an independent
+    channel waits and pairs with the next lifecycle, silently shifting every later seed — indistinguishable
+    locally from an early seed for the next packet.
+
+    *Reading (recalled, not checked):* Benveniste et al., *The Synchronous Languages 12 Years Later*, Proc.
+    IEEE 2003 (entry point); Halbwachs, Caspi, Raymond, Pilaud, *The Synchronous Data Flow Programming
+    Language LUSTRE*, Proc. IEEE 1991; Caspi & Pouzet, *Synchronous Kahn Networks*, ICFP 1996 (clocks counting
+    a flow's own elements — the logical-clock move); Colaço & Pouzet, *Clocks as First Class Abstract Types*,
+    EMSOFT 2003, and *Type-based Initialization Analysis of a Synchronous Data-flow Language*, STTT 2004 (the
+    first-lifecycle latch problem); Cohen et al., *N-Synchronous Kahn Networks*, POPL 2006 (joins whose
+    clocks differ by a statically bounded buffer — the closest prior art for the seed latch); Berry &
+    Gonthier, *The Esterel Synchronous Programming Language*, SCP 1992, and Berry, *The Constructive
+    Semantics of Pure Esterel* (draft book); Shiple, Berry, Touati, *Constructive Analysis of Cyclic
+    Circuits*, ED&TC 1996. What looks new: clocks counted against **lifecycles** (`ends`, `starts`, `stage`)
+    rather than a base clock, so one analysis covers seeds, joins and header-derived values.
 
 ---
 
