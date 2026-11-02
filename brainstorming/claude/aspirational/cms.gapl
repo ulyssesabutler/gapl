@@ -1,0 +1,78 @@
+/*
+ * cms.gapl — count-min sketch over each frame's beats; every output beat carries the sketch so far.
+ *
+ * ASPIRATIONAL, but nearly not: this is the 3c validation target (type-system.md §1, "3c's validation"), and
+ * everything here except inference, `external` and the overloaded `map` is in the 3c plan. Compare
+ * netfpga/src/cms/processor.gapl: a raw `register(sketch4(16))`, an `if_else` on `i.valid` to hold it on idle
+ * cycles, three hand-registered control wires (`i.valid => register(boolean) => o.valid`, and keep, and last)
+ * to keep them aligned with the registered data, and the wrapper's mutex resetting the whole kernel between
+ * frames. All four disappear.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+// Sketch types and the update, reused verbatim from netfpga/src/cms/processor.gapl:
+//   interface count wire[4]
+//   interface sketch4(depth) sketch(4, depth)                  — 4 rows of `depth` 4-bit counters
+//   count_min_update_sketch4(T, depth, hash0..hash3) value: T, original: sketch4(depth) => updated
+//   count_min_int_hash0..3                                    — MD5-based, copied into this app (ISSUE 1)
+
+/* ------------------------------------------------------------------------------------------------------
+ * Per frame: a scan whose state is the sketch, reset to zero at every frame's first beat.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@valid function cms_frame() i: frame => o: frame {
+    i => scan(cms_step(), zeros(sketch4(16))) => o;
+    // The explicit 3c form: scan(axi_beat, sketch4(16), axi_beat, cms_step(), zeros(sketch4(16))).
+    // `zeros(sketch4(16))` as `init: null => S` — a predefined zero-input function, already in the language.
+}
+
+// The step is the old body, minus everything that was about time: no register, no hold-on-idle mux (the
+// scan only advances on beats that transfer), no hand-delayed valid/keep/last (they ride the channel).
+function cms_step() b: last(axi_beat), s: sketch4(16) => o: axi_beat, next: sketch4(16) {
+    b.value.data, s
+        => count_min_update_sketch4(wire[256], 16,
+               count_min_int_hash0, count_min_int_hash1, count_min_int_hash2, count_min_int_hash3)
+        => next;
+    next => vector_flatten(count, 4, 16) => vector_flatten(wire, 4, 64) => o.data;
+    b.value.keep => o.keep;
+    /*
+     * Behavioural differences from today's app, all intended:
+     *  - The output carries the sketch INCLUDING this beat, in the same cycle. Today's output is the same
+     *    value one cycle later, because the valid/keep/last were registered to line up with the register.
+     *    Latency 0 instead of 1; the harness must not count cycles (sim-kernel-test does not).
+     *  - Partial final beats are hashed as full 256-bit words (unkept bytes included), exactly as today.
+     *    Arguably wrong, but it is the existing vectors' behaviour, and 3c's exit test is matching them.
+     */
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * The kernel
+ * ------------------------------------------------------------------------------------------------------ */
+
+external @ready_valid function cms_kernel() i: frames => o: frames {          // INVENTED: `external`
+    i => map(cms_frame())@ready_valid => o;
+    /*
+     * map over lifecycles of a @valid function, coerced into the @ready_valid boundary (coercion C): the
+     * kernel itself never stalls, but AXI's tready exists and the island freezes while the output is held.
+     *
+     * ISSUE 29: what does `map(F)@ready_valid` mean — a coercion of the map, or of F inside it? `map` takes
+     * its caller's protocol (§1 3b design), so the coercion must be on F: `map(cms_frame()@ready_valid)`. But
+     * then a coercion mark appears inside a generic argument, which today's grammar only allows on calls in
+     * circuit position. With map_lifecycles the 3c form is `map_lifecycles(frames, cms_frame())` in a
+     * @ready_valid body, and the lifted function's protocol is a question nobody has asked: lifting a @valid
+     * F into a @ready_valid caller must coerce it (C), so map_lifecycles needs to do the coercion implicitly
+     * or accept a mark. Same for `map(op)`, where op is @pure and the island is implicit — which §5 calls a
+     * coercion that must be marked, except 3b decided map's island is unmarked. map's own island is the
+     * precedent: an implicit coercion inside a combinator is fine because the combinator is explicit.
+     * Apply the same rule to map_lifecycles and state it.
+     */
+}
+
+/*
+ * The scale problem, unchanged by any of this: a real sketch is 4 x 2^16 counters, not 4 x 16. In registers
+ * the update is a 16-way mux per row; at 2^16 it is memory, read-modify-write per beat, with the hazard of two
+ * consecutive beats hitting one counter (§10 item 5). With memory, `s` cannot be scan state at all — a scan's
+ * state is read whole every beat. See bloom_filter.gapl for what replaces it. ISSUE 30: scan state is
+ * all-registers by construction; a memory-backed accumulator is a different combinator, not a bigger `S`.
+ */

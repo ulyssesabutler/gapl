@@ -1,0 +1,103 @@
+/*
+ * regex.gapl — does this frame contain an email address? One result per frame.
+ *
+ * ASPIRATIONAL, and the second 3c validation target: a `fold` with a constant initial state (§1, "3c's
+ * validation"). Compare netfpga/src/regex/processor.gapl: the NFA step is a combinational vector fold over a
+ * beat's 32 characters (kept verbatim here), but the state lives in an unconditional `register(state)` that
+ * also advances on idle cycles, the result bit is ORed in and never cleared, and the output is a registered
+ * 32-byte beat whose valid is `i.last`. Per frame it is correct only because the wrapper resets the kernel
+ * between frames.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+// Reused verbatim from netfpga/src/regex/processor.gapl:
+//   interface nfa { n1..n5: boolean; }     interface state { nodes: nfa; result: boolean; }
+//   email_regex_update_nfa() current_state: state, new_character: character => update: state
+//   (and the character-class predicates under it)
+
+/* ------------------------------------------------------------------------------------------------------
+ * Per frame: fold the NFA over every character, 32 per beat, from the start state.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@valid function contains_email() i: frame => found: boolean {
+    i => fold(nfa_beat(), nfa_start()) => map(result_of()) => found;
+}
+
+// One beat: 32 characters through the NFA in order — still a combinational chain of 32 NFA steps, which is
+// the existing design's critical path and unaffected by any of this.
+function nfa_beat() b: axi_beat, s: state => next: state {
+    b.data => vector_chunk(wire, 8, 32) => declare chars: character[32];
+    // Bytes past `keep` on the final beat should not be fed to the NFA. Today they are (garbage after the
+    // frame's end can complete a match); masking them needs per-character gating like crc32.gapl's.
+    // Kept unmasked to match the existing vectors.
+    chars, s => combinational_vector_fold(character, state, 32, email_regex_update_nfa()) => next;
+    // Byte order: chars[0] must be the frame's FIRST character. In AXI order byte 0 is bits[7:0], so
+    // vector_chunk already yields chars[0] first. Today's version needs `reverse(character, 32)` because the
+    // wrapper reversed the bus.
+}
+
+function nfa_start() null => o: state {
+    true => o.nodes.n1;                                        // PROPOSED: literals in binding position
+    false => o.nodes.n2;  false => o.nodes.n3;  false => o.nodes.n4;  false => o.nodes.n5;
+    false => o.result;
+    // ISSUE 31: half of these are "all zero except one bit". A record default — `zeros(state)` with an
+    // override — is fsm-sugar.md §3.3 ("no default value for a record"); a transformer would do it:
+    //   zeros(state) => { nodes.n1: true; } => o;      (ISSUE 15's record transformer, again)
+}
+
+function result_of() s: state => found: boolean { s.result => found; }
+
+/* ------------------------------------------------------------------------------------------------------
+ * The kernel: one output frame per input frame, carrying the verdict.
+ * ------------------------------------------------------------------------------------------------------ */
+
+external @ready_valid function regex_kernel() i: frames => o: frames {        // INVENTED: `external`
+    i => map(contains_email())                                 // infinite(frame)  => infinite(boolean)
+      => map(verdict_beat())                                   // infinite(boolean) => infinite(axi_beat): per beat
+      => map(to_stream())                                      // infinite(axi_beat) => infinite(stream(axi_beat))
+      => o;
+    /*
+     * ISSUE 2, concretely. The second `map` applies a beat function to each beat of infinite(boolean); the
+     * third applies a LIFECYCLE function (single => stream) to each element of infinite(axi_beat). Over an
+     * `infinite(T)` the two readings coincide — each element is both a beat and a single-beat lifecycle — so
+     * the overload is ambiguous exactly here, and harmlessly so: both readings build the same thing. The cost
+     * is to the reader: the first draft of this kernel wrote `map(map(verdict_beat()))`, reasoning "a map
+     * inside the per-frame map", which is wrong — infinite(boolean) has no inner lifecycle left to map over.
+     * The rule that disambiguates is "a function on beats means beats": fine for the compiler, murky to read.
+     *
+     * The output frame is ONE beat: the verdict, where the old design emitted a full-length frame and the
+     * wrapper's padder kept the length constant. One frame per frame keeps the 1:1 rate the old mutex needed;
+     * a variable-length output is now possible (to_stream after a header-preserving concat, as md5.gapl does).
+     * The existing test.properties vectors expect today's layout, so matching them means reproducing it.
+     */
+}
+
+function verdict_beat() found: boolean => o: axi_beat {
+    found => o.data[0];
+    // ...remaining bits zero, keep all ones: ISSUE 31's "default value for a record" again.
+    /*
+     * ISSUE 32: the old app writes the result to `data[31][0]` — byte 31 — but the wrapper reversed the bus
+     * before the kernel saw it, so on the wire that was byte 0. With the reversal gone (absorbed by `network`
+     * views), the same wire position is data[0]. Every migrated app that writes a byte position, and every
+     * test vector whose expected output is a byte layout, has to be re-mapped through that reversal — easy to
+     * get wrong silently, since the vectors are hex strings. Worth a migration note per app, and worth
+     * checking the first migrated app's vectors byte by byte rather than by pass/fail.
+     */
+}
+
+/*
+ * What this file shows about `fold`: nothing surprising, which is the point. The ISSUES are all at the edges
+ * — record defaults, a single-beat result needing to_stream, the map overload, and the keep-masking question
+ * the old design ignored.
+ *
+ * count-min (gapl-example) and email-with-opt (sim-test) are this file with a different step:
+ *   count-min:      i => fold(count_min_beat(), zeros(sketch)) => ...
+ *   email-with-opt: i => fold(email_beat(), nfa_start()) => ...
+ * Both today hold `state` in a register with o.valid = i.last. In email-with-opt, o.value is the register's
+ * OUTPUT while o.valid is the unregistered i.last, so in the last chunk's cycle the value does not yet include
+ * that chunk. Its harnesses work around this by ticking several more times with the final chunk held — which
+ * re-feeds that chunk to the NFA each tick (harmless for its two test strings, wrong in general). A `fold`
+ * emits the correct value in the last beat's cycle, so the migrated version needs a simpler harness, not
+ * re-derived vectors.
+ */

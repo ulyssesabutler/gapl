@@ -1,0 +1,116 @@
+/*
+ * header_parser.gapl — fixed-protocol 5-tuple extraction (Ethernet + IPv4, IHL = 5, TCP or UDP); the frame
+ * passes through unchanged and a key comes out beside it, one per frame.
+ *
+ * ASPIRATIONAL. applications.md #1 and header-parser-sketch.md, which this follows, with the decisions taken
+ * since: views are `network`-ordered (§10 item 20 option (c), INVENTED), cross-stage carry is explicit, and
+ * there is no `select` in the datatype (choice is deferred; IPv6 is out).
+ *
+ * The roadmap's "purest test of seq": header beats and body beats on the same wires meaning different
+ * things. Also the prerequisite for the classifier and the load balancer, which import it.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+interface five_tuple {
+    src_ip:   word;
+    dst_ip:   word;
+    src_port: wire[16];
+    dst_port: wire[16];
+    protocol: wire[8];
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * The key from the two header beats.
+ *
+ * dst_ip straddles them (bytes 30-31 in beat 0, 32-33 in beat 1: header-parser-sketch.md finding 5), so no
+ * single stage can produce the key: it needs h0 and h1 together. Two ways.
+ * ------------------------------------------------------------------------------------------------------ */
+
+// Both header beats in hand: the key is pure wiring. A straddling field is reassembled by concatenating two
+// view fields — tolerable at one field, which is why header-parser-sketch.md finding 5 wants a stdlib
+// `parse(START, END)` for anything with more.
+function key_of() h0: eth_ipv4_beat0, h1: ipv4_beat1 => k: five_tuple {
+    h0.src_ip                   => k.src_ip;
+    h0.dst_ip_hi, h1.dst_ip_lo  => concat_bits(16, 16) => k.dst_ip;      // stdlib: a || b
+    h1.src_port                 => k.src_port;
+    h1.dst_port                 => k.dst_port;
+    h0.protocol                 => k.protocol;
+}
+
+/*
+ * Way A — split the frame into its stages and join the two header singles at an island.
+ *
+ * The join is legal (@ready_valid, at an island, 1:1 by construction since `split` emits exactly one h0 and
+ * one h1 per frame) — and it deadlocks without a buffer: `split` offers h0 a beat before h1 exists; the
+ * island will not take h0 until h1 is valid; `split` cannot read beat 1 until h0 is taken. Reconvergence with
+ * unequal arrival, the same hazard §5 records for fork_lazy — here arising from `split`, which is a fork in
+ * time rather than in space.
+ *
+ * The fix is a one-beat buffer on h0. ISSUE 26: who inserts it? §5 says "eager join is not a primitive; join
+ * ∘ fifo-per-input is minimal — decompose it", i.e. the user writes the FIFO. But its depth is exactly the
+ * skew between stage(i, h0) and stage(i, h1) — one beat, statically known — which §10 item 25's clock
+ * analysis computes (N-synchronous Kahn networks: buffer size from clock skew). Either the compiler sizes
+ * and inserts it, or the user writes `buffer(1)` and the compiler checks the size suffices. The second keeps
+ * the cost visible (goal 7); the first is what the analysis makes possible.
+ */
+@ready_valid function parse_key_split() i: ipv4_frame => k: five_tuple {
+    i => split(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
+    body => discard();                                         // INVENTED: an explicit sink. ISSUE 27
+    h0 => buffer(1) => declare h0_held: eth_ipv4_beat0;        // INVENTED: a one-beat FIFO (ISSUE 26)
+    h0_held, h1 => key_of()@ready_valid => k;                  // the join, at an island (coercion B)
+}
+/*
+ * ISSUE 27: an unconsumed channel is an error under @ready_valid (2c) — correctly, its `ready` would float.
+ * So decapsulation ("splitting with a dropped channel", §6 (C)) needs a sink that consumes and discards.
+ * Trivial, but it must exist, and it is a rate contract of its own (consumes every lifecycle, emits nothing).
+ */
+
+/*
+ * Way B — no split: one pass over the frame, carrying the half of dst_ip that beat 0 holds into beat 1.
+ * scan_stages with per-beat binding (ISSUE 4), state = the partial key. The key is complete at the END OF
+ * h1 — not at the end of the frame — so neither `scan` (emits per beat) nor `fold` (emits at the end) gives
+ * it at the right time: a key emitted at the frame's end arrives N - 2 beats later than it could, which for
+ * the classifier and the load balancer is the difference between delaying the frame two beats and buffering
+ * all of it.
+ *
+ * ISSUE 28: "emit the state when stage X ends" is a combinator nobody has listed — a fold over a stage prefix,
+ * `fold_until(h1, ...)`. It is the general form of "the key is available from beat 2" (header-parser-sketch.md
+ * finding 6), and it makes the rate relationship explicit in the call: the output is on stage(i, h1).
+ */
+@ready_valid function parse_key_inline() i: ipv4_frame => k: five_tuple {
+    i => fold_until(ipv4_frame, h1, key_step(), empty_key()) => k;          // INVENTED (ISSUE 28)
+}
+
+function key_step(I: stage of ipv4_frame) b: I, s: five_tuple => next: five_tuple {
+    s => next;                                                 // default: keep what we have
+    if (I == eth_ipv4_beat0) {
+        b => { src_ip: b.src_ip; protocol: b.protocol; dst_ip[16:31]: b.dst_ip_hi; } => next;   // ISSUE 15
+    } else if (I == ipv4_beat1) {
+        b => { dst_ip[0:15]: b.dst_ip_lo; src_port: b.src_port; dst_port: b.dst_port; } => next;
+    }
+    // payload_beat: never reached by fold_until(h1). The coverage check from the `stage of` bound (§6) must
+    // know that — or it flags the missing payload_beat branch, wrongly. ISSUE 28.
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * The application: frames in, frames out unchanged, plus a key per frame.
+ * ------------------------------------------------------------------------------------------------------ */
+
+external @ready_valid function header_parser() i: frames => o: frames, keys: infinite(five_tuple) {
+    i => fork_eager(frames, 2) => declare to_out: frames, declare to_parse: frames;
+    to_out => o;
+    to_parse => map(parse_as(ipv4_frame)) => map(parse_key_split()) => keys;
+    /*
+     * Two outputs at different rates (header-parser-sketch.md finding 6): `o` advances per beat, `keys` per
+     * frame, and nothing in the signature relates them. Under item 25's clocks they are `beats(i)` and
+     * stage(i, h1) — the relationship IS derivable, it just has no surface syntax. With clocks, a boundary
+     * declaration could state it for the consumer ("keys: one per frame of o, from its beat 2").
+     *
+     * A runt frame (fewer than three beats, including EVERY minimum-size frame: 64 bytes = 2 beats) ends
+     * during h1 or body. §4's resync rule keeps the parser sane for the next frame; what `keys` carries for
+     * the runt is §10 item 19 (emit with don't-cares by default). Since a 2-beat frame does contain both
+     * header beats, only the missing `body` is the problem — the datatype is wrong for real traffic, not the
+     * frame. ISSUE 7.
+     */
+}
