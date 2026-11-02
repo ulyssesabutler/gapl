@@ -1,0 +1,173 @@
+/*
+ * aes.gapl — AES-128 in counter mode (CTR) over each frame's payload, the IV carried in the frame; then
+ * the GCM variant, which adds authentication.
+ *
+ * ASPIRATIONAL. Compare netfpga/src/aes/processor.gapl: AES-128 of each beat's two 128-bit halves with a
+ * hard-wired all-zero key (`literal(128, 0) => key`) and the key schedule recomputed inside every block's
+ * combinational path. applications.md #3 pairs CTR with MD5 as the deliberate contrast: CTR's blocks are
+ * independent, so there is no loop through the cipher, and retiming (2d) can pipeline AES as deep as it
+ * likes. GCM puts a chained recurrence back (GHASH).
+ *
+ * The finding that matters most is in ISSUE 25 below: the 2026-11 seed survey said "an IV from the header
+ * needs no seed — header-stage state on the same channel". That holds only while nothing forks.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+interface aes_block_item wire[8]
+interface aes_block_column aes_block_item[4]
+interface aes_block aes_block_column[4]                        // the existing app's layout, reused
+interface aes_key wire[128]
+interface round_keys aes_block[11]                             // the expanded schedule: 11 x 128 bits
+
+// Reused from netfpga/src/aes/processor.gapl, restructured once: `aes_encrypt_with_schedule(i, rk)` takes the
+// expanded schedule instead of re-deriving it from the key per block. The rounds themselves are unchanged.
+
+/* ------------------------------------------------------------------------------------------------------
+ * The frame: Ethernet / IPv4 / UDP, then a 16-byte IV, then the payload to encrypt.
+ *     UDP payload starts at byte 42 = beat 1 byte 10, so the IV is beat 1 bytes 10..25 — entirely inside h1 —
+ *     and the encrypted payload starts at byte 58 = beat 1 byte 26.
+ * ------------------------------------------------------------------------------------------------------ */
+
+network view ctr_beat1 of axi_beat {                           // INVENTED: `network`
+    dst_ip_lo: .data[0:15];
+    ports:     .data[16:47];
+    udp_len:   .data[48:63];
+    udp_csum:  .data[64:79];
+    iv:        .data[80:207];                                  // bytes 10..25 of the beat
+    payload0:  .data[208:255];                                 // the first 6 payload bytes
+}
+
+datatype ctr_frame of axi_beat seq { h0: eth_ipv4_beat0; h1: ctr_beat1; body: stream(payload_beat); }
+
+/* ------------------------------------------------------------------------------------------------------
+ * The key: configuration, and an operand rather than a seed.
+ * ------------------------------------------------------------------------------------------------------ */
+
+external @ready_valid function aes_ctr_kernel()                // INVENTED: `external`
+    key: single(aes_key),                                      // sticky latch (§4): configured once
+    i: frames
+        => o: frames
+{
+    // Expand the key once per configuration, not once per block: a map over the standing value.
+    key => map(aes_key_expand()) => declare rk: single(round_keys);
+
+    i => map(ctr_frame_encrypt(rk)) => o;
+    /*
+     * ISSUE 18 (from sha256.gapl) in its operand form: `rk` is a standing value used by every block of every
+     * frame. It is a join of `beats(i)` with `always` — trivially safe, and inexpressible: GAPL parameters
+     * are static, ports of a lifted function are lifted per lifecycle (ISSUE 21), and configuration ports
+     * make the function @ready_valid whether or not it stalls (ISSUE 22). The three issues are one feature:
+     * standing (configuration) values, a clock of their own, usable as operands and inits.
+     *
+     * Rekeying is not expressible at all: §4's sticky latch takes the FIRST value and drops out. A key that
+     * changes means the control-plane write path — §10 item 4, direction reversal.
+     */
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * Option A — realign, then encrypt beat-aligned. Two AES blocks per beat; needs a cross-channel IV.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function ctr_frame_encrypt(rk: round_keys)        // ISSUE 18/21: rk wants to be a port
+    i: frame => o: frame
+{
+    i => fork_eager(frame, 3) => declare to_iv: frame, declare to_header: frame, declare to_payload: frame;
+
+    to_iv => parse_as(ctr_frame) => take_iv() => declare iv: wire[128];   // single per frame, ready at beat 1
+
+    to_payload => drop_front(58) => declare payload: stream(axi_beat);    // ISSUE 5: realign to byte 58
+
+    payload, iv => scan(ctr_step(rk), ...)                    // <-- the counter must START at the IV:
+        => declare o_payload: stream(axi_beat);               //     inexpressible as decided (below)
+    /*
+     * ISSUE 25: this is a data seed — the IV arrives on `iv`, a different channel from `payload`, so the
+     * counter scan needs an init that is a channel. The 3c decision (init: null => S) cannot express it, and
+     * the 2026-11 survey said it would not need to: "data from earlier in the same packet... one scan over
+     * the whole packet whose header stage writes the state".
+     *
+     * That is true only if the payload is processed on the SAME channel as the header, i.e. without a fork.
+     * Realigning the payload (ISSUE 5) is a fork. Any split => transform => concat architecture — the one §10
+     * item 2 says the author wants — puts header-derived values on one channel and the body on another, and
+     * then every header-derived value used by the body is a cross-channel join. By §10 item 25's clock
+     * analysis it is a safe one: `iv` is on stage(i, h1), which precedes every beat of `payload` (its first
+     * beat needs beats 1 and 2 of i). So item 25 is not "for when memories arrive" — the first application
+     * that splits a frame needs it. The survey's conclusion should be qualified.
+     */
+
+    to_header => take_front(58) => declare header: stream(axi_beat);     // headers + IV, unchanged
+    header, o_payload => concat() => o;                        // byte-packing concat (ISSUE 5)
+}
+
+// One beat = two counter blocks: keystream = AES(IV + 2k) || AES(IV + 2k + 1), XORed into the data.
+// Two independent AES instances per beat; no loop through them, so 2d can pipeline them freely. The
+// recurrence is the counter (+2 per beat): one 128-bit adder in a loop — the cheap kind.
+function ctr_step(rk: round_keys) b: last(axi_beat), ctr: wire[128] => o: axi_beat, next: wire[128] {
+    ctr => aes_encrypt_with_schedule(rk) => declare ks0: wire[128];
+    ctr + 1 => aes_encrypt_with_schedule(rk) => declare ks1: wire[128];   // PROPOSED: `+` (fsm-sugar §6)
+    b.value.data, ks1, ks0 => xor_concat() => o.data;          // data ^ (ks1 || ks0)
+    b.value.keep => o.keep;                                    // XOR past `keep` is harmless: masked bytes
+    ctr + 2 => next;
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * Option B — no fork: one scan over the unaligned frame, stage by stage. No cross-channel IV; costs a third
+ * AES block per beat, because a 32-byte beat starting 6 bytes into a 16-byte block touches THREE blocks.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function ctr_frame_encrypt_inline(rk: round_keys) i: ctr_frame => o: ctr_frame {
+    i => scan_stages(ctr_frame, ctr_frame, wire[128], { I, O -> ctr_stage(rk, I, O) }, zero128()) => o;
+    /*
+     * ISSUE 4 decides whether this works. If scan_stages binds a STREAM stage's instantiation to the whole
+     * sub-stream (as map_stages does), the body instantiation receives `s` once, at the stage start, and must
+     * seed an inner scan from it — a data seed again, though a provably causal one (it comes from the
+     * previous stage). If scan_stages instead applies every instantiation per BEAT, threading state through
+     * all of them, the body's step just continues the counter: no seed anywhere. This file assumes per-beat.
+     */
+}
+
+function ctr_stage(rk: round_keys, I: stage of ctr_frame, O: stage of ctr_frame)
+    b: last(I), s: wire[128] => o: O, next: wire[128]          // ISSUE 4: per-beat binding assumed
+{
+    if (I == eth_ipv4_beat0) {
+        b.value => o;  s => next;                              // pass through; no keystream yet
+    } else if (I == ctr_beat1) {
+        b.value.iv => declare iv: wire[128];
+        iv => aes_encrypt_with_schedule(rk) => declare ks: wire[128];      // block 0, first 6 bytes used
+        b.value, ks => encrypt_tail_of_beat1() => o;           // XOR payload0 with ks[0:47]
+        iv + 1 => next;                                        // the header stage WRITES the state: no seed
+    } else {
+        // payload_beat: bytes p .. p+31 of the payload where p = 6 + 32k; blocks floor(p/16) .. floor(p/16)+2.
+        s => three_blocks(rk) => declare ks: wire[384];        // AES(s), AES(s+1), AES(s+2)
+        b.value, ks => xor_at_offset(6) => o;                  // static offset: no barrel shifter
+        s + 2 => next;
+    }
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * GCM: CTR plus GHASH — a polynomial MAC over the ciphertext, X_i = (X_{i-1} ^ C_i) * H in GF(2^128), with
+ * H = AES_K(0^128) (from the key: configuration) and the tag = AES_K(J0) ^ GHASH(...) appended after the
+ * ciphertext.
+ *
+ *   - GHASH is a fold, and its multiply is a chained recurrence: the Fmax cliff returns (applications.md:
+ *     "GCM ... does hit the cliff"). A 128x128 carry-less multiply per 16 bytes, so TWO chained multiplies
+ *     per beat — worse than MD5 per byte. Standard hardware uses H, H^2 precomputed to fold two blocks with
+ *     one level: X' = (X ^ C0)*H^2 ^ C1*H. That rewrite is algebra the user does; the language only has to
+ *     let H^2 be a standing value (ISSUE 18).
+ *   - The tag goes after the ciphertext: scan_with_tail, rate-increasing (ISSUE 10), with the 16-byte tag
+ *     possibly split across the last beat and an extra one exactly as crc32.gapl's FCS is.
+ *   - The tag needs the GHASH of the WHOLE ciphertext, which the encrypting scan produces beat by beat. So
+ *     GHASH must be inside the same scan's state (tag computed in the tail), or a second branch whose fold
+ *     result is joined back before the tail — ends(i) joined into a stream that is still open, the
+ *     legitimate, causal direction of §10 item 25's analysis.
+ * ------------------------------------------------------------------------------------------------------ */
+
+interface gcm_state { ctr: wire[128]; ghash: wire[128]; length: dword; }
+
+@ready_valid function gcm_payload(rk: round_keys, h2: wire[128], h: wire[128], j0_ks: wire[128])
+    i: stream(axi_beat) => o: stream(axi_beat)
+{
+    // ISSUE 18 x4: every parameter here is configuration-or-header-derived, i.e. wants to be a standing or
+    // per-frame port. Written as parameters to keep the body readable.
+    i => scan_with_tail(gcm_step(rk, h2, h), gcm_tag(h, j0_ks), gcm_init()) => o;
+}
