@@ -1,0 +1,219 @@
+/*
+ * md5.gapl — real MD5 (RFC 1321) over each frame's UDP payload; the payload is replaced by its digest.
+ *
+ * ASPIRATIONAL. Compare netfpga/src/md5-stream/processor.gapl (today's version: one 500-line @pure function
+ * with six raw registers, a hand-written padding case analysis, and a wrapper that strips two header beats
+ * and resets the kernel between packets). Here the padding is one scan_with_tail, the chaining is one fold,
+ * and the per-packet reset is the fold's own.
+ *
+ * Exercises: regroup (3e), scan_with_tail, fold, per-frame map over lifecycles, split/concat (3e),
+ * byte-granular realignment (stdlib), and — in the alternative core at the bottom — the planned
+ * multi-cycle step with `loop`.
+ *
+ * Settled decisions this leans on: initial state is a constant (`init: null => S`, §1 3c design "Seeds"),
+ * the step is combinational and stateless (§1 3c design), `fold` emits in the cycle it consumes the last
+ * beat, `last` flags ride around a lifecycle function (3c nested streams).
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+interface md5_beat  beat(64)                                   // 512 bits of message, may be partial
+interface md5_block wire[512]                                  // a padded block: always full, no keep
+interface md5_input_block word[16]
+interface md5_state { a: word; b: word; c: word; d: word; }
+interface md5_digest wire[128]
+
+/*
+ * Reused VERBATIM from netfpga/src/md5/processor.gapl — none of these change:
+ *   md5_hash_block(i: md5_input_block, input_state: md5_state) => output_state: md5_state   (64 rounds)
+ *   md5_hash_block_from_input(i: wire[512]) => o: md5_input_block
+ *   md5_hash_output_from_state(i: md5_state) => o: wire[128]
+ *   md5_iteration(iteration), k_table(iteration), left_rotate_for_iteration(iteration), add_words, ...
+ *
+ * Byte order: with `network` views confined to headers, a payload beat keeps AXI order — byte 0 in
+ * bits[7:0] — which is exactly MD5's little-endian word order. today's md5-stream needs a "byte-lane
+ * convention" comment and a reverse_bytes in the wrapper because the wrapper reversed the bus first. Here
+ * neither exists. (SHA-256 is big-endian and pays for it; see sha256.gapl.)
+ */
+
+/* ------------------------------------------------------------------------------------------------------
+ * The hash of one message: stream(bytes) => single(digest)
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function md5_message() i: stream(axi_beat) => o: md5_digest {
+    i => regroup(32, 64)                                       // stream(beat(32)) => stream(beat(64))
+      => md5_pad()                                             // stream(md5_beat) => stream(md5_block)
+      => fold(md5_step(), md5_initial_state())                 // => single(md5_state)
+      => map(md5_hash_output_from_state())                     // single => single: an island by another name
+      => o;
+    /*
+     * ISSUE 9 (Fmax): the fold closes a loop through 64 unrolled rounds — md5-lifecycle-sketch.md finding 3.
+     * Retiming cannot pipeline it; the clock period is floored at 64 rounds of adders. Fine in simulation,
+     * hopeless at 200 MHz. Two exits, neither in the near-term plan: C-slow (several packets in flight —
+     * possible only now that the fold resets per lifecycle instead of the wrapper serializing packets), or
+     * md5_message_small() below.
+     *
+     * Note the protocol: this would be @valid — one input channel, no joins — but for the tail beat.
+     * scan_with_tail emits |i| + 1 beats when the padding spills, and the extra beat needs a cycle of its
+     * own. Under @valid the next packet's first beat may arrive in exactly that cycle, and nothing can hold
+     * it off; buffering it only defers the collision, since back-to-back packets each add a beat. So any
+     * RATE-INCREASING combinator needs @ready_valid — the mirror of §6's "extent forces at least @valid".
+     * Not stated anywhere yet. ISSUE 10.
+     */
+}
+
+function md5_step() block: md5_block, s: md5_state => o: md5_state {
+    block => md5_hash_block_from_input() => declare words: md5_input_block;
+    words, s => md5_hash_block() => o;                         // the RFC's feed-forward is inside, unchanged
+}
+
+function md5_initial_state() null => o: md5_state {
+    // PROPOSED (fsm-sugar.md §6): integer literals in binding position. Today: literal(32, ...) => o.a.
+    0x67452301 => o.a;   0xefcdab89 => o.b;   0x98badcfe => o.c;   0x10325476 => o.d;
+    // INVENTED: hexadecimal literals. The lexer has only decimal IntLiteral; every hash constant in the repo
+    // is written in decimal (k_table is 64 lines of unreadable integers). Trivial, and worth doing. ISSUE 11.
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * Padding: append 0x80, zero-fill, put the 64-bit little-endian BIT length in the last 8 bytes of a block.
+ * |o| = |i| or |i| + 1: when the final beat holds 56..64 bytes there is no room for 0x80 plus the length,
+ * and a whole extra block follows. md5-lifecycle-sketch.md "Attempt D", written out.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function md5_pad() i: stream(md5_beat) => o: stream(md5_block) {   // ISSUE 10
+    i => scan_with_tail(md5_pad_step(), md5_pad_tail(), zero_length()) => o;
+}
+
+// State: bytes seen so far, and whether the final block still owes the 0x80 (it was spilled to the tail).
+interface pad_state { bytes: dword; }
+
+function zero_length() null => o: pad_state { 0 => o.bytes; }   // PROPOSED: literal in binding position
+
+function md5_pad_step() b: last(md5_beat), s: pad_state => block: md5_block, next: pad_state {
+    b.value.keep => valid_bytes(64) => declare n: wire[8];
+    s.bytes + n => next.bytes;                                 // PROPOSED (fsm-sugar §6): `+` lowers to add(64)
+                                                               //   — and needs n widened; ISSUE 12
+
+    // Non-final beats are full (64 bytes) and pass through. The final beat gets 0x80 after its last byte,
+    // zeros, and — when n <= 55 — the bit length in bytes 56..63.
+    b.value.data, n => mark_end_of_message() => declare marked: md5_block;
+    next.bytes => bytes_to_bits_le() => declare length_field: dword;
+    marked, length_field => place_length() => declare finished: md5_block;
+
+    priority {                                                 // PROPOSED (fsm-sugar §5): guarded chain
+        b.last && n <= 55 { block: finished; }                 //   ...with the condition sublanguage (§6)
+        b.last            { block: marked;   }                 // length goes in the tail block instead
+        else              { block: b.value.data; }
+    }
+}
+
+function md5_pad_tail() s: pad_state => extra: valid(md5_block) {
+    s.bytes => last_block_fill() => declare fill: wire[8];     // bytes used in the final block: bytes mod 64
+    fill >= 56 => extra.valid;                                 // there was no room: one more block
+    // The tail block: 0x80 only if the message ended exactly on a block boundary... except it cannot have:
+    // fill >= 56 means the 0x80 went into the final beat already (fill < 64), or fill == 0 means the message
+    // was a whole number of blocks and the final beat had no room for anything. The second case needs the
+    // 0x80 HERE. So the tail needs to know whether the final beat was full — which `fill` (mod 64) cannot
+    // distinguish from an empty message. ISSUE 13: the pad state needs one more bit (`marker_owed`), set by
+    // the step on a full final beat. Kept as a visible gap rather than silently fixed, because it is exactly
+    // the class of bug md5-stream's comment warns about ("an earlier version double-counted the final beat").
+    s.bytes => bytes_to_bits_le() => declare length_field: dword;
+    zeros(md5_block), length_field => place_length() => extra.value;
+}
+
+/*
+ * The helpers mark_end_of_message (0x80 at a runtime byte index: a 64-way mux per byte lane, as
+ * md5-stream does today), place_length, bytes_to_bits_le and last_block_fill are ordinary @pure functions and
+ * omitted. The interesting one is mark_end_of_message: "write a byte at a runtime index" is the expensive
+ * operation of §6's "Where parsing actually gets expensive" — on the output side. Every padding-style
+ * application pays it once per lifecycle, combinationally, in the last beat's cycle. It belongs in the stdlib.
+ */
+
+/* ------------------------------------------------------------------------------------------------------
+ * The application: per frame, keep the headers, hash the UDP payload, emit headers + digest.
+ * ------------------------------------------------------------------------------------------------------ */
+
+external @ready_valid function md5_kernel() i: frames => o: frames {        // INVENTED: `external`
+    i => map(md5_frame()) => o;                                // map over lifecycles: once per frame
+}
+
+@ready_valid function md5_frame() i: frame => o: frame {
+    // Two consumers of one frame: an explicit fork (@ready_valid forbids implicit ones, §5).
+    i => fork_eager(frame, 2) => declare to_header: frame, declare to_payload: frame;
+
+    // Payload: UDP payload starts at byte 42 = beat 1, byte 10. Not beat-aligned, so the hash cannot just take
+    // a seq stage: it needs the bytes realigned to start a beat. ISSUE 5.
+    to_payload => drop_front(42) => md5_message() => declare digest: md5_digest;
+
+    // Headers: the first 42 bytes, with the length fields rewritten for a 16-byte payload. The new lengths
+    // depend only on the header itself (old lengths minus old payload plus 16), so there is no causality
+    // problem — compare l4_load_balancer.gapl, where the rewrite needs a field from a LATER beat.
+    to_header => take_front(42)
+              => parse_as(reply_header)                        // INVENTED (ISSUE 8)
+              => map_stages(reply_header, reply_header, { I, O -> fix_lengths(I, O) })
+              => declare header: reply_header;
+
+    // Recombine: 42 header bytes then 16 digest bytes — the digest starts at beat 1, byte 10. concat (3e) at
+    // byte granularity is a packer, not a sequencer. ISSUE 5 again.
+    header, digest => map(digest_beat()) => concat()           // 3e; byte-packing concat — see ISSUE 5
+           => pad_to_minimum(60)                               // 58 bytes < Ethernet's 60-byte minimum
+           => erase()                                          // INVENTED (ISSUE 8)
+           => o;
+    /*
+     * Rate contracts, all one-per-lifecycle and all by construction: fork (1 frame => 2 frames), drop_front
+     * and take_front (1 => 1), md5_message (1 frame => 1 digest), concat (1 header + 1 digest => 1 frame).
+     * The two branches reconverge at concat; fork_EAGER is what makes that safe — the header branch
+     * finishes early and its beats wait inside concat while the payload branch hashes (§5: a lazy fork that
+     * rejoins with unequal latency deadlocks). This is the reconvergence check §5 deferred; ISSUE 14.
+     */
+}
+
+// The header the reply carries: beat 0 whole, 10 bytes of beat 1.
+datatype reply_header of axi_beat seq { h0: eth_ipv4_beat0; h1: ipv4_beat1; }
+
+function fix_lengths(I: stage of reply_header, O: stage of reply_header) i: I => o: O {
+    i => o;                                                    // default: pass the stage through
+    if (I == eth_ipv4_beat0) {                                 // static `if` on types (§6, decided, unbuilt)
+        // INVENTED: overriding one field of a pass-through. Today a node has exactly one driver per wire;
+        // "copy i to o except total_len and checksum" needs either a record transformer (CST.g4 has the
+        // syntax, unimplemented — fsm-sugar.md §1.3) or `overlay` with a view naming just those fields.
+        // Written with the transformer: ISSUE 15.
+        i => { total_len: 20 + 8 + 16; checksum: ipv4_checksum(i, 20 + 8 + 16); } => o;
+    } else if (I == ipv4_beat1) {
+        i => { udp_length: 8 + 16; udp_checksum: 0; } => o;     // UDP checksum 0 = "none", legal over IPv4
+        // ^ udp_length / udp_checksum are not in prelude's ipv4_beat1 (TCP and UDP differ past byte 37):
+        // a UDP frame wants its own view. One `seq` per L4 protocol, or `choice` (deferred). ISSUE 7.
+    }
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * Alternative core: one round per cycle instead of 64 per cycle.
+ *
+ * PROPOSED (type-system.md §1, 3c design — "the planned lift", not scheduled): a @ready_valid fold may take
+ * a protocol'd step, fed one beat at a time, and `loop(n, round)` iterates a round n times over n cycles
+ * with the combinator owning the counter. ~64x less area for the rounds, ~64x lower throughput per stream,
+ * and a short critical path. Same message function; only the step changes.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function md5_message_small() i: stream(axi_beat) => o: md5_digest {
+    i => regroup(32, 64) => md5_pad()
+      => fold(md5_step_iterated(), md5_initial_state())        // the step is protocol'd: the fold stalls its
+      => map(md5_hash_output_from_state())                     //   input for 64 cycles per block
+      => o;
+}
+
+@ready_valid function md5_step_iterated() block: md5_block, s: md5_state => o: md5_state {
+    // ISSUE 16: the round function needs the round index (k_table, the rotation, the message-word index),
+    // and today those are STATIC parameters — md5_iteration(iteration: integer) elaborates 64 different
+    // rounds. A time-multiplexed loop needs the index as a runtime value: k_table becomes a 64-entry ROM, the
+    // rotation a barrel rotator, the word index a 16:1 mux. So `loop` does not reuse the unrolled round; it
+    // needs a second, runtime-indexed round function. That is the real cost of the multi-cycle lift.
+    block, s => make_round_state() => declare start: md5_round_state;   // block words + a,b,c,d + index 0
+    start => loop(64, md5_round_runtime()) => declare done: md5_round_state;
+    done, s => feed_forward() => o;                            // a+=a0, b+=b0, ... (RFC 1321's final add)
+    // ^ `s` is used twice, 64 cycles apart: `make_round_state` and `feed_forward` are both fed by the input
+    // channel `s`, so this body forks a channel whose two consumers fire at different times — under
+    // @ready_valid that needs fork_eager plus the latency of `loop` on one branch. Exactly the "join of two
+    // channels whose relative timing must be proved" of §10 item 25 (here: provable, since `loop` has a
+    // static latency of 64). ISSUE 17.
+}

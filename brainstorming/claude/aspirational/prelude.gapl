@@ -1,0 +1,184 @@
+/*
+ * prelude.gapl — the shared vocabulary every aspirational application builds on.
+ *
+ * ASPIRATIONAL: written as if every planned feature exists (see README.md for the full list and for which
+ * constructs are DECIDED, PROPOSED elsewhere, or INVENTED here). Nothing in this directory compiles today.
+ *
+ * Markers used throughout the directory:
+ *   // INVENTED: ...   syntax or semantics made up while writing these files; not decided anywhere
+ *   // PROPOSED: ...   proposed in a design doc (named) but not decided or built
+ *   // ISSUE N: ...    a problem with a settled decision, numbered as in README.md
+ * Unmarked syntax is either today's GAPL or decided in type-system.md (views §3, datatypes §4, protocols §5,
+ * combinators §6, and the 3a-3c records in §1).
+ */
+
+// INVENTED: an import mechanism. Today the only shared code is the stdlib, textually prepended; every
+// NetFPGA application that hashes copies MD5's helpers wholesale (bloom-filter, cms). ISSUE 1.
+// Applications in this directory say `import prelude;` and mean this file.
+
+/* ------------------------------------------------------------------------------------------------------
+ * Layer 1: the physical beat, and views of it
+ * ------------------------------------------------------------------------------------------------------ */
+
+// The NetFPGA pipeline beat. `keep` is per byte and contiguous from byte 0 (AXI-Stream), so a beat holds
+// `count_ones(keep)` bytes, all at the front.
+interface beat(bytes: integer) {
+    data: wire[8 * bytes];
+    keep: boolean[bytes];
+}
+interface axi_beat beat(32)        // 256 bits of data: one NetFPGA bus beat
+
+/*
+ * INVENTED: `network` views. type-system.md §10 item 20 option (c), the lean but undecided: inside a
+ * `network` view, bit k of `.data` is RFC bit k — bit 0 is the most significant bit of byte 0 — so every
+ * header field is a contiguous slice whose offsets are copied straight from the RFC's diagram, and
+ * multi-byte fields read in network order (ethertype 0x0800 reads as 0x0800, not 0x0008). The compiler maps
+ * network bit k to AXI bit 8*(k/8) + 7 - k%8, a free permutation. Without this, IPv4's 13-bit fragment offset
+ * is not a contiguous slice at all and every multi-byte field needs a hand-written byte swap.
+ *
+ * The marker is scoped to byte-multiple `wire[N]` paths; `.keep` keeps plain numbering. Offsets below are
+ * the RFC's bit offsets from the start of the FRAME, so beat 1's views subtract 256.
+ */
+
+// Beat 0 of an Ethernet + IPv4 frame: the whole Ethernet header and the first 18 bytes of IPv4.
+network view eth_ipv4_beat0 of axi_beat {                     // INVENTED: `network`
+    dst_mac:   .data[0:47];
+    src_mac:   .data[48:95];
+    ethertype: .data[96:111];
+    version:   .data[112:115];                                 // byte 14, high nibble — contiguous now
+    ihl:       .data[116:119];
+    dscp_ecn:  .data[120:127];
+    total_len: .data[128:143];
+    ident:     .data[144:159];
+    flags:     .data[160:162];
+    frag_off:  .data[163:175];                                 // the field that is not a slice in AXI order
+    ttl:       .data[176:183];
+    protocol:  .data[184:191];
+    checksum:  .data[192:207];
+    src_ip:    .data[208:239];
+    dst_ip_hi: .data[240:255];                                 // bytes 30-31: the straddle (ISSUE 6)
+}
+
+// Beat 1 of an Ethernet + IPv4 (IHL = 5) frame carrying TCP or UDP.
+network view ipv4_beat1 of axi_beat {                         // INVENTED: `network`
+    dst_ip_lo: .data[0:15];                                    // bytes 32-33
+    src_port:  .data[16:31];                                   // bytes 34-35
+    dst_port:  .data[32:47];                                   // bytes 36-37
+    // UDP: length .data[48:63], checksum .data[64:79]; payload from byte 42 = beat 1 byte 10.
+    // TCP: seq/ack/... ; payload from byte 54 = beat 1 byte 22.
+}
+
+// A beat whose meaning is just "bytes" — the body of anything.
+view payload_beat of axi_beat { bytes: .data[0:255]; valid_bytes: .keep; }
+
+/* ------------------------------------------------------------------------------------------------------
+ * Layer 2: datatypes on the wire
+ * ------------------------------------------------------------------------------------------------------ */
+
+// A raw frame, and the NetFPGA port: an unbounded sequence of frames. A NetFPGA pipeline stage's top level
+// is infinite(stream(axi_beat)) (type-system.md §4, "The top-level type").
+datatype frame  of axi_beat stream(axi_beat)                   // alias: transparent, equal to stream(axi_beat)
+datatype frames of axi_beat infinite(frame)
+
+// The fixed-protocol frame (header-parser-sketch.md): Ethernet + IPv4 (IHL = 5) + an L4 header, then the
+// rest. Requires >= 3 beats until `choice` makes the body optional (type-system.md §10 item 24); a
+// minimum-size 64-byte frame is exactly two beats, so it arrives TRUNCATED in `body`'s place. ISSUE 7.
+datatype ipv4_frame of axi_beat seq {
+    h0:   eth_ipv4_beat0;                                      // bare interface = single(...)
+    h1:   ipv4_beat1;
+    body: stream(payload_beat);
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * The boundary
+ * ------------------------------------------------------------------------------------------------------ */
+
+/*
+ * INVENTED: `external` marks a function whose port list is a physical boundary — type-system.md §4 says "a
+ * keyword marks these boundaries" and wants the same marker for foreign IP. Its rules (§4): at the boundary
+ * the base interface is exactly the wire budget, and the lifecycle's delimiters map onto signals the bus
+ * already has: depth-0 `last` <-> tlast, `valid`/`ready` <-> tvalid/tready. Views are banned on external
+ * ports (§3), which is why boundary functions take `frames` (over plain axi_beat) and convert inside.
+ *
+ * The AXI byte order (byte 0 at tdata[7:0]) is the bus's; `network` views absorb it, so the wrapper's
+ * `reverse_bytes` adapter (type-system.md §8, "The wrapper is a list of missing features") disappears too.
+ */
+
+/* ------------------------------------------------------------------------------------------------------
+ * The combinator catalogue (compiler-built; listed here, not definable in GAPL)
+ *
+ * Call forms show what a caller writes ONCE BASIC INFERENCE EXISTS (README "Assumed features"): type
+ * arguments that follow from the function arguments or the connected channel are omitted. The explicit
+ * forms of type-system.md are in brackets. Every combinator takes its caller's protocol and no coercion mark.
+ * ------------------------------------------------------------------------------------------------------ */
+
+// map(op)                       [map(D, U, op)]               op: T => U, @pure, combinational
+//     i: D => o: D with each beat T replaced by U.                       per beat, any lifecycle
+// map(F)                        [map_lifecycles(D, F)]         F: X => Y, any protocol
+//     i: D => o: D with each inner lifecycle X replaced by Y. Builds nothing itself; the outer `last`
+//     flags ride around F (type-system.md §1, 3c design). Overloaded with the above by whether the
+//     function works on beats or on lifecycles — see ISSUE 2 for where the two readings meet.
+// scan(step, init)              [scan(T, S, U, step, init)]    step: last(T), S => U, S;  init: null => S
+//     i: stream(T) => o: stream(U).  State resets to init at each lifecycle's first beat.
+// fold(step, init)              [fold(T, A, step, init)]       step: T, A => A
+//     i: stream(T) => o: single(A).  Emits in the cycle it consumes the last beat.
+// standing_scan(step, init)     [standing_scan(T, S, U, step, init)]   step: T, S => U, S
+//     i: infinite(T) => o: infinite(U).  Never resets.
+// scan_with_tail(step, tail, init)   tail: S => valid(U)
+//     i: stream(T) => o: stream(U), |o| = |i| or |i| + 1.  MD5-style padding (md5-lifecycle-sketch.md).
+// map_stages(D, E, { I, O -> f(I, O) })     f generic over `I: stage of D`, `O: stage of E`
+//     i: D => o: E, stage k of D through f's instantiation for stage k, pairwise.
+// scan_stages(D, E, S, { I, O -> f(I, O) }, init)   ISSUE 4: what f's ports are is undecided
+// concat(...)                   (3e) channels => one seq;      split(D)  (3e) seq => one channel per stage
+// regroup(in_bytes, out_bytes)  (3e) i: stream(beat(in)) => o: stream(beat(out))
+// fork_eager(D, n), fork_lazy(D, n)   explicit forks, @ready_valid only
+// zip, align, merge, select     rate-relationship family (type-system.md §6), undesigned beyond contracts
+// loop(n, round)                PROPOSED (type-system.md §1, 3c design: the planned lift): a multi-cycle,
+//     time-multiplexed iterate; i: single(S) => o: single(S) after n cycles; @ready_valid callers only.
+
+/* ------------------------------------------------------------------------------------------------------
+ * Small shared helpers (ordinary @pure GAPL)
+ * ------------------------------------------------------------------------------------------------------ */
+
+interface word wire[32]
+interface dword wire[64]
+
+// Number of valid bytes in a beat. `keep` is contiguous from byte 0, so this is a leading-ones count
+// (a small priority encoder), not a full popcount.
+function valid_bytes(bytes: integer) keep: boolean[bytes] => n: wire[8] {
+    keep => vector_map(boolean, wire[8], bytes, boolean_to_int(8))
+         => combinational_vector_reduce(wire[8], bytes, add(8))
+         => n;
+}
+
+// A beat carrying a 128-bit value in its first 16 bytes — how a one-beat result (a digest) goes back onto
+// the bus. (boolean[16] and wire[16] connect: layer 1 still checks only width, type-system.md §10 item 18.)
+function digest_beat() d: wire[128] => o: axi_beat {
+    d                  => o.data[0:127];
+    literal(128, 0)    => o.data[128:255];
+    literal(16, 65535) => o.keep[0:15];
+    literal(16, 0)     => o.keep[16:31];
+}
+
+/*
+ * INVENTED: retyping between a structured datatype and its flat form, both directions. ISSUE 8.
+ *
+ *     erase():     i: D => o: stream(B)      for any D of base B: forget the stages, keep the outermost `last`
+ *     parse_as(D): i: stream(B) => o: D      assert the structure; a lifecycle that ends early is truncated,
+ *                                            which §4's resync rule already handles
+ *
+ * Why they are needed: the boundary must be `frames` over plain axi_beat, because §3 bans views on external
+ * ports — yet §4 says "structure above the delimiters (seq, choice, views) is free" at a boundary, and every
+ * application wants to work on `ipv4_frame`. Either the view ban is relaxed for views nested inside a
+ * datatype, or every boundary function opens with `parse_as` and closes with `erase`.
+ */
+
+/*
+ * INVENTED: `to_stream` — a single beat as a one-beat stream (last = 1 on it). Needed whenever a fold's
+ * result goes back on a bus that wants packets. md5-lifecycle-sketch.md wrote this conversion as an implicit
+ * "single widens to stream", but GAPL requires explicit conversions at layer boundaries (type-system.md §4,
+ * "A general principle, now decided three times"), so it has to be a combinator. It is the smallest member of
+ * 3e's output-structure family and should be listed there. ISSUE 3.
+ *
+ *     to_stream:  i: single(T) => o: stream(T)
+ */
