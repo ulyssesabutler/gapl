@@ -1,0 +1,85 @@
+/*
+ * arbiter.gapl — merge frames from N input ports onto one bus, round-robin, never interleaving two frames'
+ * beats; and the inverse, a router that sends each frame to one of N output ports.
+ *
+ * ASPIRATIONAL, lighter. applications.md #10 ("forces the rate-relationship gap") and the NetFPGA reference
+ * switch's input arbiter / output port lookup. Compare netfpga/.../hdl/util/axis/axis_3_to_1_arbiter.v
+ * (hand-written; §6 notes it is `merge` with the append policy hard-coded 3-way) and
+ * fsm-sugar-examples/arbiter.gapl (its selection logic in today's GAPL, minus the handshake).
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+/* ------------------------------------------------------------------------------------------------------
+ * Merge: N independent inputs, one output. The first function in this directory whose inputs have NO common
+ * source — so the first whose timing relationship cannot be derived (§10 item 25: "independent inputs").
+ *
+ * INVENTED: merge(policy)
+ *     i_0 .. i_{n-1}: infinite(L)  =>  o: infinite(choice { from_0: L; ... from_{n-1}: L })
+ *     policy: round_robin | priority | first_come;  granularity: whole lifecycles of L
+ *     rate:   |o| = Σ |i_k|   (in lifecycles)          — §6's rate table, `merge` row
+ *
+ * The output is a `choice` whose tag is the input it came from: the producer (merge) chooses, publishes the
+ * tag on the channel (§4, "Alternation: the producer chooses"), and every consumer knows each frame's source
+ * port without a sideband. This is NetFPGA's tuser source-port field, typed. It also means merge is blocked
+ * on `choice` (deferred, §10 item 24) unless the tag travels as a separate per-lifecycle output.
+ * ------------------------------------------------------------------------------------------------------ */
+
+datatype tagged_frames of axi_beat infinite(choice { p0: frame; p1: frame; p2: frame; p3: frame; })
+// INVENTED: `choice { ... }` as a constructor argument. §4's syntax has seq/choice only as a definition's
+// body (`datatype d of b choice { ... }`), so this needs a named `datatype port_frame of axi_beat choice {...}`
+// first. Fine for 4 ports; for "N ports" there is no way to write an N-way choice at all — a choice's arity
+// is its list of names. ISSUE 47: generic-arity choice (`choice[n](frame)`, branches indexed, not named).
+
+external @ready_valid function input_arbiter()                 // INVENTED: `external`
+    p0: frames, p1: frames, p2: frames, p3: frames => o: tagged_frames
+{
+    p0, p1, p2, p3 => merge(policy.round_robin) => o;
+    /*
+     * ISSUE 42: a merge of whole lifecycles must not switch inputs mid-frame, so its grant is held from a
+     * frame's first beat to its `last` — the FSM in axis_3_to_1_arbiter. With nested streams (3c) "whole
+     * lifecycle" needs a depth: merge at depth 0 (frames) is the switch; merge at depth 1 would interleave
+     * frames but keep, say, cells together. The combinator needs a depth parameter, like map_lifecycles'
+     * implicit one.
+     *
+     * Fairness and starvation are the policy's business and the clock analysis's blind spot: no static
+     * analysis of logical clocks says anything about WHEN a waiting input is served. Liveness is a
+     * simengine assertion (§6, "the practical middle separates safety from liveness").
+     */
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * Route: the dual. One input, N outputs, each frame to exactly one of them (or to several: multicast).
+ *
+ * INVENTED: route(n, pick)
+ *     i: infinite(L) => o_0 .. o_{n-1}: infinite(L)
+ *     pick: decided per lifecycle, before its first beat leaves — so from a header field, through a buffer
+ *     (header_parser.gapl's ISSUE 26) if the field is not in beat 0
+ *     rate:   Σ |o_k| = |i|; each |o_k| data-dependent — no output has a static rate (ISSUE 39's filter, n-way)
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function output_lookup()
+    macs: single(mac_table),                                   // configuration (ISSUE 18/21/22)
+    i: tagged_frames
+        => p0: frames, p1: frames, p2: frames, p3: frames
+{
+    i => route(4, { F -> dst_port_of(macs, F) }) => p0, p1, p2, p3;
+    /*
+     * ISSUE 43: route's pick reads beat 0 (dst MAC) and must decide before beat 0 is emitted — a decision on
+     * starts(i), which is causal. But `pick` is neither a beat function (it decides per lifecycle) nor a
+     * lifecycle function (it must not consume the lifecycle, only peek at its first beat). It is a third kind
+     * of function argument: "a function of a lifecycle's first beat" — header-stage access again, the thing
+     * 3d's stage-generic functions do for `seq`. With `seq`, the pick is a stage-generic function bound to
+     * h0's datatype; without it, route needs `first(L)` — the first beat as a value — which nothing provides.
+     *
+     * Broadcast (the reference switch floods unknown destinations) is route-to-several: an eager fork into
+     * n per-port filters, each keeping the frames addressed to it. Expressible today plus ISSUE 39's filter.
+     */
+}
+
+interface mac_entry { mac: wire[48]; port: wire[2]; }
+interface mac_table mac_entry[16]
+
+// A learning switch writes the table from the traffic itself (src MAC => input port): keyed_scan
+// (bloom_filter.gapl), with lookups on dst and inserts on src — two indexes per element, which keyed_scan's
+// one-index-per-step shape cannot do. The raw memory primitive (ISSUE 41) is the honest tool there.

@@ -1,0 +1,61 @@
+/*
+ * switch.gapl — the files composed: a 4-port NetFPGA pipeline that merges the ports, classifies and polices
+ * each frame, and routes it out. What GAPL would replace the whole reference_switch datapath with.
+ *
+ * ASPIRATIONAL, and mostly a test of COMPOSITION: each stage was written alone with its own preferred
+ * datatype. Plugging them together shows where those datatypes disagree.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+import arbiter;  import classifier;  import token_bucket;      // INVENTED (ISSUE 1)
+
+external @ready_valid function nf_datapath(n_rules: integer)   // INVENTED: `external`
+    rules: single(rule[16]),                                   // configuration (ISSUE 18/21/22)
+    macs:  single(mac_table),
+    p0: frames, p1: frames, p2: frames, p3: frames
+        => q0: frames, q1: frames, q2: frames, q3: frames
+{
+    p0, p1, p2, p3 => input_arbiter() => declare merged: tagged_frames;
+
+    // The classifier wants ipv4_frame; the arbiter produces a choice tagged by input port. Every branch is a
+    // frame, so for the classifier the tag is just carried along:
+    merged => map_branches(tagged_frames, tagged_frames, { B, C -> classify_branch(B, C, rules) })
+           => declare classified: tagged_frames;
+    /*
+     * ISSUE 48: carrying a choice's tag through a stage that does not care about it. The classifier is
+     * branch-agnostic, but its input type is `ipv4_frame`, not `choice { p0: frame; ... }`, so it has to be
+     * lifted over the branches — and its body (split/concat, a parse_as inside) instantiated FOUR times, one
+     * per branch, because map_branches instantiates per branch. Four copies of the classifier for a tag it
+     * never reads. Wanted: a "tag-transparent" lift — run F on the payload of whichever branch, re-attach the
+     * tag — built once. That is map_branches when every branch has the same datatype; the compiler can see
+     * that and build one instance, but it must be specified, or area quadruples silently (goal 7).
+     */
+
+    classified => police_tagged() => declare policed: tagged_frames;          // the same lift again
+    policed, macs => output_lookup() => q0, q1, q2, q3;
+
+    /*
+     * Protocol: everything here is @ready_valid because the arbiter merges independent inputs (needs ready)
+     * and the router's outputs can each back-pressure independently. The policer, though, is @valid (its
+     * timer must not freeze — token_bucket.gapl ISSUE 33/35), so between the classifier and the router it
+     * sits as an island in coercion C — whose whole point is to FREEZE the callee while its output is held.
+     * Freezing the policer's timer is exactly what it must not do. ISSUE 49: coercion C is wrong for any
+     * callee with time-based state; such a callee needs a buffer at its output instead, sized for the
+     * longest stall, and the stall becomes dropped frames when the buffer fills. There is no way to say
+     * "this @valid function must not be frozen", and the coercion matrix will silently freeze it.
+     */
+}
+
+/*
+ * What composing shows, beyond the per-file issues:
+ *  - Types multiply at the joints: frames (boundary), ipv4_frame (parsed), tagged_frames (merged), and each
+ *    stage's preferred one. parse_as / erase (ISSUE 8) appear at nearly every stage boundary. A type
+ *    hierarchy (ipv4_frame IS-A frame) or implicit erasure would remove most of them — but "no implicit
+ *    conversions at layer boundaries" (§4) says no. Worth deciding whether erase (forgetting structure, always
+ *    safe) is a conversion that principle needs to cover; parse_as (asserting structure) certainly is.
+ *  - Configuration fans out: rules, macs, and the policer's rate all come in at the top as sticky-latched
+ *    singles and must reach stages several calls down — ISSUE 21's un-lifted ports, at every level.
+ *  - Nothing in the pipeline buffers whole frames, so the store-and-forward cliff (ISSUE 23) is avoided —
+ *    but only because no stage decides anything at a frame's END. Add an FCS check with drop and the whole
+ *    pipeline needs a frame buffer before the router.
+ */

@@ -1,0 +1,83 @@
+/*
+ * bloom_filter.gapl — per-flow membership: insert each new flow's key, answer "seen before?" for every frame.
+ *
+ * ASPIRATIONAL, lighter, and mostly about the missing piece. applications.md #8: "k hashes, k bit-array
+ * lookups, AND them. Conceptually trivial, blocked entirely on the memory primitive." Compare
+ * netfpga/src/bloom-filter/processor.gapl: a 256-bit filter in a raw register, 3 MD5-based hashes of every beat,
+ * update on `valid` — which works only because 256 bits fit in flip-flops.
+ *
+ * Memory is the one feature in this directory with no design at all (§10 item 5), so this file proposes two
+ * levels of it rather than one syntax.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+import header_parser;                                          // INVENTED (ISSUE 1)
+
+interface filter_index wire[16]                                // 64 Ki bits per hash: BRAM, not registers
+
+/* ------------------------------------------------------------------------------------------------------
+ * Level 1 — the by-construction form. INVENTED: keyed_scan.
+ *
+ * Every memory-backed application in the roadmap has the same shape: per element, compute an index, read
+ * one entry, compute a new value, write it back (CMS: counter += 1; HLL: max; Bloom: set bit; per-flow state:
+ * anything). That is a scan whose state is an ARRAY touched at ONE index per step:
+ *
+ *     keyed_scan(depth, index, step, init)
+ *         index: T => wire[log2(depth)]          which entry this element touches
+ *         step:  T, E => U, E                    old entry => output and new entry
+ *         i: infinite(T) => o: infinite(U)       (or stream(T), resetting the array per lifecycle — which
+ *                                                 means clearing BRAM: depth cycles, or a valid-bit array)
+ *
+ * The compiler builds the memory, the read latency, and the forwarding for the read-modify-write hazard
+ * (element n+1 reading the entry element n is still writing) — the hazard §10 item 5 and applications.md #7
+ * both flag. It is to memory what `scan` is to registers: the user writes a combinational step; the
+ * combinator owns the state and its timing. ISSUE 30 is resolved this way for the common case.
+ * ------------------------------------------------------------------------------------------------------ */
+
+function bloom_index(seed: integer) k: five_tuple => j: filter_index { k => seeded_hash(seed) => j; }
+
+function bloom_bit() k: five_tuple, old: boolean => seen: boolean, new: boolean {
+    old => seen;      true => new;                             // query and insert in one step
+}
+
+@valid function bloom(depth: integer) i: infinite(five_tuple) => seen: infinite(boolean) {
+    // Three independent keyed_scans, one per hash, each its own BRAM; AND their answers. Fanning `i` out to
+    // three consumers is an implicit fork, which @valid allows.
+    i => keyed_scan(depth, bloom_index(0), bloom_bit(), false_fn()) => declare s0: infinite(boolean);
+    i => keyed_scan(depth, bloom_index(1), bloom_bit(), false_fn()) => declare s1: infinite(boolean);
+    i => keyed_scan(depth, bloom_index(2), bloom_bit(), false_fn()) => declare s2: infinite(boolean);
+    s0, s1, s2 => and3()@valid => seen;
+    /*
+     * The last line joins three channels in a @valid body — illegal today (2b: no joins under @valid). All
+     * three are beats(i) through combinators with the SAME fixed latency (one BRAM read each), so under
+     * §10 item 25's clocks they are equal and the join is legal — the "forking `i` and recombining is
+     * beats(i) with beats(i)" case item 25 says it would loosen. Here it matters: without it, three parallel
+     * lookups need @ready_valid and island machinery for no reason. ISSUE 40: the first concrete demand for
+     * item 25 that is not about seeds.
+     */
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * Level 2 — the raw primitive, for what keyed_scan cannot express (two different indexes per element, a
+ * lookup table written by the control plane, a FIFO).
+ *
+ * INVENTED:  memory(E, depth, read_latency)
+ *     a @ready_valid primitive with independent ports
+ *         rd_addr: infinite(index)  => rd_data: infinite(E)      read_latency cycles later, in order
+ *         wr:      infinite(pair(index, E))                      fire-and-forget
+ *     — hard-macro-like: a declared latency (§6: hard macros "are naturally @valid/@ready_valid primitives
+ *     with a declared latency"), so calling it from @pure is already illegal by the coercion matrix.
+ *
+ * ISSUE 41: its read and write ports are channels with no relationship between them — exactly the
+ * independent-input case where item 25 says the user must declare the relationship or accept an environment
+ * obligation. A memory is the canonical place two channels of one component have UNRELATED clocks, and the
+ * ordering between a write and a later read of the same address is the semantics. Neither keyed_scan's
+ * by-construction forwarding nor a declared relationship covers a raw memory; it is "Tier 4" (§6) in the
+ * graduated-access list: written once, in the stdlib, with raw handshakes.
+ * ------------------------------------------------------------------------------------------------------ */
+
+external @ready_valid function bloom_kernel() i: frames => o: frames, seen: infinite(boolean) {   // INVENTED
+    i => fork_eager(frames, 2) => declare to_out: frames, declare to_check: frames;
+    to_out => o;
+    to_check => map(parse_as(ipv4_frame)) => map(parse_key_split()) => bloom(65536)@ready_valid => seen;
+}

@@ -1,0 +1,69 @@
+/*
+ * stencil.gapl — a 3x3 Sobel edge filter over a stream of image frames, one pixel per beat.
+ *
+ * ASPIRATIONAL, lighter. applications.md #9: needs line buffers (memory) and LOOKAHEAD — output row n needs
+ * input row n+1 — "the causality condition identified as the boundary of efficiency-neutrality" (§2). Also the
+ * one application in the set that wants NESTED streams (rows within images), so it exercises 3c's
+ * depth-numbered `last` flags (`i$$last` = image, `i$$last1` = row).
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+interface pixel wire[8]
+interface window pixel[3][3]
+
+/* ------------------------------------------------------------------------------------------------------
+ * The datatype decides whether this is buildable.
+ * ------------------------------------------------------------------------------------------------------ */
+
+// With data-dependent row length: an image is a stream of rows, each a stream of pixels.
+datatype image_dyn of pixel stream(stream(pixel))
+
+// With a static row width: each row exactly 640 pixels.
+datatype image of pixel stream(repeat(pixel, 640))
+
+/*
+ * ISSUE 38: lookahead needs a STATIC bound on how far ahead. A 3x3 window centred on (r, c) needs (r+1, c+1),
+ * which arrives one row plus one pixel later: two line buffers, each one row long. With `image_dyn` a row's
+ * length is known only at its `last1`, so the buffer depth is unbounded — §10 item 25's N-synchronous framing
+ * says it plainly: the skew between input and output clocks has no static bound, so no finite buffer is
+ * provably enough. With `image`, the skew is 641 pixels, statically, and the buffers are sized by the type.
+ *
+ * So `repeat` — the constructor 3c left unsupported as a scan input ("needs a derived counter; waits for a
+ * use") — has its use: it is what turns a lookahead from impossible into sizeable. And the row boundary of
+ * `repeat` is DERIVED (a counter), not transmitted, so `image` carries one `last` (depth 0, the image), not
+ * two: `stream(repeat(...))` has one stream level. Only `image_dyn` would need the nested flags.
+ */
+
+/* ------------------------------------------------------------------------------------------------------
+ * INVENTED: window(h, w, border)
+ *     i: stream(repeat(T, W)) => o: stream(repeat(T[h][w], W))
+ * The sliding-window combinator Aetherling and Halide both have (applications.md #9: "squarely Aetherling's
+ * territory"). It owns h-1 line buffers of W entries (memory: bloom_filter.gapl's primitive, or registers for
+ * small W) and emits one window per input pixel once primed, with a border policy for the edges.
+ *
+ * Rate: |o| = |i| per image (with `border: replicate` or `zero`), or (H-2)(W-2) with `border: valid_only` —
+ * the latter a different datatype, stream(repeat(T[3][3], W-2)) over H-2 rows, which the combinator's type
+ * must say. The output lags the input by (h/2)·W + w/2 pixels; at the image's end the combinator must FLUSH
+ * that many windows with no input beats arriving — rate-increasing within the lifecycle's tail, so
+ * @ready_valid by ISSUE 10, the same reason as scan_with_tail.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function sobel() i: image => o: image {
+    i => window(3, 3, border.replicate)                        // stream(repeat(window, 640))
+      => map(sobel_magnitude())                                // per window: |Gx| + |Gy|, saturated
+      => o;
+}
+
+function sobel_magnitude() w: window => p: pixel {
+    // Gx = [-1 0 1; -2 0 2; -1 0 1] · w,  Gy = transpose. Static structure, plain adders; omitted.
+}
+
+/*
+ * What this shows: layer 2's types carry the information the lookahead needs (the row width), the combinator
+ * owns the memory and the priming/flush, and the user's code is one `map`. The open question is not the
+ * combinator but the memory under it (bloom_filter.gapl's ISSUE 41) and where `window` sits on §6's ladder:
+ * it is rung 1 (by construction), but its output structure — primed, flushed, bordered — is the most complex
+ * any rung-1 combinator has had. It is a good test of whether rung 1 scales or rung 2 (typed unfold, §10 item
+ * 22) is needed sooner than hoped.
+ */

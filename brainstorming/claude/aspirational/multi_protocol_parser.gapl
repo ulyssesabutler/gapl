@@ -1,0 +1,100 @@
+/*
+ * multi_protocol_parser.gapl — Ethernet with an optional VLAN tag, then IPv4 (any IHL) or IPv6 or ARP; extract
+ * a unified key and the L4 payload's offset.
+ *
+ * ASPIRATIONAL, lighter, and the most speculative file: applications.md's "forces alternation (gap 1)". It
+ * needs `choice` (deferred, §10 item 24), a way for a producer to choose a branch (§4: "the producer chooses",
+ * no mechanism designed), `match` on the tag (fsm-sugar.md §7), and length-derived extents for IHL > 5 (§10
+ * item 15). Everything below that is not marked is still decided syntax — which is the interesting part: how
+ * far the decided pieces get before the undecided ones are needed.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+/* ------------------------------------------------------------------------------------------------------
+ * The datatype: decided syntax, `choice` included (§4 "Definition syntax" lists it; only its compilation is
+ * deferred).
+ * ------------------------------------------------------------------------------------------------------ */
+
+network view eth_only   of axi_beat { dst: .data[0:47]; src: .data[48:95]; ethertype: .data[96:111]; }
+network view eth_vlan   of axi_beat { dst: .data[0:47]; src: .data[48:95]; tpid: .data[96:111];
+                                      vid: .data[116:127]; ethertype: .data[128:143]; }
+
+datatype l2_frame of axi_beat choice {
+    plain:  seq { h0: eth_only;  rest: stream(axi_beat); };    // INVENTED: an anonymous `seq` inside a choice
+    tagged: seq { h0: eth_vlan;  rest: stream(axi_beat); };    //   branch — §4's syntax only shows named ones
+}
+/*
+ * ISSUE 44: the L3 header starts at byte 14 (plain) or 18 (tagged): not beat-aligned, and the alignment
+ * differs per branch. So the L3 parse after this cannot be a stage of the same `seq` — the "same wires, new
+ * meaning" model of seq assumes stage boundaries ARE beat boundaries. Every real protocol violates that within
+ * two headers. The answer the docs reach for is byte-granular realignment (drop_front, ISSUE 5) followed by a
+ * fresh parse — i.e. a parser is a CHAIN of `parse_as` steps over realigned streams, one per header, not one
+ * datatype describing the whole frame. That matches P4's extract model (§9) better than §4's single-datatype
+ * picture, and should probably be said explicitly in §4.
+ */
+
+/* ------------------------------------------------------------------------------------------------------
+ * Producing a choice: who picks the branch?
+ *
+ * §4 decided the producer chooses and publishes a tag; §6 decided output structure is by construction only
+ * (rung 1). There is no rung-1 combinator that CHOOSES — every listed one preserves or rebuilds a known
+ * structure. The smallest is:
+ *
+ *   INVENTED: classify_into(D, pick)
+ *       i: stream(B) => o: D                where D is a choice over branches that all start with one beat
+ *       pick: first beat => tag             decided at beat 0, so causal
+ *
+ * which is route (arbiter.gapl ISSUE 43) with the branches kept on one channel instead of split across N.
+ * ------------------------------------------------------------------------------------------------------ */
+
+enum l2_kind { plain; tagged; }                                // PROPOSED (fsm-sugar §7)
+
+function pick_l2() b: axi_beat => k: l2_kind {
+    b => project(axi_beat, eth_only) => declare e: eth_only;
+    priority {                                                 // PROPOSED (fsm-sugar §5/§6)
+        e.ethertype == 0x8100 { k: l2_kind.tagged; }           // INVENTED: hex (ISSUE 11)
+        else                  { k: l2_kind.plain; }
+    }
+    // ISSUE 45: the tag type. `choice` branches are named (plain, tagged); the pick returns an enum whose
+    // values must match them one-for-one. Either the choice DECLARES the enum (`choice l2_kind { ... }`) or
+    // the compiler synthesizes one per choice and the pick names it as `l2_frame.kind`. The second keeps
+    // fsm-sugar's enum and §4's choice one concept, which they should be.
+}
+
+@ready_valid function parse_l2() i: frame => o: l2_frame {
+    i => classify_into(l2_frame, pick_l2()) => o;
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * Consuming a choice: per branch, then rejoin.
+ *
+ * A stage-generic function handles a seq's stages by instantiation (§6); §6 says a choice stage "is presumably
+ * handled by a nested stage-generic combinator over its branches; how that composes is not yet worked out".
+ * By analogy: map_branches(D, E, { B, C -> f(B, C) }) instantiates f per branch and the channel's tag selects
+ * which instantiation's output each lifecycle uses. Then the L3 step:
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function l3_payload() i: l2_frame => o: frame {
+    i => map_branches(l2_frame, frame, { B, F -> strip_l2(B, F) }) => o;      // INVENTED: map_branches
+}
+
+@ready_valid function strip_l2(B: branch of l2_frame, F: datatype) i: B => o: F {    // INVENTED: `branch of`
+    if (B == ...plain) { i => erase() => drop_front(14) => o; }               // ISSUE 46
+    else               { i => erase() => drop_front(18) => o; }
+    /*
+     * ISSUE 46: dispatching on an ANONYMOUS seq. `if (B == eth_only)` works for stages, because stage
+     * datatypes are views with names. The branches here are anonymous seqs, so there is no type name to
+     * compare against — the stage-dispatch-by-type limitation (§10 item 23) arrives in its worst form: two
+     * branches can even have the same structure. Dispatch by BRANCH NAME (item 23's "enum parameter whose
+     * values are a datatype's stage names") is needed as soon as choice exists — the same enum as ISSUE 45.
+     */
+}
+
+/*
+ * IHL > 5 (IPv4 options) makes the L4 offset 34 + 4·(IHL-5) — a runtime value. drop_front by a runtime amount
+ * is a barrel shifter on every beat (§6, "Where parsing actually gets expensive": the expensive one), plus a
+ * length-derived extent for the options themselves (§10 item 15). Nothing here is new design; it is all the
+ * deferred dynamic-offset package, arriving exactly where §4 predicted ("temporal choice and dynamic offsets
+ * are a single milestone").
+ */

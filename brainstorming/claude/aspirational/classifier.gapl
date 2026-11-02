@@ -1,0 +1,81 @@
+/*
+ * classifier.gapl — match-action: compare each frame's 5-tuple against N ternary rules, lowest index wins,
+ * apply that rule's action (forward / mark / drop).
+ *
+ * ASPIRATIONAL, lighter. applications.md #5: entirely combinational matching; the interesting parts are where
+ * the key comes from (header_parser.gapl), where the rules come from (static or configured), and what "drop"
+ * does to the one-frame-out-per-frame-in rate everything else relies on.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+import header_parser;                                          // INVENTED (ISSUE 1)
+
+interface key_bits wire[104]                                   // a five_tuple, flattened
+interface rule { value: key_bits; mask: key_bits; action: action; }
+
+enum action { forward; mark; drop; }                           // PROPOSED (fsm-sugar.md §7): enum
+
+// Ternary match, then a priority chain over N rules by static recursion — "static structure, dynamic
+// selection", the left_rotate_for_iteration idiom leaving muxes behind (applications.md #5).
+function ternary_hit() k: key_bits, r: rule => hit: boolean {
+    ((k ^ r.value) & r.mask) == 0 => hit;                      // PROPOSED (fsm-sugar §6): expressions lowered
+}
+
+function classify(n: integer) k: key_bits, rules: rule[n] => a: action {
+    k, rules[0] => ternary_hit() => declare hit: boolean;
+    if (n == 1) {
+        priority { hit { a: rules[0].action; } else { a: action.forward; } }    // default: forward
+    } else {
+        k, rules[1:n - 1] => classify(n - 1) => declare rest: action;
+        priority { hit { a: rules[0].action; } else { a: rest; } }
+    }
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * The frame path: decide at beat 1, apply before beat 0 leaves — the load balancer's split/hold/concat.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function classify_frame(n: integer) rules: single(rule[n]), i: ipv4_frame => o: ipv4_frame {
+    i => split(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
+    h0 => buffer(1) => declare h0_held: eth_ipv4_beat0;        // ISSUE 26
+    h0_held, h1, rules => decide(n)@ready_valid => declare r0: eth_ipv4_beat0, declare r1: ipv4_beat1,
+                                                   declare verdict: action;
+    r0, r1, body => concat() => declare rebuilt: ipv4_frame;
+
+    rebuilt, verdict => keep_unless_dropped() => o;            // INVENTED: a lifecycle filter
+    /*
+     * ISSUE 39: dropping. `keep_unless_dropped` passes lifecycle k of `rebuilt` iff verdict k != drop — a
+     * lifecycle filter, |o| <= |i| in frames, data-dependent. Three consequences:
+     *  - It is legal here only because the verdict arrives no later than the frame's first output beat (both
+     *    come out of the same island). The same filter fed a verdict from the frame's END is crc32.gapl's
+     *    ISSUE 23 (store-and-forward). By item 25's clocks: the verdict is on stage(i, h1), rebuilt's first
+     *    beat is after it — legal; a verdict on ends(i) is not.
+     *  - §4's truncation discussion says "never drop" inside a split/recombine pipeline: dropping on one branch
+     *    desynchronizes the rejoin. Placing the filter AFTER the concat is exactly the rule it gives ("dropping,
+     *    if wanted, belongs after the rejoin"). Worth a check: a lifecycle filter upstream of a rejoin of the
+     *    same lifecycles is a desync bug, detectable statically (both branches' clocks derive from one source).
+     *  - Every downstream consumer of `o` now sees fewer frames than the parser's `keys` output (if anyone
+     *    kept it): rate contracts across a filter are no longer 1:1, which is the first place the "rate
+     *    relationships have no syntax" gap (§10 item 2) bites a near-term application.
+     */
+}
+
+function decide(n: integer) h0: eth_ipv4_beat0, h1: ipv4_beat1, rules: rule[n]
+    => r0: eth_ipv4_beat0, r1: ipv4_beat1, verdict: action
+{
+    h0, h1 => key_of() => flatten_bits() => declare k: key_bits;
+    k, rules => classify(n) => verdict;
+    match verdict {                                            // PROPOSED (fsm-sugar §7)
+        action.mark { r0: set_dscp(h0, 46); r1: h1; }          // ISSUE 15 inside: a field override
+        else        { r0: h0; r1: h1; }
+    }
+}
+
+/*
+ * Where the rules come from:
+ *   - static: `rules` is a zero-input function returning rule[n] — no new features, no reconfiguration;
+ *   - configured: single(rule[n]) over the run, as above — sticky latch, one-shot (no rule updates: §10 item 4);
+ *   - realistic: AXI4-Lite writes into a rule memory, read per frame — direction reversal plus memory.
+ * And area: ternary match in LUTs, ~N x 104 x 3 LUTs; tens of rules, not thousands. A time-multiplexed
+ * classify (`loop` over rule banks) is the §10 item 10 combinator again.
+ */
