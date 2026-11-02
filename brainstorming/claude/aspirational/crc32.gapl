@@ -1,0 +1,111 @@
+/*
+ * crc32.gapl — the Ethernet frame check sequence (IEEE 802.3 CRC-32): append it on transmit, check it on
+ * receive.
+ *
+ * ASPIRATIONAL. Compare netfpga/src/crc32/processor.gapl, which computes a CRC of each 256-bit beat
+ * independently (a combinational vector fold over the beat's 32 bytes) — there is no state, so it is not
+ * actually an FCS. applications.md #2 calls the real thing "a fold over the packet — same shape as MD5,
+ * without the Fmax problem": the per-beat step is an XOR network ~10 levels deep, not 64 chained rounds.
+ *
+ * Exercises: fold over a stream with a partial final beat, scan_with_tail that splits its tail across the
+ * final beat and an extra one, and a decision about a lifecycle that is only known at its end.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+interface crc wire[32]
+
+/*
+ * One beat's worth of CRC update: up to 32 bytes, the valid ones given by `keep`. The byte update is the
+ * existing crc32_add_byte (8 rounds of shift-and-conditional-xor, via `iterate`); gating it per byte costs a
+ * mux per byte, which the unconditional version in today's crc32 app avoids only because it ignores `keep`.
+ *
+ * Byte order: Ethernet's CRC is bit-reflected, consuming each byte least-significant bit first, so AXI order
+ * (byte 0 in bits[7:0]) is already the order the algorithm wants. Today's crc32 app does
+ * `vector_chunk => reverse(wire[8], 32)` only because the wrapper reversed the bus first.
+ */
+function crc_beat() b: axi_beat, c: crc => o: crc {
+    b.data => vector_chunk(wire, 8, 32) => declare bytes: wire[8][32];
+    bytes, b.keep => vector_zip(wire[8], boolean, 32) => declare gated: pair(wire[8], boolean)[32];
+    gated, c => combinational_vector_fold(pair(wire[8], boolean), crc, 32, crc_add_byte_if_kept()) => o;
+}
+
+function crc_add_byte_if_kept() p: pair(wire[8], boolean), c: crc => o: crc {
+    p.first, c => crc32_add_byte() => declare updated: crc;
+    p.second, updated, c => if_else(crc) => o;
+}
+
+function crc_init() null => o: crc { 0xFFFFFFFF => o; }        // INVENTED: hex (ISSUE 11)
+
+/* ------------------------------------------------------------------------------------------------------
+ * Receive: check the FCS. The residue of a correct frame (data plus its FCS) is the constant 0xC704DD7B.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@valid function fcs_ok() i: frame => ok: boolean {
+    i => fold(crc_beat(), crc_init()) => map(is_good_residue()) => ok;
+    // single(boolean) per frame. @valid is enough: one input, rate-reducing, nothing to stall. This is the
+    // cleanest fold in the directory — what applications.md wanted CRC32 to prove.
+}
+
+/*
+ * What a receiver usually wants is not the verdict but to DROP bad frames — and that is where this stops
+ * being easy. The verdict exists at the frame's last beat; the frame's first beat left 1..N beats ago.
+ * Dropping needs the whole frame held until its own end: store-and-forward, a frame-sized buffer, i.e. the
+ * memory primitive (§10 item 5).
+ *
+ * The shape is the fold-then-seed example from §10 item 25 in another form: a value on `ends(i)` used to
+ * decide about `beats(i)`. The clock analysis would reject the naive `filter` below with exactly that
+ * explanation, and the fix is to write the buffer. ISSUE 23: "a decision about a lifecycle, known at its end"
+ * is a recurring pattern (FCS drop, policing by size, any trailer) and always costs a lifecycle-sized buffer.
+ */
+@ready_valid function fcs_filter() i: frames => o: frames {
+    i => fork_eager(frames, 2) => declare to_check: frames, declare to_pass: frames;
+    to_check => map(fcs_ok()) => declare verdicts: infinite(boolean);
+    // NOT LEGAL as written: `verdicts` is ends(i), `to_pass` is beats(i).
+    to_pass, verdicts => filter_lifecycles() => o;             // INVENTED: keep lifecycle k iff verdict k
+    // Legal version: to_pass => store_and_forward(max_frame_beats) => ... with the verdict joined at the
+    // buffer's OUTPUT, where both are `ends`-aligned. store_and_forward is a memory (bloom_filter.gapl).
+}
+
+/* ------------------------------------------------------------------------------------------------------
+ * Transmit: append the FCS — four bytes after the frame's last byte.
+ *
+ * |o| = |i| or |i| + 1: if the last beat has <= 28 bytes, all four FCS bytes fit in it; if it has 29..31, the
+ * FCS SPLITS — some bytes in the last beat, the rest in an extra beat; if it is full, all four go in the extra
+ * beat. So the step and the tail must agree on where the split falls, which means the step's state must carry
+ * the final CRC and the split point into the tail. scan_with_tail handles this — but only because its step
+ * sees `last(T)`: the step computes the final CRC including the last beat's own bytes in the same cycle.
+ * ------------------------------------------------------------------------------------------------------ */
+
+interface fcs_state { crc: crc; spill: wire[3]; }             // spill = FCS bytes owed to the tail (0..4)
+
+@ready_valid function fcs_append() i: frame => o: frame {      // rate-increasing: ISSUE 10
+    i => scan_with_tail(fcs_step(), fcs_tail(), fcs_init()) => o;
+}
+
+function fcs_init() null => o: fcs_state { 0xFFFFFFFF => o.crc; 0 => o.spill; }
+
+function fcs_step() b: last(axi_beat), s: fcs_state => o: axi_beat, next: fcs_state {
+    b.value, s.crc => crc_beat() => declare c: crc;
+    c => bitwise_not(32) => declare fcs: crc;                  // final XOR
+    b.value.keep => valid_bytes(32) => declare n: wire[8];
+
+    c => next.crc;
+    // Last beat: write min(4, 32 - n) FCS bytes at byte n (a runtime-indexed write — md5.gapl's
+    // mark_end_of_message again; stdlib `write_bytes_at`), extend keep, and owe the rest.
+    b.value, fcs, n => write_bytes_at(4) => declare with_fcs: axi_beat;
+    priority {                                                 // PROPOSED (fsm-sugar §5, §6)
+        b.last { o: with_fcs; next.spill: max(0, n - 28); }
+        else   { o: b.value;  next.spill: 0; }
+    }
+    // ISSUE 24: `max(0, n - 28)` is a runtime expression over a 3-bit result. The condition sublanguage
+    // (fsm-sugar §6) lowers `-` and comparisons, but not `max`; and the result width (3 bits) has to come from
+    // the target, which the proposal says it does for literals only. Expressions in binding position need a
+    // width rule.
+}
+
+function fcs_tail() s: fcs_state => extra: valid(axi_beat) {
+    s.spill != 0 => extra.valid;
+    s.crc => bitwise_not(32) => declare fcs: crc;
+    fcs, s.spill => last_bytes_of(4) => extra.value;           // the owed FCS bytes at byte 0, keep set
+}

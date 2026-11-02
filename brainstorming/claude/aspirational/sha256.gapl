@@ -1,0 +1,133 @@
+/*
+ * sha256.gapl — SHA-256 (FIPS 180-4) of a message stream, plus HMAC-SHA-256 with a configured key.
+ *
+ * ASPIRATIONAL. No SHA exists in the repo today. Written to see how much of md5.gapl is reusable: the shape
+ * (regroup => pad => fold => digest) is identical, so the interesting parts are what differs — byte order,
+ * the message schedule, and HMAC's key, which turns out to need a seed after all.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+interface sha_block wire[512]
+interface sha_words word[16]
+interface sha_state { a: word; b: word; c: word; d: word; e: word; f: word; g: word; h: word; }
+interface sha_digest wire[256]
+
+/* ------------------------------------------------------------------------------------------------------
+ * Merkle–Damgård padding, shared with MD5.
+ *
+ * MD5 and SHA-1/SHA-2 pad identically except for the length's byte order (MD5 little-endian, SHA big-
+ * endian). md5.gapl's pad is therefore one function parameter away from being the stdlib's. Function-typed
+ * parameters already exist; nothing new is needed to share it.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function md_pad(encode_length: dword => dword)    // ISSUE 10: rate-increasing => @ready_valid
+    i: stream(beat(64)) => o: stream(wire[512])
+{
+    i => scan_with_tail(md_pad_step(encode_length), md_pad_tail(encode_length), zero_length()) => o;
+}
+// md_pad_step / md_pad_tail are md5.gapl's with `bytes_to_bits_le` replaced by `encode_length`. MD5 calls
+// md_pad(bits_le()), SHA calls md_pad(bits_be()). (md5.gapl's ISSUE 13 — the owed-marker bit — applies to
+// both, which is the argument for writing it once.)
+
+/* ------------------------------------------------------------------------------------------------------
+ * SHA-256 of one message
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function sha256_message() i: stream(axi_beat) => o: sha_digest {
+    i => regroup(32, 64)
+      => md_pad(bits_be())
+      => fold(sha256_step(), sha256_iv())
+      => map(sha256_digest_out())
+      => o;
+    // ISSUE 9 again: the fold's loop runs through 64 rounds plus the schedule. SHA-256's round has a longer
+    // critical path than MD5's (two 4-input adds feeding a and e), so the floor is worse.
+}
+
+function sha256_iv() null => o: sha_state {
+    0x6a09e667 => o.a;  0xbb67ae85 => o.b;  0x3c6ef372 => o.c;  0xa54ff53a => o.d;   // INVENTED: hex (ISSUE 11)
+    0x510e527f => o.e;  0x9b05688c => o.f;  0x1f83d9ab => o.g;  0x5be0cd19 => o.h;
+}
+
+function sha256_step() block: sha_block, s: sha_state => o: sha_state {
+    // Byte order: the block arrives in AXI order (byte 0 in bits[7:0]); SHA reads word 0 as bytes 0..3 with
+    // byte 0 MOST significant. A `network` view does exactly that permutation, for free:
+    block => project(sha_block, sha_block_be) => declare words_be: sha_block_be;      // 3a-era `project`
+    words_be.w => sha256_schedule() => declare w: word[64];
+    w, s => sha256_rounds(0) => declare after: sha_state;
+    after, s => add_states() => o;                             // feed-forward: a += a0, ...
+}
+
+// INVENTED: `network` (prelude.gapl). A vector base, so paths start with a bracket (§3's view syntax).
+network view sha_block_be of sha_block { w: [0:511]; }
+// ISSUE 19: that view's field `w` is wire[512] — the network permutation makes the BYTES right, but the
+// path syntax cannot also say "and chunk it into word[16]". A view field's type is inferred from its path
+// (§3), so a reshaping field (`w: word[16] = [0:511]`) is not expressible. Every big-endian consumer then
+// writes `vector_chunk(wire, 32, 16)` by hand. Views that reshape are worth considering.
+
+// The message schedule: W[0..15] = the block; W[t] = σ1(W[t-2]) + W[t-7] + σ0(W[t-15]) + W[t-16].
+// Static recursion, exactly the idiom md5_hash_block_from_iteration already uses — no new features.
+function sha256_schedule() m: wire[512] => w: word[64] {
+    m => vector_chunk(wire, 32, 16) => w[0:15];
+    w[0:15] => sha256_expand(16) => w[16:63];
+    // ISSUE 20: `w[0:15] => sha256_expand(16) => w[16:63]` reads the function's own output port to compute
+    // more of it. Output ports are write-only (fsm-sugar.md §1.6), so today this needs a declared
+    // intermediate per step. Harmless, but it is the most common shape in every hash's schedule.
+}
+
+// sha256_expand(t), sha256_rounds(t), σ0/σ1/Σ0/Σ1/ch/maj and the 64-entry K table are ordinary static
+// recursion over `t`, omitted. They are the bulk of the code and none of it touches layers 2 or 3.
+
+/* ------------------------------------------------------------------------------------------------------
+ * HMAC-SHA-256 — the one place a hash needs a seed that is not a compile-time constant.
+ *
+ *     HMAC(K, m) = H( (K ^ opad) || H( (K ^ ipad) || m ) )
+ *
+ * The inner hash's chaining value after its first block is compress(IV, K ^ ipad) — a function of the KEY
+ * only. Hardware precomputes it once per key and starts every message's fold from it. That is a seed, and
+ * its source is configuration, not a constant: §1's 3c "Seeds" survey filed keys under "configuration — a
+ * standing value, often an operand rather than a seed". HMAC is the case where configuration IS the seed.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function hmac_sha256()
+    key: single(sha_block),                                   // configuration: a single over the design's
+                                                               //   whole infinite lifetime => §4's sticky latch
+    i: infinite(stream(axi_beat))
+        => o: infinite(sha_digest)
+{
+    key => map(xor_pad(0x36)) => map(sha256_step_from_iv()) => declare inner_start: sha_state;
+    key => map(xor_pad(0x5c)) => map(sha256_step_from_iv()) => declare outer_start: sha_state;
+
+    i => map(hmac_one(inner_start, outer_start)) => o;
+    /*
+     * ISSUE 18: `inner_start` is a CHANNEL (a sticky-latched single), but 3c's fold takes `init: null => S`,
+     * a constant function. So as decided, HMAC is not expressible. What it needs is an init that is a
+     * standing value — on §10 item 25's `always` clock once configured. That is a narrow, safe reopening of
+     * the seed port: a seed whose clock is `always` can never be late or extra after the first arrival, so
+     * none of item 25's machinery is needed beyond recognising the clock. Same for AES's key schedule
+     * (aes.gapl), where the key is an operand on every block rather than a seed.
+     *
+     * Also: `hmac_one(inner_start, outer_start)` passes CHANNELS as generic parameters, which GAPL cannot
+     * do — parameters are static. The honest form makes them ports of hmac_one, and then `map` over
+     * lifecycles has to lift a function with three inputs, two of which are standing values rather than
+     * per-lifecycle ones. map_lifecycles' rule ("F's other ports take the same outer lifecycle: one per
+     * inner lifecycle") would demand a fresh inner_start per message. ISSUE 21: lifting needs to know that a
+     * port is standing, i.e. leave `always`-clocked ports un-lifted.
+     *
+     * Also: the @ready_valid protocol is forced here, not chosen — a @valid function may have only one input
+     * port (§5, "A port is a channel"), so any configured function is @ready_valid even when nothing in it
+     * can stall. ISSUE 22: configuration ports should not count against @valid's one-input rule.
+     */
+}
+
+@ready_valid function hmac_one(inner_start: sha_state, outer_start: sha_state)   // see ISSUE 18/21 above
+    i: stream(axi_beat) => o: sha_digest
+{
+    // Inner: the message, padded as if preceded by one 64-byte block (the length counts it).
+    i => regroup(32, 64) => md_pad_offset(bits_be(), 64)      // pad state starts at 64 bytes, not 0
+      => fold(sha256_step(), inner_start)                     // ISSUE 18: init from a standing value
+      => map(sha256_digest_out()) => declare inner: sha_digest;
+
+    // Outer: one block — the inner digest, padded (always fits: 32 + 1 + 8 <= 64) — from outer_start.
+    inner => map(pad_single_digest()) => map(sha256_step_with(outer_start)) => map(sha256_digest_out()) => o;
+}
