@@ -1,0 +1,84 @@
+/*
+ * l4_load_balancer.gapl — hash each frame's 5-tuple, pick a backend from a configured table, rewrite the
+ * destination (MAC and IP) and patch the checksums; the payload passes through untouched.
+ *
+ * ASPIRATIONAL. applications.md #4: "seq stages, modifying the header while the body passes through
+ * untouched, and a backend table supplied as single(table) over an infinite lifetime — the first real use of
+ * the sticky-latch config path." And the shape §10 item 2 records the author wanting: split a frame into
+ * header and body, transform each, recombine.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+import header_parser;                                          // INVENTED (ISSUE 1): five_tuple, key_of
+
+interface backend { mac: wire[48]; ip: word; }
+interface backend_table backend[16]
+
+/* ------------------------------------------------------------------------------------------------------
+ * The causality problem, and why split/concat solves it.
+ *
+ * The destination MAC is in beat 0. The backend depends on the 5-tuple, which is complete only at beat 1
+ * (dst_ip straddles). So beat 0 cannot be rewritten as it passes: it must wait one beat for its own
+ * frame's later data. map_stages cannot express that (each stage sees only its own beat — §4's access rule),
+ * and a scan cannot either (it emits beat 0 before seeing beat 1).
+ *
+ * Split the frame, hold beat 0 one beat, join it with beat 1 at an island, rewrite both header beats in one
+ * place, and concatenate the body back on. The one-beat hold is header_parser.gapl's ISSUE 26 again — the
+ * same buffer, for the same reason.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@ready_valid function balance_frame()
+    table: single(backend_table),                              // configuration: sticky latch (§4)
+    i: ipv4_frame
+        => o: ipv4_frame
+{
+    i => split(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
+    h0 => buffer(1) => declare h0_held: eth_ipv4_beat0;        // INVENTED (ISSUE 26)
+
+    h0_held, h1, table => rewrite_headers()@ready_valid => declare r0: eth_ipv4_beat0, declare r1: ipv4_beat1;
+    /*
+     * A three-way join at an island: two header singles of the same frame (1:1 by construction) and the
+     * table — a standing value. ISSUE 21: as a port of a function that is itself lifted per frame (below),
+     * `table` is lifted too, demanding one table per frame. It must stay un-lifted: `always`-clocked.
+     */
+
+    r0, r1, body => concat() => o;                             // 3e concatenation, stage-aligned this time
+    /*
+     * Unlike md5.gapl's concat, this one is beat-aligned — every stage is a whole number of beats — so it is
+     * the plain sequencer §6 (B) describes, no byte packing. Rate contract: one of each per frame => one frame.
+     * The body waits in `split`'s body output while the headers are rewritten; backpressure does that for
+     * free under @ready_valid. Under @valid this function could not exist: split's outputs would have to be
+     * buffered for the header island's latency, and nothing could hold the body back.
+     */
+}
+
+function rewrite_headers() h0: eth_ipv4_beat0, h1: ipv4_beat1, table: backend_table
+    => r0: eth_ipv4_beat0, r1: ipv4_beat1
+{
+    h0, h1 => key_of() => flow_hash() => declare h: dword;
+    table, h[60:63] => vector_index(backend, 16) => declare b: backend;      // stdlib: runtime index, a 16:1 mux
+
+    // New destination; incremental checksum updates (RFC 1624) from old and new dst_ip, so the rest of the
+    // header need not be re-summed.
+    h0 => { dst_mac: b.mac; dst_ip_hi: b.ip[16:31];
+            checksum: ipv4_csum_adjust(h0.checksum, old_dst(h0, h1), b.ip); } => r0;   // ISSUE 15
+    h1 => { dst_ip_lo: b.ip[0:15]; } => r1;
+    // ISSUE 36: the TCP/UDP checksum covers a pseudo-header including dst_ip, so it changes too — and it lives
+    // past byte 37 (UDP: bytes 40-41 = beat 1; TCP: bytes 50-51 = beat 1), at offsets that differ by protocol.
+    // ipv4_beat1 stops at byte 37 because TCP and UDP diverge there (ISSUE 7). Writing this correctly needs
+    // either two datatypes and a dispatch on h0.protocol before the split, or `choice` — the deferred
+    // feature, needed by the first application that rewrites anything past the IP header.
+}
+
+external @ready_valid function lb_kernel() table: single(backend_table), i: frames => o: frames {   // INVENTED
+    i => map(parse_as(ipv4_frame))
+      => map(balance_frame(table))                             // ISSUE 21: `table` passed into a lifted call
+      => map(erase())                                          //   as a channel, not a parameter
+      => o;
+    /*
+     * ISSUE 21 in its plainest form: `map(balance_frame(table))` passes a CHANNEL where GAPL only has static
+     * parameters, because lifting balance_frame over frames must leave its configuration port alone. A
+     * lifted call needs a way to say "these ports are per lifecycle, these are standing" — inferred from
+     * clocks (item 25) or marked.
+     */
+}

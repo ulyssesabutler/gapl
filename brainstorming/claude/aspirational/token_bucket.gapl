@@ -1,0 +1,112 @@
+/*
+ * token_bucket.gapl — a single-rate policer (RFC 2697 style): mark frames that exceed the configured rate.
+ *
+ * ASPIRATIONAL. applications.md #6, whose pseudocode this follows, and fsm-sugar-examples/policer.gapl, which
+ * implements it in today's GAPL with three raw registers. applications.md records two complications that
+ * make this the hardest small application in the set:
+ *   - tokens are debited per BEAT and persist across frames (§10 item 17's beat-granular standing scan), and
+ *   - tokens are refilled every CYCLE, whether or not a beat arrives — state advancing on time, not on data.
+ * Neither is expressible with the planned combinators. This file writes what it would take.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+
+interface tokens wire[24]                                      // fixed point: 1/2^k bytes per unit
+
+interface bucket_state {
+    tokens:    tokens;
+    in_frame:  boolean;                                        // between a first beat and its last
+    conform:   boolean;                                        // decided at the first beat, held to the last
+}
+
+interface policer_config { rate: tokens; cap: tokens; }       // per-cycle refill, and the bucket's depth
+
+/* ------------------------------------------------------------------------------------------------------
+ * The core issue, ISSUE 33.
+ *
+ * A scan advances when a beat transfers. A refill must advance when the CLOCK ticks. So the policer's step
+ * has to see every cycle, including the ones with no beat — which means seeing "no beat this cycle" as DATA.
+ * That is `valid` as data: exactly what every layer-3 decision so far has kept out of bodies ("bodies never
+ * see valid"; position reaches steps as data, the handshake never does).
+ *
+ * The honest framing: the policer is the one application whose MEANING depends on timing. Same beats, same
+ * order, different arrival times => different marks. Layer 2's promise — a description that is stall-
+ * invariant (§2) — is exactly what a rate limiter must not have. So this is not a gap in the combinator set
+ * so much as the first legitimate crossing of the layer-2/3 line, and it should be a deliberately narrow,
+ * named one:
+ *
+ *   INVENTED:  sample(i):    i: infinite(T) => o: infinite(valid(T))     one element per CYCLE; @valid only
+ *              unsample(i):  i: infinite(valid(T)) => o: infinite(T)     the inverse: a beat where valid
+ *
+ * `sample` is legal only where nothing stalls (@valid, or as its own island): inside a @ready_valid island a
+ * downstream stall would freeze the timer (type-system.md §6, "`@pure` is combinational", every-clock state).
+ * Between sample and unsample, an ordinary standing_scan is a cycle-accurate Mealy machine.
+ * ------------------------------------------------------------------------------------------------------ */
+
+@valid function police(cfg: policer_config)                    // ISSUE 18: cfg wants to be a standing port
+    i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat))
+{
+    i => sample()                                              // infinite(valid(last(axi_beat))): per cycle
+      => standing_scan(bucket_step(cfg), full_bucket(cfg))     // infinite(valid(last(axi_beat)))
+      => unsample()                                            // back to a channel: a beat where valid
+      => o;
+    /*
+     * Types: sampling an infinite(stream(axi_beat)) yields infinite(valid(last(axi_beat))) — the inner
+     * stream's `last` becomes data too, since the per-cycle view has flattened the lifecycle. unsample must
+     * then RE-ATTACH `last` as a delimiter to rebuild infinite(stream(axi_beat)), trusting the step to have
+     * passed it through. That re-attachment is an unchecked claim about the step ("I kept the lifecycle
+     * intact"), which is the price of the crossing. A narrower combinator — `police_scan`, a standing scan
+     * whose step receives valid(last(T)) per cycle but whose output lifecycle is the input's by construction
+     * (it may only rewrite beat contents, never valid or last) — would keep the guarantee. That is the version
+     * worth designing: time-aware state, data-preserving lifecycle. Recorded as the lean in ISSUE 33.
+     */
+}
+
+function bucket_step(cfg: policer_config)
+    x: valid(last(axi_beat)), s: bucket_state => o: valid(last(axi_beat)), next: bucket_state
+{
+    // first beat of a frame: a valid beat while not in a frame
+    x.valid && !s.in_frame => declare first: boolean;          // PROPOSED: condition sublanguage + `!`
+    priority {                                                 // PROPOSED (fsm-sugar §5)
+        first { next.conform: s.tokens > 0; }                  // deficit accounting: admit if positive
+        else  { next.conform: s.conform; }
+    }
+    x.valid && x.value.last => declare ending: boolean;
+    priority {
+        ending  { next.in_frame: false; }
+        x.valid { next.in_frame: true; }
+        else    { next.in_frame: s.in_frame; }
+    }
+
+    x.value.value.keep => valid_bytes(32) => declare bytes: wire[8];
+    // Debit conforming bytes as they flow (RFC 2697: a red frame does not consume budget); refill every cycle.
+    priority {
+        x.valid && next.conform { next.tokens: min(s.tokens + cfg.rate, cfg.cap) - (bytes << k); }
+        else                    { next.tokens: min(s.tokens + cfg.rate, cfg.cap); }
+    }
+    // ISSUE 24 again: `min`, `<<` by a static k, and the result width (24 bits, signed: the deficit goes
+    // negative) — the condition sublanguage needs arithmetic, signedness, and a width rule to write this.
+    // Today it is fsm-sugar-examples/policer.gapl's 20 lines of add/less_than/if_else.
+
+    x => o;
+    !next.conform => mark_dscp() => o.value.value;            // ISSUE 15: override part of a pass-through
+    // Marking writes DSCP in beat 0 — decided AT beat 0, so it is causal. If the mark depended on the frame's
+    // size (known only at its last beat), it could not be written into beat 0 without buffering the frame:
+    // crc32.gapl's ISSUE 23. Deficit accounting exists precisely to avoid needing the size up front.
+}
+
+function full_bucket(cfg: policer_config) null => o: bucket_state {
+    cfg.cap => o.tokens;  false => o.in_frame;  false => o.conform;
+}
+
+external @valid function policer_kernel() i: frames => o: frames {          // INVENTED: `external`
+    i => police({ rate: 0x0A00; cap: 0x0F4240; }) => o;        // INVENTED: record literals as parameters
+    /*
+     * ISSUE 35: a @valid external function has no tready — the downstream must never stall. A real NetFPGA
+     * stage CAN be back-pressured, and a policer must not be frozen by it (the timer). So the boundary needs
+     * a FIFO between the @valid policer and the @ready_valid bus, sized for the worst-case stall, or the
+     * bucket keeps counting while output drops — exactly the "@valid fails as silently dropped data" mode §5
+     * admitted @valid with. The coercion matrix forbids @valid calling @ready_valid but says nothing about a
+     * @valid function at an external boundary whose environment can stall. That needs a rule.
+     */
+}

@@ -1,0 +1,70 @@
+/*
+ * hyperloglog.gapl — count distinct flows across the whole run: one update per frame, state never resets.
+ *
+ * ASPIRATIONAL. applications.md #7, reframed in 2026-10 as the near-path test of cross-lifecycle state: "a
+ * standing scan over infinite(packet) whose step hashes the header — no inner per-beat scan, so no duplicated
+ * storage and no flatten." This file checks that claim; it holds, with the composition doing the work.
+ *
+ * p = 8: 256 buckets of 6 bits = 1,536 bits of registers, ~6.5% error. The estimate (a harmonic mean and a
+ * division) is computed off-chip from the exported registers, as CMS does today.
+ */
+
+import prelude;                                                // INVENTED (ISSUE 1)
+import header_parser;                                          // INVENTED (ISSUE 1): five_tuple, parse_key_split
+
+interface rho wire[6]
+interface hll_sketch rho[256]
+
+/* ------------------------------------------------------------------------------------------------------
+ * The update: hash the key; the top 8 bits pick a bucket; ρ = leading zeros of the rest, plus one;
+ * M[j] = max(M[j], ρ).
+ * ------------------------------------------------------------------------------------------------------ */
+
+function hll_step() k: five_tuple, m: hll_sketch => o: hll_sketch, next: hll_sketch {
+    k => flow_hash() => declare h: dword;                      // any decent 64-bit mix; a CRC-64 is cheap
+    h[56:63] => declare j: wire[8];
+    h[0:55] => leading_zeros(56) => declare lz: wire[6];       // stdlib: a priority encoder
+    lz + 1 => declare r: rho;                                  // PROPOSED: `+` (fsm-sugar §6)
+
+    m, j, r => update_bucket_max(256) => next;                 // decoder + 256 compare/selects
+    next => o;
+    // Exporting the WHOLE sketch per frame: `o` is the state. A 1,536-bit output port.
+}
+
+function empty_sketch() null => o: hll_sketch { zeros(hll_sketch) => o; }
+
+/* ------------------------------------------------------------------------------------------------------
+ * The composition: per frame, reduce to a key (a lifecycle function, lifted); across frames, a standing scan
+ * over the keys. Two levels of state scope, each in its own combinator — the structure §6 "State scoping"
+ * said HLL would have.
+ * ------------------------------------------------------------------------------------------------------ */
+
+external @ready_valid function hll_kernel()                    // INVENTED: `external`
+    i: frames => o: frames, sketch: infinite(hll_sketch)
+{
+    i => fork_eager(frames, 2) => declare to_out: frames, declare to_count: frames;
+    to_out => o;
+
+    to_count => map(parse_as(ipv4_frame)) => map(parse_key_split())         // infinite(five_tuple)
+             => standing_scan(hll_step(), empty_sketch())                    // infinite(hll_sketch)
+             => sketch;
+    /*
+     * standing_scan's input is infinite(five_tuple): one element per frame, so the "per-packet step" needs no
+     * special combinator — lifting the key extraction first turns frames into elements. The claim in
+     * applications.md holds, and the reason is general: any per-lifecycle summary (a key, a length, a hash)
+     * followed by a standing scan over the summaries is cross-lifecycle state with no flatten and no
+     * duplicated bank. Only state updated PER BEAT across lifecycles needs §10 item 17 — token_bucket.gapl.
+     *
+     * ISSUE 34: the export. `sketch` is a 1,536-bit external port that changes once per frame — what CMS does
+     * on its data bus, and not what anyone wants on hardware: the estimate should be READ, by a host, when it
+     * asks. That is a register-read interface (AXI4-Lite), and reads are §10 item 4's direction reversal: a
+     * request flows in, a response flows out, on a channel that is not the datapath. HLL, CMS and the policer
+     * all want it; none can say it. Monitoring needs the control plane as much as configuration does.
+     */
+}
+
+/*
+ * Moving to p = 12 (4,096 buckets, production accuracy) is 24,576 bits: memory, not registers (§10 item 5).
+ * Then `m` cannot be standing_scan state (ISSUE 30), and consecutive frames of one flow hit the same bucket
+ * back to back — a read-modify-write hazard that needs forwarding. bloom_filter.gapl sketches the memory.
+ */
