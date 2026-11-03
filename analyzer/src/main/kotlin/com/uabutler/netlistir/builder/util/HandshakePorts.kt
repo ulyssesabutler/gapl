@@ -18,7 +18,8 @@ object HandshakePorts {
 
     fun valid(port: String) = "$port${SEPARATOR}valid"
     fun ready(port: String) = "$port${SEPARATOR}ready"
-    fun last(port: String) = "$port${SEPARATOR}last"
+    // Depth 0 (the outermost stream level) keeps 3b's name, so single-level designs are unchanged.
+    fun last(port: String, depth: Int = 0) = if (depth == 0) "$port${SEPARATOR}last" else "$port${SEPARATOR}last$depth"
 
     fun isHandshakePort(name: String) = SEPARATOR in name
 
@@ -27,12 +28,15 @@ object HandshakePorts {
     /**
      * A function's full port list given its data ports: under @valid, a valid beside each data port;
      * under @ready_valid, also a ready per port, in the opposite direction - an input channel's ready is
-     * an output, and an output channel's ready is an input. A port whose datatype has a `stream` level also
-     * gets a `last`, flowing with its valid (type-system.md §5, "Realization": transmitted, not derived).
+     * an output, and an output channel's ready is an input. A port whose datatype has `stream` levels also
+     * gets one `last` per level, flowing with its valid (type-system.md §5, "Realization": transmitted, not
+     * derived), numbered by depth from the top.
      */
     fun withHandshake(inputs: List<InterfaceDescription>, outputs: List<InterfaceDescription>, protocol: Protocol): Signature {
         fun bit(name: String) = InterfaceDescription(name, WireInterfaceStructure, InterfaceType.SIGNAL)
-        fun lasts(ports: List<InterfaceDescription>) = ports.filter { it.datatype?.hasLast == true }.map { bit(last(it.name)) }
+        fun lasts(ports: List<InterfaceDescription>) = ports.flatMap { port ->
+            (0 until (port.datatype?.lastCount ?: 0)).map { depth -> bit(last(port.name, depth)) }
+        }
         return when (protocol) {
             Protocol.PURE -> Signature(inputs, outputs)
             Protocol.VALID -> Signature(

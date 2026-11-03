@@ -31,8 +31,11 @@ sealed interface Datatype {
         is Beat, Null -> 0
     }
 
-    /** Whether a channel of this datatype carries a `last` (`i$$last`, see HandshakePorts). */
-    val hasLast: Boolean get() = streamLevels == 1
+    /**
+     * How many `last` flags a channel of this datatype carries: one per `stream` level, numbered by depth from
+     * the top (`i$$last` is depth 0, the outermost; see HandshakePorts).
+     */
+    val lastCount: Int get() = streamLevels
 
     val containsSeq: Boolean get() = when (this) {
         is Seq -> true
@@ -42,8 +45,8 @@ sealed interface Datatype {
         is Beat, Null -> false
     }
 
-    /** Compiled as of stage 3b: anything without a `seq` (3d) and with at most one `last`. */
-    val isCompiled: Boolean get() = !containsSeq && streamLevels <= 1
+    /** Compiled as of stage 3c: anything without a `seq` (3d). */
+    val isCompiled: Boolean get() = !containsSeq
 
     /** The same lifecycle over a different beat - `map`'s output. Only defined without a `seq`. */
     fun withBeat(beat: Beat): Datatype = when (this) {

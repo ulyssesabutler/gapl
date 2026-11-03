@@ -258,12 +258,95 @@ class StreamDiagnosticsTest {
     }
 
     @Test
-    fun `a second stream level is not compiled yet`() {
+    fun `a seq is not compiled yet`() {
         singleBuilderError<BuilderDiagnosticKind.DatatypeNotYetCompiled>("""
             $types
-            @valid function f() i: stream(stream(beat)) => o: stream(stream(beat)) {
+            datatype packet of beat seq { h: beat; body: stream(beat); }
+            @valid function f() i: packet => o: packet {
                 i => o;
             }
+        """.trimIndent())
+    }
+
+    // ---- nested streams (3c.1): one flag per stream level, numbered by depth from the top ----
+
+    @Test
+    fun `a nested stream gets one last per level, outermost first, and map carries each to its own depth`() {
+        val module = build("""
+            $types
+            @valid function f() i: stream(stream(beat)) => o: stream(stream(word)) {
+                i => map(stream(stream(beat)), word, narrow()) => o;
+            }
+        """.trimIndent(), "f")
+        assertEquals(listOf("i", "i$\$valid", "i$\$last", "i$\$last1"), module.getInputNodes().map { it.name() })
+        assertEquals(listOf("o", "o$\$valid", "o$\$last", "o$\$last1"), module.getOutputNodes().map { it.name() })
+        assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))
+        assertEquals("i$\$last1", driverOfOutput(module, "o$\$last1"))
+    }
+
+    @Test
+    fun `an outer infinite adds no flag`() {
+        val module = build("""
+            $types
+            @valid function f() i: infinite(stream(stream(beat))) => o: infinite(stream(stream(beat))) {
+                i => o;
+            }
+        """.trimIndent(), "f")
+        assertEquals(listOf("i", "i$\$valid", "i$\$last", "i$\$last1"), module.getInputNodes().map { it.name() })
+        assertEquals("i$\$last1", driverOfOutput(module, "o$\$last1"))
+    }
+
+    @Test
+    fun `calls, explicit forks and coercion C carry every level`() {
+        val call = build("""
+            $types
+            @valid function g() i: stream(stream(beat)) => o: stream(stream(word)) {
+                i => map(stream(stream(beat)), word, narrow()) => o;
+            }
+            @valid function f() i: stream(stream(beat)) => o: stream(stream(word)) {
+                i => g() => o;
+            }
+        """.trimIndent(), "f")
+        val node = call.getBodyNodes().filterIsInstance<ModuleInvocationNode>().single()
+        for ((depth, name) in listOf("i$\$last", "i$\$last1").withIndex()) {
+            val calleeLast = node.inputWireVectorGroups.single { it.identifier == name }.wires().single()
+            assertEquals(name, driverOf(call, calleeLast), "depth $depth into the callee")
+        }
+        assertEquals(node.name(), driverOfOutput(call, "o$\$last1"))
+
+        for (fork in listOf("fork_eager", "fork_lazy")) {
+            val module = build("""
+                $types
+                @ready_valid function f() i: stream(stream(beat)) => a: stream(stream(beat)), b: stream(stream(beat)) {
+                    i => $fork(stream(stream(beat)), 2) => a, b;
+                }
+            """.trimIndent(), "f")
+            for (port in listOf("a", "b")) {
+                assertEquals("i$\$last", driverOfOutput(module, "$port$\$last"), fork)
+                assertEquals("i$\$last1", driverOfOutput(module, "$port$\$last1"), fork)
+            }
+        }
+
+        val coerced = build("""
+            $types
+            @valid function g() i: stream(stream(beat)) => o: stream(stream(word)) {
+                i => map(stream(stream(beat)), word, narrow()) => o;
+            }
+            @ready_valid function f() i: stream(stream(beat)) => o: stream(stream(word)) {
+                i => g()@ready_valid => o;
+            }
+        """.trimIndent(), "f")
+        val island = coerced.getBodyNodes().filterIsInstance<ModuleInvocationNode>().single()
+        val calleeLast1 = island.inputWireVectorGroups.single { it.identifier == "i$\$last1" }.wires().single()
+        assertEquals("i$\$last1", driverOf(coerced, calleeLast1))
+        assertEquals(island.name(), driverOfOutput(coerced, "o$\$last1"))
+    }
+
+    @Test
+    fun `nesting levels must match at a connection`() {
+        singleBuilderError<BuilderDiagnosticKind.DatatypeMismatch>("""
+            $types
+            @valid function f() i: stream(stream(beat)) => o: stream(beat) { i => o; }
         """.trimIndent())
     }
 }

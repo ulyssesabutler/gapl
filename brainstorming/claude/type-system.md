@@ -528,6 +528,14 @@ can come later, and **`register` retirement waits until all four are rewritten**
 needs both; 3c.4 is the exit test. The validation apps keep today's kernel byte order (the harness supplies
 data as now), so aspirational ISSUE 32's byte-position remapping does not arise until the wrapper itself goes.
 
+**3c.1 implemented (2026-11, branch `layer3`).** `Datatype.lastCount` (one per `stream` level) replaces 3b's
+`hasLast`; `HandshakePorts.last(port, depth)` names them, depth 0 keeping 3b's `i$$last`. In `NodeBuilder` a
+channel source carries its flags as a list by depth and a sink a list of wires per depth; islands and both
+forks relay every depth through one-bit pass-throughs, calls and coercion-C islands take their callee's flags
+by depth, and the refusal now covers only datatypes containing a `seq`. Tests: `StreamDiagnosticsTest` (nested
+ports, per-depth drivers through `map`, calls, both forks and coercion C; a level mismatch rejected).
+Regression: byte-identical except `aes/register-minimization`, the known retiming variation (488 registers).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

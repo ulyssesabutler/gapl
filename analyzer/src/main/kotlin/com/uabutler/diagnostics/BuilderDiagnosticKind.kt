@@ -194,7 +194,7 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
     data class DatatypeNotYetCompiled(val functionName: String, val portName: String, val datatype: String) : BuilderDiagnosticKind {
         override val message get() =
             "Port '$portName' of '$functionName' has datatype $datatype, which is checked but not yet compiled " +
-            "(a seq arrives in stage 3d; a channel with more than one stream level is unsupported)"
+            "(a seq arrives in stage 3d)"
     }
 
     data class InvalidMapCall(val reason: String) : BuilderDiagnosticKind {
