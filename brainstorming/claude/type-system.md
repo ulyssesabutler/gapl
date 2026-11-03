@@ -500,6 +500,33 @@ can come later, and **`register` retirement waits until all four are rewritten**
     needs the small queue recorded above.
   - *`D` is `stream(X)` or `infinite(X)`* with `X` exactly `F`'s input datatype; the output wraps `F`'s output
     datatype in the same constructor.
+- **3c adds no new `register` enforcement.** Protocol'd code is already register-free: a `register` written in a
+  `@valid` / `@ready_valid` body is a `@pure` call, hence an island, which 2b requires to be register-free. So
+  registers survive only in all-`@pure` designs — the legacy corpus — and "`@pure` is combinational" (§6) is
+  already true wherever new code lives. **Retirement follows a corpus migration, not 3c**, and "the four" was an
+  undercount. The full list of `register` users (2026-11): `netfpga/src/{cms, regex, md5-stream,
+  md5-stream-simple, bloom-filter}`, `gapl-example/src/{count-min, email-regex, example}`, `email-with-opt`
+  (sim-test and verilator-test), and the **retiming fixtures** `simple-register`, `dag-retiming`,
+  `cyclic-retiming`, `cyclic-with-tail-retiming` (both test trees where present); `brainstorming/claude/
+  fsm-sugar-examples/` stays as historical evidence. **Open for retirement time:** the retiming fixtures need
+  user-placed registers by design — `cyclic-retiming` deliberately puts one inside a combinational loop, which
+  "`@pure` is combinational" makes illegal. Either `register` survives behind the explicitly marked escape hatch
+  §6 already requires for stdlib primitives and foreign IP (the lean), or those tests take their registers from
+  accumulators, which loses their point, since accumulators are never retimed.
+
+**3c implementation sub-steps** (decided 2026-11), each committed and tested on its own:
+
+| step | scope | tested by |
+|---|---|---|
+| **3c.1 — nested `last` flags** | `HandshakePorts` names `i$$last`, `i$$last1`, … by depth from the top; channel sources and sinks carry one flag per depth; `map`, forks and islands relay all of them; the refusal narrows to datatypes containing a `seq` | analyzer tests on `stream(stream(T))` ports and flag drivers; 3b's `streams` fixtures unchanged |
+| **3c.2 — the accumulator, `scan`, `fold`, `standing_scan`** | `AccumulatorFunction` with declared combinational paths and its `HandshakeLowering` expansion; the three combinators as islands with an accumulator (explicit signatures, no inference); checks on input datatypes, step and `init` signatures; `init` a zero-input `@pure` function; the step register-free via the island rule | analyzer tests; a `sim-test` + `verilator-test` scoreboard — per-packet running sum (`scan`), checksum (`fold`), standing counter (`standing_scan`) — under `@valid` and `@ready_valid` with random gaps and backpressure; a mutant that never clears `in_lifecycle` |
+| **3c.3 — `map_lifecycles`** | the grammar for a coercion mark on a function in generic-argument position; lifting `F`'s port datatypes; the marked-coercion rules (mark exactly where protocols differ); one input channel; outer flags relayed to every output | analyzer tests; a nested-stream fixture — `stream(stream(byte))` with a `scan` per inner group, outer flags checked on every beat |
+| **3c.4 — validation** | `netfpga:sim-kernel-test` drives protocol'd tops (`i$$valid` / `i$$last` in, `o$$valid` / `o$$last` out), plus a mode that runs all of a test's packets back to back through **one** engine; CMS and regex rewritten as new sibling applications (kept out of hardware builds until 2e) | the existing `test.properties` vectors, in both modes — the second is what proves the per-lifecycle reset replaces the wrapper's |
+| **3c.5 — wrap-up** | byte-identical regression of every existing output; "3c implemented" here | — |
+
+3c.1 first because it is 3b's plumbing generalized and `map_lifecycles` depends on it; 3c.2 is the core; 3c.3
+needs both; 3c.4 is the exit test. The validation apps keep today's kernel byte order (the harness supplies
+data as now), so aspirational ISSUE 32's byte-position remapping does not arise until the wrapper itself goes.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
