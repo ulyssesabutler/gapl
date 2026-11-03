@@ -1,0 +1,37 @@
+interface word wire[16]
+
+// Running sum within a packet; the last beat's output is inverted, so `last` reaching the step is visible.
+function sum_step() b: last(word), s: word => o: word, next: word {
+    b.value, s => add(16) => declare t: word;
+    t => next;
+    t => bitwise_not(16) => declare inverted: word;
+    b.last, inverted, t => if_else(word) => o;
+}
+
+// Order-sensitive reduction: rotate the accumulator left by one, then xor in the beat.
+function mix_step() b: word, a: word => o: word {
+    declare rotated: word;
+    a[0:14] => rotated[1:15];
+    a[15] => rotated[0];
+    rotated, b => bitwise_xor(16) => o;
+}
+
+// A standing sum: never resets.
+function total_step() b: word, s: word => o: word, next: word {
+    b, s => add(16) => declare t: word;
+    t => next;
+    t => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+// Stage 3c.2: scan, fold and standing_scan under @ready_valid. `i` is a stream of packets feeding both a scan
+// and a fold (an eager fork); `j` is an independent infinite channel feeding a standing scan.
+@ready_valid function test() i: stream(word), j: infinite(word) => sums: stream(word), check: word, totals: infinite(word) {
+    i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
+    a => scan(word, word, word, sum_step(), zero()) => sums;
+    b => fold(word, word, mix_step(), zero()) => check;
+    j => standing_scan(word, word, word, total_step(), zero()) => totals;
+}

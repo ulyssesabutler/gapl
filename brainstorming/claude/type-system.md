@@ -536,6 +536,21 @@ by depth, and the refusal now covers only datatypes containing a `seq`. Tests: `
 ports, per-depth drivers through `map`, calls, both forks and coercion C; a level mismatch rejected).
 Regression: byte-identical except `aes/register-minimization`, the known retiming variation (488 registers).
 
+**3c.2 implemented (2026-11, branch `layer3`).** `AccumulatorFunction(width)` works on the state's flat bits
+(the state's record structure is just a wire order, the same on both sides of the register), and
+`HandshakeLowering` expands it into a one-bit `in_lifecycle` register, a `width`-bit state register and per-bit
+`MuxFunction`s. `ProgramContext` normalizes the three calls to `(input datatype, output datatype, step, init)`
+with the state as the invocation's interface. `NodeBuilder.lowerAccumulating` builds the island: a pass-through
+of the beat type is its input (a scan's step sees `last(T)`, which no channel carries as data, so its `value`
+and `last` are wired separately), the step and `init` are ordinary calls (both register-free via the island
+check), and `AccumulatorHooks` tell the island wiring where `fire`, `last` and — for `fold` — the input `valid`
+go. Under `@ready_valid` `fire` is the control's `in_ready`, which already includes `valid`; fold's "produced"
+is `valid && last`. `InvalidMapCall` became `InvalidCombinatorCall`. Tests: `CombinatorDiagnosticsTest` (8);
+`accumulators` (`@ready_valid`: scan, fold and standing_scan on two independent inputs, three back-pressured
+outputs) and `accumulators-valid` (`@valid`, with junk on idle cycles) in `sim-test` and `verilator-test`, plus
+`standing-valid` in `sim-test`; five seeds each. A mutant whose `in_lifecycle` never clears was caught by both
+packet fixtures. Regression: byte-identical.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

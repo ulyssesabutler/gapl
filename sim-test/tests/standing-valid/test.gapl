@@ -1,0 +1,17 @@
+interface word wire[16]
+
+// A standing sum: never resets.
+function total_step() b: word, s: word => o: word, next: word {
+    b, s => add(16) => declare t: word;
+    t => next;
+    t => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+// Stage 3c.2: standing_scan under @valid.
+@valid function test() i: infinite(word) => totals: infinite(word) {
+    i => standing_scan(word, word, word, total_step(), zero()) => totals;
+}

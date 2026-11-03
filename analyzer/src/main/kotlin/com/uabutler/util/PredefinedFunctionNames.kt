@@ -37,8 +37,12 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     FORK_EAGER("fork_eager"),
     FORK_LAZY("fork_lazy"),
 
-    // Layer-2 combinators (type-system.md §6). Lowered by NodeBuilder to an island over the step function.
+    // Layer-2 combinators (type-system.md §6). Lowered by NodeBuilder to an island over the step function -
+    // with an accumulator (AccumulatorFunction) for the stateful three.
     MAP("map"),
+    SCAN("scan"),
+    FOLD("fold"),
+    STANDING_SCAN("standing_scan"),
     ;
 
     companion object {

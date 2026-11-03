@@ -110,7 +110,8 @@ sealed class PredefinedFunction(
                     PriorityFunction(conditionalCount, inputStructure)
                 }
                 PredefinedFunctionNames.PROJECT, PredefinedFunctionNames.OVERLAY, PredefinedFunctionNames.ZEROS,
-                PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY, PredefinedFunctionNames.MAP ->
+                PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY, PredefinedFunctionNames.MAP,
+                PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN ->
                     throw IllegalStateException(
                         "${invocation.gaplFunctionName} is lowered to wiring by NodeBuilder and should never reach PredefinedFunction.search - this is a compiler bug"
                     )
@@ -363,4 +364,23 @@ data class LazyForkFunction(
         put(0, (1..branchCount).toSet())
         (0 until branchCount).forEach { j -> put(1 + j, setOf(0) + (0 until branchCount).filter { it != j }.map { 1 + it }) }
     }
+}
+
+
+/**
+ * A layer-2 combinator's state (type-system.md §1, 3c design): `scan`, `fold` and `standing_scan` are islands
+ * over their step function with one of these attached. Inputs, in order: `init` and `next` (the state, as
+ * `width` flat bits), `fire`, `last`. Output: `current = in_lifecycle ? state : init`. On `fire` it stores `next`
+ * and sets `in_lifecycle` to `!last`, so the next lifecycle reads `init` again. Reset is on the read side, so
+ * every register it lowers to resets to zero.
+ */
+data class AccumulatorFunction(
+    val width: Int,
+): PredefinedFunction(
+    inputs = listOf(IO("init", wireVector(width)), IO("next", wireVector(width)), IO("fire", wire()), IO("last", wire())),
+    outputs = listOf(IO("current", wireVector(width))),
+) {
+    // Only init -> current: the state and the flag are registered. All-to-all would invent the loop
+    // current -> step -> next -> accumulator -> current.
+    override val combinationalPaths get() = mapOf(0 to setOf(0))
 }

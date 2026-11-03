@@ -1,5 +1,6 @@
 package com.uabutler.netlistir.util
 
+import com.uabutler.netlistir.builder.util.VectorInterfaceStructure
 import com.uabutler.netlistir.builder.util.WireInterfaceStructure
 import com.uabutler.netlistir.netlist.InputWire
 import com.uabutler.netlistir.netlist.Module
@@ -20,7 +21,7 @@ import java.math.BigInteger
 object HandshakeLowering {
 
     private val PredefinedFunction.isHandshake
-        get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction
+        get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction || this is AccumulatorFunction
 
     fun lower(modules: List<Module>): List<Module> = modules.map { module ->
         val hasPrimitives = module.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isHandshake }
@@ -44,6 +45,7 @@ object HandshakeLowering {
                     is ValidDelayFunction -> listOf(gates.delay(sources.single(), function.depth))
                     is IslandControlFunction -> islandControl(gates, function, sources)
                     is LazyForkFunction -> lazyFork(gates, function, sources)
+                    is AccumulatorFunction -> accumulator(gates, function, sources)
                     else -> error("not a handshake primitive: $function")
                 }
 
@@ -82,6 +84,23 @@ object HandshakeLowering {
         return listOf(gates.and(outReady)) + outValid
     }
 
+    // See AccumulatorFunction. Returns `current`, bit by bit.
+    private fun accumulator(gates: Gates, function: AccumulatorFunction, sources: List<OutputWire>): List<OutputWire> {
+        val width = function.width
+        val init = sources.subList(0, width)
+        val next = sources.subList(width, 2 * width)
+        val fire = sources[2 * width]
+        val last = sources[2 * width + 1]
+
+        val (flagNext, inLifecycle) = gates.register()
+        gates.drive(flagNext, gates.mux(fire, inLifecycle, gates.not(last)))
+
+        val (stateNext, state) = gates.registers(width)
+        stateNext.indices.forEach { gates.drive(stateNext[it], gates.mux(fire, state[it], next[it])) }
+
+        return List(width) { gates.mux(inLifecycle, init[it], state[it]) }
+    }
+
     /** Builds one-bit logic into a module, naming each new node after the primitive it replaces. */
     private class Gates(private val module: MutableModule, private val prefix: String) {
         private var count = 0
@@ -115,6 +134,16 @@ object HandshakeLowering {
             val register = node(RegisterFunction(WireInterfaceStructure), emptyList())
             return register.inputWires().single() to register.outputWires().single()
         }
+
+        /** `width` one-bit registers in one node (resetting to 0): their inputs and outputs, bit by bit. */
+        fun registers(width: Int): Pair<List<InputWire>, List<OutputWire>> {
+            val register = node(RegisterFunction(VectorInterfaceStructure(WireInterfaceStructure, width)), emptyList())
+            return register.inputWires() to register.outputWires()
+        }
+
+        /** `selector ? whenTrue : whenFalse`, one bit. */
+        fun mux(selector: OutputWire, whenFalse: OutputWire, whenTrue: OutputWire): OutputWire =
+            node(MuxFunction(WireInterfaceStructure, 2, 1), listOf(selector, whenFalse, whenTrue)).outputWires().single()
 
         fun drive(input: InputWire, source: OutputWire) = module.connect(input, source)
 

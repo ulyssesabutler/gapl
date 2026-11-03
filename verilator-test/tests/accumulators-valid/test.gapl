@@ -1,0 +1,28 @@
+interface word wire[16]
+
+// Running sum within a packet; the last beat's output is inverted, so `last` reaching the step is visible.
+function sum_step() b: last(word), s: word => o: word, next: word {
+    b.value, s => add(16) => declare t: word;
+    t => next;
+    t => bitwise_not(16) => declare inverted: word;
+    b.last, inverted, t => if_else(word) => o;
+}
+
+// Order-sensitive reduction: rotate the accumulator left by one, then xor in the beat.
+function mix_step() b: word, a: word => o: word {
+    declare rotated: word;
+    a[0:14] => rotated[1:15];
+    a[15] => rotated[0];
+    rotated, b => bitwise_xor(16) => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+// Stage 3c.2: scan and fold under @valid. One input (a @valid function may have only one), fanned out by an
+// implicit fork; no backpressure anywhere, so every valid beat fires.
+@valid function test() i: stream(word) => sums: stream(word), check: word {
+    i => scan(word, word, word, sum_step(), zero()) => sums;
+    i => fold(word, word, mix_step(), zero()) => check;
+}

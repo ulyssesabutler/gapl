@@ -197,8 +197,8 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
             "(a seq arrives in stage 3d)"
     }
 
-    data class InvalidMapCall(val reason: String) : BuilderDiagnosticKind {
-        override val message get() = "Invalid use of 'map': $reason"
+    data class InvalidCombinatorCall(val combinator: String, val reason: String) : BuilderDiagnosticKind {
+        override val message get() = "Invalid use of '$combinator': $reason"
     }
 
     // ---- Layer-3 protocol checks (type-system.md §5). Protocols print as "@valid" etc. ----

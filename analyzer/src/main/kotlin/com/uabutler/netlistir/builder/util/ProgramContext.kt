@@ -484,9 +484,36 @@ class ProgramContext(program: ProgramNode) {
                     return Module.Invocation(functionName, listOf(structure), listOf(IntegerParameterValue(count), DatatypeParameterValue(datatype)))
                 }
             }
+            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN -> {
+                // scan(T, S, U, step, init), standing_scan(T, S, U, step, init), fold(T, A, step, init): the type
+                // arguments name the beats and the state; the lifecycle is the combinator's (§1, 3c design).
+                val isFold = functionName == PredefinedFunctionNames.FOLD.gaplName
+                val usage = if (isFold) "expected fold(T, A, step, init)" else "expected $functionName(T, S, U, step, init)"
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                if (interfaces.size != (if (isFold) 2 else 3) || parameterValues.size != 2) invalidCall(usage)
+                val step = parameterValues[0] as? FunctionInstantiationParameterValue ?: invalidCall(usage)
+                val init = parameterValues[1] as? FunctionInstantiationParameterValue ?: invalidCall(usage)
+
+                fun beat(index: Int) = Datatype.Beat(
+                    interfaces[index],
+                    viewLayoutOf(node.genericInterfaces[index].value, interfaceValuesContext, parameterValuesContext)?.base,
+                    describeInterface(node.genericInterfaces[index].value, interfaces[index]),
+                )
+                val (input, output) = when (functionName) {
+                    PredefinedFunctionNames.FOLD.gaplName -> Datatype.Stream(beat(0)) to beat(1)
+                    PredefinedFunctionNames.SCAN.gaplName -> Datatype.Stream(beat(0)) to Datatype.Stream(beat(2))
+                    else -> Datatype.Infinite(beat(0)) to Datatype.Infinite(beat(2))
+                }
+                return Module.Invocation(
+                    gaplFunctionName = functionName,
+                    interfaces = listOf(interfaces[1]),                    // the state
+                    parameters = listOf(DatatypeParameterValue(input), DatatypeParameterValue(output), step, init),
+                )
+            }
             PredefinedFunctionNames.MAP -> {
                 fun invalidMap(reason: String): Nothing =
-                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidMapCall(reason), node.span)
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("map", reason), node.span)
 
                 // map(D, U, op). D is a datatype - or a bare interface, which arrives as an interface argument.
                 val usage = "expected map(D, U, op): the input datatype, the output beat's interface, and a function"

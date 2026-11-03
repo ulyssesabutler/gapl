@@ -8,7 +8,9 @@ import com.uabutler.diagnostics.DiagnosticsCollector
 import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.netlistir.builder.util.*
 import com.uabutler.netlistir.netlist.*
+import com.uabutler.netlistir.util.AccumulatorFunction
 import com.uabutler.netlistir.util.LiteralFunction
+import com.uabutler.netlistir.util.LogicalAndFunction
 import com.uabutler.netlistir.util.PredefinedFunction
 import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LazyForkFunction
@@ -185,12 +187,30 @@ class NodeBuilder(
     // An island's data groups and call site. `calleeValids` is set for a @valid callee inside @ready_valid
     // (coercion C): the callee's own valid ports, by data group name. `lastCount` is set for an island over a
     // stream channel (`map`, or a fork of one): its one input's `last` flags pass to every output.
+    // `accumulator` is set for scan / fold / standing_scan - see AccumulatorHooks.
     private class ChannelIsland(
         val inputs: List<InputWireVectorGroup>,
         val outputs: List<OutputWireVectorGroup>,
         val span: SourceSpan,
         val calleeValids: Map<String, WireVectorGroup<*>>? = null,
         val lastCount: Int = 0,
+        val accumulator: AccumulatorHooks? = null,
+    )
+
+    /*
+     * How an accumulating combinator's island meets its channel. `fire` is driven with the island's fire (its
+     * input's valid under @valid; valid && ready under @ready_valid). `lastSink` receives the input channel's
+     * `last` (null for standing_scan, whose input has none) and `lastSources` are the flags its output channel
+     * presents (scan's output keeps the input's `last`). `producedWhen` is set for fold, which produces output
+     * only on the last beat; `validSink` / `validSource` carry the input's valid to qualify it.
+     */
+    private class AccumulatorHooks(
+        val fire: InputWire,
+        val lastSink: InputWire?,
+        val lastSources: List<OutputWire>,
+        val producedWhen: OutputWire? = null,
+        val validSink: InputWire? = null,
+        val validSource: OutputWire? = null,
     )
     private val channelIslands = mutableListOf<ChannelIsland>()
 
@@ -319,15 +339,19 @@ class NodeBuilder(
         val delay = createHandshakeNode(ValidDelayFunction(depth = 0), island.span)
         val valid = delay.outputWires().single()
         val relays = lastRelays(island.lastCount, island.span)
-        island.outputs.forEach { channelSources[it] = ChannelSource(describe(it), island.span, valid, ready = null, lasts = relays.map { it.second }) }
+        val hooks = island.accumulator
+        hooks?.let { module.connect(it.fire, valid) }                  // no stalls: every valid beat fires
+        val outValid = hooks?.producedWhen?.let { andGate(valid, it, island.span) } ?: valid
+        val outLasts = relays.map { it.second }.ifEmpty { hooks?.lastSources.orEmpty() }
+        island.outputs.forEach { channelSources[it] = ChannelSource(describe(it), island.span, outValid, ready = null, lasts = outLasts) }
 
         if (island.inputs.isEmpty()) {
             val one = createHandshakeNode(LiteralFunction(1, BigInteger.ONE), island.span)
             module.connect(delay.inputWires().single(), one.outputWires().single())
         } else {
             channelSinks += ChannelSink(
-                island.inputs, listOf(delay.inputWires().single()), ready = null, description = "an island's input",
-                lasts = relays.map { listOf(it.first) },
+                island.inputs, listOfNotNull(delay.inputWires().single(), hooks?.validSink), ready = null, description = "an island's input",
+                lasts = relays.map { listOf(it.first) }.ifEmpty { listOfNotNull(hooks?.lastSink).map { listOf(it) } },
             )
         }
     }
@@ -338,30 +362,42 @@ class NodeBuilder(
     // into the callee and comes out of it the same way.
     private fun wireReadyValidIsland(island: ChannelIsland) {
 
-        val function = IslandControlFunction(island.inputs.size, island.outputs.size, producedByCallee = island.calleeValids != null)
+        val hooks = island.accumulator
+        val function = IslandControlFunction(
+            island.inputs.size, island.outputs.size, producedByCallee = island.calleeValids != null || hooks?.producedWhen != null,
+        )
         val control = createHandshakeNode(function, island.span)
         val relays = lastRelays(island.lastCount, island.span)
+        hooks?.let { module.connect(it.fire, outputBit(control, function.inReady(0))) }    // in_ready is fire
 
         island.inputs.forEachIndexed { i, input ->
             val calleeValid = island.calleeValids?.get(HandshakePorts.valid(input.identifier))?.wires()?.single()
             channelSinks += ChannelSink(
                 groups = listOf(input),
-                valids = listOfNotNull(inputBit(control, function.inValid(i)), calleeValid as InputWire?),
+                valids = listOfNotNull(inputBit(control, function.inValid(i)), calleeValid as InputWire?, hooks?.validSink),
                 ready = outputBit(control, function.inReady(i)),
                 description = "an island's input",
-                lasts = relays.map { listOf(it.first) }.ifEmpty { calleeLasts(island.calleeValids, input.identifier).map { listOf(it as InputWire) } },
+                lasts = relays.map { listOf(it.first) }
+                    .ifEmpty { calleeLasts(island.calleeValids, input.identifier).map { listOf(it as InputWire) } }
+                    .ifEmpty { listOfNotNull(hooks?.lastSink).map { listOf(it) } },
             )
         }
         island.outputs.forEachIndexed { o, output ->
             island.calleeValids?.let { valids ->
                 module.connect(inputBit(control, function.produced(o)), valids.getValue(HandshakePorts.valid(output.identifier)).wires().single() as OutputWire)
             }
+            // fold: an output only for the last beat - qualified by the input's valid, as a callee's own would be.
+            hooks?.producedWhen?.let { last ->
+                module.connect(inputBit(control, function.produced(o)), andGate(hooks.validSource!!, last, island.span))
+            }
             channelSources[output] = ChannelSource(
                 description = describe(output),
                 span = island.span,
                 valid = outputBit(control, function.outValid(o)),
                 ready = inputBit(control, function.outReady(o)),
-                lasts = relays.map { it.second }.ifEmpty { calleeLasts(island.calleeValids, output.identifier).map { it as OutputWire } },
+                lasts = relays.map { it.second }
+                    .ifEmpty { calleeLasts(island.calleeValids, output.identifier).map { it as OutputWire } }
+                    .ifEmpty { hooks?.lastSources.orEmpty() },
             )
         }
     }
@@ -373,6 +409,25 @@ class NodeBuilder(
     private fun lastRelays(count: Int, span: SourceSpan): List<Pair<InputWire, OutputWire>> = List(count) {
         val relay = conversionPassThrough(WireInterfaceStructure, span)
         relay.inputWires().single() to relay.outputWires().single()
+    }
+
+    // One AND gate, for control built around islands.
+    private fun andGate(a: OutputWire, b: OutputWire, span: SourceSpan): OutputWire {
+        val gate = createHandshakeNode(LogicalAndFunction, span)
+        module.connect(gate.inputWires()[0], a)
+        module.connect(gate.inputWires()[1], b)
+        return gate.outputWires().single()
+    }
+
+    // A one-bit pass-through: a named point a wire can be routed through before its driver exists.
+    private fun bitRelay(span: SourceSpan): Pair<InputWire, OutputWire> {
+        val relay = conversionPassThrough(WireInterfaceStructure, span)
+        return relay.inputWires().single() to relay.outputWires().single()
+    }
+
+    private fun connectWires(sinks: List<Wire>, sources: List<Wire>) {
+        check(sinks.size == sources.size) { "wire count mismatch: ${sinks.size} vs ${sources.size} - this is a compiler bug" }
+        sinks.zip(sources).forEach { (sink, source) -> module.connect(sink as InputWire, source as OutputWire) }
     }
 
     // A callee's `last` ports for one data port, by depth: as many as its signature gave it.
@@ -433,7 +488,7 @@ class NodeBuilder(
             HandshakePorts.isHandshakePort(group.identifier) ||
                 (node is OutputNode && HandshakePorts.isHandshakePort(node.name())) ||
                 (node is PredefinedFunctionNode && node.predefinedFunction.let {
-                    it is ValidDelayFunction || it is IslandControlFunction || it is LazyForkFunction
+                    it is ValidDelayFunction || it is IslandControlFunction || it is LazyForkFunction || it is AccumulatorFunction
                 })
         fun isUndriven(group: InputWireVectorGroup) = group.wires().any { module.getConnectionForInputWireOrNull(it) == null }
         val skipHandshakePorts = diagnosticsCollector.diagnostics().isNotEmpty() || module.getNodes().any { node ->
@@ -1009,8 +1064,11 @@ class NodeBuilder(
         callSiteSpan: SourceSpan,
         coercion: ProtocolAnnotationNode?,
     ): IOGroups {
-        if (PredefinedFunctionNames.from(invocation.gaplFunctionName) == PredefinedFunctionNames.MAP) {
-            return lowerMap(invocationName, invocation, callSiteSpan, coercion)
+        when (PredefinedFunctionNames.from(invocation.gaplFunctionName)) {
+            PredefinedFunctionNames.MAP -> return lowerMap(invocationName, invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN ->
+                return lowerAccumulating(invocationName, invocation, callSiteSpan, coercion)
+            else -> {}
         }
         val isIsland = validateCallProtocol(invocation, callSiteSpan, coercion)
 
@@ -1161,7 +1219,7 @@ class NodeBuilder(
      * argument) and must be register-free, like any island.
      */
     private fun lowerMap(invocationName: String, invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
-        fun invalid(reason: String): Nothing = throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidMapCall(reason), callSiteSpan)
+        fun invalid(reason: String): Nothing = throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("map", reason), callSiteSpan)
 
         if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - map needs a @valid or @ready_valid caller")
         if (coercion != null) invalid("map takes its caller's protocol, so it is never marked with one")
@@ -1188,6 +1246,95 @@ class NodeBuilder(
         islands += op to callSiteSpan
         channelIslands += ChannelIsland(inputs, outputs, callSiteSpan, lastCount = input.lastCount)
         return IOGroups.fromWireVectorGroups(inputs = inputs, outputs = outputs)
+    }
+
+    /*
+     * scan(T, S, U, step, init), fold(T, A, step, init), standing_scan(T, S, U, step, init): an island over the
+     * step with an AccumulatorFunction attached (type-system.md §1, 3c design). The step is an ordinary call;
+     * the island's input is a pass-through of the beat interface, since a scan's step sees `last(T)` - the beat
+     * plus the channel's `last` - which no channel carries as data. `init` is a zero-input @pure function.
+     */
+    private fun lowerAccumulating(invocationName: String, invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        val name = invocation.gaplFunctionName
+        val kind = PredefinedFunctionNames.from(name)!!
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(name, reason), callSiteSpan)
+
+        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - $name needs a @valid or @ready_valid caller")
+        if (coercion != null) invalid("$name takes its caller's protocol, so it is never marked with one")
+
+        val input = (invocation.parameters[0] as DatatypeParameterValue).value
+        val output = (invocation.parameters[1] as DatatypeParameterValue).value
+        val step = (invocation.parameters[2] as FunctionInstantiationParameterValue).value
+        val init = (invocation.parameters[3] as FunctionInstantiationParameterValue).value
+        val state = invocation.interfaces.single()
+        val beat = input.base!!
+        val isFold = kind == PredefinedFunctionNames.FOLD
+        val isScan = kind == PredefinedFunctionNames.SCAN
+
+        // The step: scan `last(T), S => U, S`; standing_scan `T, S => U, S`; fold `T, A => A`.
+        val stepNode = createNodeFromFunctionInvocation(invocationName, step, callSiteSpan)
+        val stepIn = stepNode.inputWireVectorGroups
+        val stepOut = stepNode.outputWireVectorGroups
+        val beatPort = if (isScan) RecordInterfaceStructure(mapOf("value" to beat, "last" to WireInterfaceStructure)) else beat
+        val expectedOut = if (isFold) listOf(state) else listOf(output.base!!, state)
+        val stepShape = when (kind) {
+            PredefinedFunctionNames.SCAN -> "last(T), S => U, S"
+            PredefinedFunctionNames.FOLD -> "T, A => A"
+            else -> "T, S => U, S"
+        }
+        if (stepIn.map { it.gaplStructure } != listOf(beatPort, state) || stepOut.map { it.gaplStructure } != expectedOut) {
+            invalid("'${step.gaplFunctionName}' must have the shape $stepShape for the interfaces given")
+        }
+
+        val initNode = createNodeFromFunctionInvocation(AnonymousIdentifierGenerator.genIdentifier(), init, callSiteSpan)
+        if (initNode.inputWireVectorGroups.isNotEmpty() || initNode.outputWireVectorGroups.map { it.gaplStructure } != listOf(state)) {
+            invalid("'${init.gaplFunctionName}' must take no inputs and produce the state")
+        }
+
+        // The accumulator: init and next in, current to the step's state input.
+        val width = stepIn[1].wires().size
+        val accumulator = createHandshakeNode(AccumulatorFunction(width), callSiteSpan)
+        val (accInit, accNext, accFire, accLast) = accumulator.inputWireVectorGroups
+        connectWires(accInit.wires(), initNode.outputWireVectorGroups.single().wires())
+        connectWires(accNext.wires(), stepOut.last().wires())
+        connectWires(stepIn[1].wires(), accumulator.outputWireVectorGroups.single().wires())
+
+        // The beat: a pass-through of T is the island's input; scan's step also gets the channel's `last`.
+        val beatIn = conversionPassThrough(beat, callSiteSpan)
+        val (lastSink, lastSource) = if (kind == PredefinedFunctionNames.STANDING_SCAN) null to null else bitRelay(callSiteSpan)
+        if (isScan) {
+            connectWires(stepIn[0].projection(listOf("value"), emptyList(), null).wireVectors.flatMap { it.wires }, beatIn.outputWires())
+            connectWires(stepIn[0].projection(listOf("last"), emptyList(), null).wireVectors.flatMap { it.wires }, listOf(lastSource!!))
+        } else {
+            connectWires(stepIn[0].wires(), beatIn.outputWires())
+        }
+        module.connect(accLast.wires().single() as InputWire, lastSource ?: createHandshakeNode(LiteralFunction(1, BigInteger.ZERO), callSiteSpan).outputWires().single())
+
+        val (fireSink, fireSource) = bitRelay(callSiteSpan)
+        module.connect(accFire.wires().single() as InputWire, fireSource)
+        val (validSink, validSource) = if (isFold) bitRelay(callSiteSpan) else null to null
+
+        val inputGroup = beatIn.inputWireVectorGroups.single()
+        val outputGroup = stepOut.first()
+        groupDatatypes[inputGroup] = input
+        groupDatatypes[outputGroup] = output
+        islands += step to callSiteSpan                               // the step must be register-free
+        islands += init to callSiteSpan                               // ...and so must init
+        channelIslands += ChannelIsland(
+            inputs = listOf(inputGroup),
+            outputs = listOf(outputGroup),
+            span = callSiteSpan,
+            accumulator = AccumulatorHooks(
+                fire = fireSink,
+                lastSink = lastSink,
+                lastSources = if (isScan) listOf(lastSource!!) else emptyList(),
+                producedWhen = if (isFold) lastSource else null,
+                validSink = validSink,
+                validSource = validSource,
+            ),
+        )
+        return IOGroups.fromWireVectorGroups(inputs = listOf(inputGroup), outputs = listOf(outputGroup))
     }
 
     // An anonymous PassThroughNode of one structure - the building block lowered calls are made of.

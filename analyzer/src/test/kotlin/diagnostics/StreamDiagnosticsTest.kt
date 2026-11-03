@@ -193,13 +193,13 @@ class StreamDiagnosticsTest {
 
     @Test
     fun `map's function must fit the beats on both sides`() {
-        singleBuilderError<BuilderDiagnosticKind.InvalidMapCall>("""
+        singleBuilderError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             @valid function f() i: stream(word) => o: stream(word) {
                 i => map(stream(word), word, narrow()) => o;
             }
         """.trimIndent())
-        singleBuilderError<BuilderDiagnosticKind.InvalidMapCall>("""
+        singleBuilderError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             @valid function f() i: stream(beat) => o: stream(beat) {
                 i => map(stream(beat), beat, narrow()) => o;
@@ -209,7 +209,7 @@ class StreamDiagnosticsTest {
 
     @Test
     fun `map cannot cover a seq - that is map_stages`() {
-        singleBuilderError<BuilderDiagnosticKind.InvalidMapCall>("""
+        singleBuilderError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             datatype packet of beat seq { h: beat; body: stream(beat); }
             @valid function f() i: packet => o: packet {
@@ -220,13 +220,13 @@ class StreamDiagnosticsTest {
 
     @Test
     fun `map needs a protocol'd caller and takes no coercion mark`() {
-        singleBuilderError<BuilderDiagnosticKind.InvalidMapCall>("""
+        singleBuilderError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             function f() i: beat => o: word {
                 i => map(beat, word, narrow()) => o;
             }
         """.trimIndent())
-        singleBuilderError<BuilderDiagnosticKind.InvalidMapCall>("""
+        singleBuilderError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             @valid function f() i: stream(beat) => o: stream(word) {
                 i => map(stream(beat), word, narrow())@valid => o;
