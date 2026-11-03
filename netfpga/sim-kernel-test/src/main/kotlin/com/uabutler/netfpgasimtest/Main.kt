@@ -4,6 +4,7 @@ import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.main
 import com.github.ajalt.clikt.parameters.options.default
+import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.multiple
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.required
@@ -77,105 +78,138 @@ fun beatDataToHex(bits: List<Boolean>): String =
 fun beatKeepToHex(bits: List<Boolean>): String =
     bitsToUnsignedBigInteger(bits).toString(16)
 
-private fun idleInput(): PortValue = PortValue.Fields(
-    mapOf(
-        "data" to PortValue.Bits(List(BEAT_BYTES * 8) { false }),
-        "keep" to PortValue.Bits(List(32) { false }),
-        "valid" to PortValue.Bits(listOf(false)),
-        "last" to PortValue.Bits(listOf(false)),
-    )
-)
+/**
+ * How the harness talks to a kernel. Today's kernels are @pure with one record port each way, carrying
+ * data/keep/valid/last as fields (`netfpga_packet_body`). A protocol'd kernel (type-system.md §1, 3c.4) has
+ * `i`/`o` carrying data/keep only, with `valid` and `last` on handshake ports (`i$$valid`, `i$$last`, ...): it
+ * may also have `island$$enable` (a stateful @valid top, never frozen here: tied high), `o$$ready` (tied high:
+ * this harness never back-pressures) and `i$$ready` (an input beat is taken only when it is high). An output
+ * with no `o$$last` is a single beat per lifecycle, which this harness treats as a one-beat packet.
+ */
+private class KernelPorts(top: Module) {
+    private val inputs = top.getInputNodes().map { it.name() }.toSet()
+    private val outputs = top.getOutputNodes().map { it.name() }.toSet()
+    val protocol = VALID_IN in inputs
 
-private fun beatInput(beat: Beat): PortValue = PortValue.Fields(
-    mapOf(
-        "data" to PortValue.Bits(beat.data),
-        "keep" to PortValue.Bits(beat.keep),
-        "valid" to PortValue.Bits(listOf(true)),
-        "last" to PortValue.Bits(listOf(beat.last)),
-    )
-)
+    fun drive(engine: Engine, beat: Beat?) {
+        val data = PortValue.Bits(beat?.data ?: List(BEAT_BYTES * 8) { false })
+        val keep = PortValue.Bits(beat?.keep ?: List(32) { false })
+        val valid = PortValue.Bits(listOf(beat != null))
+        val last = PortValue.Bits(listOf(beat?.last ?: false))
+        if (!protocol) {
+            engine.writeInputPort("i", PortValue.Fields(mapOf("data" to data, "keep" to keep, "valid" to valid, "last" to last)))
+            return
+        }
+        engine.writeInputPort("i", PortValue.Fields(mapOf("data" to data, "keep" to keep)))
+        engine.writeInputPort(VALID_IN, valid)
+        if (LAST_IN in inputs) engine.writeInputPort(LAST_IN, last)
+        if (ENABLE in inputs) engine.writeInputPort(ENABLE, listOf(true))
+        if (READY_OUT in inputs) engine.writeInputPort(READY_OUT, listOf(true))
+    }
 
-private fun readOutputBeat(engine: Engine): Beat? {
-    val fields = (engine.readOutputPortValue("o") as PortValue.Fields).fields
-    val valid = (fields.getValue("valid") as PortValue.Bits).bits.single()
-    if (!valid) return null
-    val data = (fields.getValue("data") as PortValue.Bits).bits
-    val keep = (fields.getValue("keep") as PortValue.Bits).bits
-    val last = (fields.getValue("last") as PortValue.Bits).bits.single()
-    return Beat(data, keep, last)
+    /** Whether the beat driven this cycle is taken: always, unless the kernel has a ready to say otherwise. */
+    fun accepted(engine: Engine): Boolean = READY_IN !in outputs || engine.readOutputPort(READY_IN).single()
+
+    fun read(engine: Engine): Beat? {
+        val fields = (engine.readOutputPortValue("o") as PortValue.Fields).fields
+        val data = (fields.getValue("data") as PortValue.Bits).bits
+        val keep = (fields.getValue("keep") as PortValue.Bits).bits
+        if (!protocol) {
+            val valid = (fields.getValue("valid") as PortValue.Bits).bits.single()
+            if (!valid) return null
+            return Beat(data, keep, (fields.getValue("last") as PortValue.Bits).bits.single())
+        }
+        if (!engine.readOutputPort(VALID_OUT).single()) return null
+        return Beat(data, keep, if (LAST_OUT in outputs) engine.readOutputPort(LAST_OUT).single() else true)
+    }
+
+    private companion object {
+        const val VALID_IN = "i\$\$valid"
+        const val LAST_IN = "i\$\$last"
+        const val READY_IN = "i\$\$ready"
+        const val VALID_OUT = "o\$\$valid"
+        const val LAST_OUT = "o\$\$last"
+        const val READY_OUT = "o\$\$ready"
+        const val ENABLE = "island\$\$enable"
+    }
 }
 
 /**
- * Drives one packet's input beats in, one per tick, then idles (draining any output beats) until
- * the output side asserts `last` or the idle budget runs out - the same reset-free, per-packet
- * drain loop as kernel-test/test.cpp's simulate(), just against Engine.tick() instead of a Verilator
- * clock toggle. There's no netlist-level "reset" port to pulse between packets (that's a compiler/
- * retiming-wrapper concept, absent from the untransformed netlist this runs against) - so the
- * caller builds a fresh Engine per packet instead, which is the untimed equivalent.
+ * Drives the given packets' input beats in back to back, one per tick (or per accepted tick, for a kernel with
+ * a ready), then idles until one output packet per input packet has ended with `last` or the idle budget runs
+ * out. Output beats are split into packets at each `last`. The same drain loop as kernel-test/test.cpp's
+ * simulate(), against Engine.tick() instead of a Verilator clock toggle.
+ *
+ * Called with one packet on a fresh Engine per packet - the untimed equivalent of the hardware wrapper's
+ * reset between packets, since the untransformed netlist has no reset port - or, with --one-engine, with every
+ * packet on a single Engine. The second is what shows a kernel's state resets per lifecycle by itself, as
+ * scan/fold do (3c); a kernel that relies on the wrapper's reset (every @pure kernel with registers) fails it.
  */
-private fun simulatePacket(
+private fun simulate(
     engine: Engine,
     tick: () -> Unit,
-    inputBeats: List<Beat>,
-    packetIndex: Int,
+    ports: KernelPorts,
+    packets: List<List<Beat>>,
+    firstPacketIndex: Int,
     maxIdleCycles: Int,
-): List<Beat> {
-    val outputs = mutableListOf<Beat>()
+): List<List<Beat>> {
+    val inputBeats = packets.flatMapIndexed { p, beats -> beats.mapIndexed { k, beat -> Triple(firstPacketIndex + p, k, beat) } }
+    val outputs = mutableListOf<MutableList<Beat>>(mutableListOf())
     var inputIndex = 0
     var idleLeft = maxIdleCycles
-    var sawLast = false
     var cycle = 0
 
-    while (!sawLast && idleLeft > 0) {
-        if (inputIndex < inputBeats.size) {
-            val beat = inputBeats[inputIndex]
-            println(
-                "Packet $packetIndex Input beat $inputIndex:\n" +
-                    "  Cycle: $cycle\n" +
-                    "  Data:  ${beatDataToHex(beat.data)}\n" +
-                    "  Keep:  ${beatKeepToHex(beat.keep)}\n" +
-                    "  Last:  ${beat.last}"
-            )
-            engine.writeInputPort("i", beatInput(beat))
-            inputIndex++
-        } else {
-            engine.writeInputPort("i", idleInput())
-        }
+    while (outputs.size <= packets.size && idleLeft > 0) {
+        val driven = inputBeats.getOrNull(inputIndex)
+        ports.drive(engine, driven?.third)
 
         // Read this cycle's output via settle() *before* tick()'s edge, not after: tick() latches
         // registers for next cycle, and a combinational output computed from a register (e.g. a
         // membership check against a filter state also being updated by this same beat) must see
         // that register's value as of the start of this cycle, not the value it's about to latch to.
         engine.settle()
-        val outBeat = readOutputBeat(engine)
+        val outBeat = ports.read(engine)
+        val taken = driven != null && ports.accepted(engine)
 
         tick()
         cycle++
 
-        if (outBeat != null) {
+        if (taken) {
+            val (packetIndex, beatIndex, beat) = driven!!
             println(
-                "Packet $packetIndex Output beat ${outputs.size}:\n" +
+                "Packet $packetIndex Input beat $beatIndex:\n" +
+                    "  Cycle: $cycle\n" +
+                    "  Data:  ${beatDataToHex(beat.data)}\n" +
+                    "  Keep:  ${beatKeepToHex(beat.keep)}\n" +
+                    "  Last:  ${beat.last}"
+            )
+            inputIndex++
+        }
+        if (outBeat != null) {
+            val packetIndex = firstPacketIndex + outputs.size - 1
+            println(
+                "Packet $packetIndex Output beat ${outputs.last().size}:\n" +
                     "  Cycle: $cycle\n" +
                     "  Data:  ${beatDataToHex(outBeat.data)}\n" +
                     "  Keep:  ${beatKeepToHex(outBeat.keep)}\n" +
                     "  Last:  ${outBeat.last}"
             )
-            outputs += outBeat
-            if (outBeat.last) sawLast = true
+            outputs.last() += outBeat
+            if (outBeat.last) outputs += mutableListOf<Beat>()
             idleLeft = maxIdleCycles
         } else if (inputIndex >= inputBeats.size) {
             idleLeft--
         }
     }
 
-    if (!sawLast) {
+    val finished = outputs.dropLast(1)
+    if (finished.size < packets.size) {
         error(
-            "timeout waiting for last output beat of packet $packetIndex after " +
+            "timeout waiting for the last output beat of packet ${firstPacketIndex + finished.size} after " +
                 "$maxIdleCycles idle cycles (cycle=$cycle)"
         )
     }
-
-    return outputs
+    return finished
 }
 
 /**
@@ -250,6 +284,10 @@ private fun waveformPathForPacket(base: File, packetIndex: Int, packetCount: Int
     return File(base.parentFile, newName)
 }
 
+/** A setup problem (bad arguments, a design that does not compile), as opposed to a failing vector. */
+class SimKernelTestException(message: String) : Exception(message)
+
+/** Runs every vector; returns whether all passed. */
 fun runSimKernelTest(
     gaplFile: File,
     inputs: List<String>,
@@ -257,19 +295,18 @@ fun runSimKernelTest(
     waveformPath: File?,
     targetModuleName: String?,
     maxIdleCycles: Int,
-) {
+    oneEngine: Boolean = false,
+): Boolean {
     if (inputs.size != expectedOutputs.size) {
-        println(
-            "Error: got ${inputs.size} -i input(s) but ${expectedOutputs.size} -o expected-output(s) " +
+        throw SimKernelTestException(
+            "got ${inputs.size} -i input(s) but ${expectedOutputs.size} -o expected-output(s) " +
                 "- every input packet needs exactly one expected-output packet."
         )
-        exitProcess(1)
     }
 
     val analysis = Analyzer.analyzeFull(gaplFile.readText())
     if (analysis.modules == null) {
-        println("Error: failed to compile ${gaplFile.path}:\n" + analysis.diagnostics.joinToString("\n"))
-        exitProcess(1)
+        throw SimKernelTestException("failed to compile ${gaplFile.path}:\n" + analysis.diagnostics.joinToString("\n"))
     }
     val modules = analysis.modules!!
 
@@ -282,41 +319,49 @@ fun runSimKernelTest(
     val target: Module = try {
         RootModuleResolver.resolve(candidateRoots, targetModuleName)
     } catch (e: IllegalStateException) {
-        println("Error: ${e.message}")
-        exitProcess(1)
+        throw SimKernelTestException(e.message ?: "cannot resolve the root module")
     }
 
     println("Using parameters...")
     println("  GAPL file: ${gaplFile.path}")
     println("  Module:    ${target.invocation.gaplFunctionName}")
     println("  Packets:   ${inputs.size}")
+    println("  Engine:    ${if (oneEngine) "one, packets back to back" else "fresh per packet"}")
     if (waveformPath != null) println("  Waveform:  ${waveformPath.path}")
 
     val inputPackets = inputs.map { hexToBeats(it) }
     val expectedPackets = expectedOutputs.map { hexToBeats(it) }
 
     var allPassed = true
+    val ports = KernelPorts(target)
 
-    inputPackets.forEachIndexed { packetIndex, packetInputs ->
+    fun engineWithTick(waveform: File?): Pair<Engine, () -> Unit> {
         val engine = Engine.build(modules, target.invocation)
-
-        val tracer = waveformPath?.let {
-            val path = waveformPathForPacket(it, packetIndex, inputPackets.size)
-            path.parentFile?.mkdirs()
-            val writer = VcdWriter(FileWriter(path))
-            VcdTracer(engine, writer).also { t -> t.dumpInitial() }
+        val tracer = waveform?.let {
+            it.parentFile?.mkdirs()
+            VcdTracer(engine, VcdWriter(FileWriter(it))).also { t -> t.dumpInitial() }
         }
-        val tick: () -> Unit = tracer?.let { { it.tick() } } ?: { engine.tick() }
+        return engine to (tracer?.let { { it.tick() } } ?: { engine.tick() })
+    }
 
-        val outputs = simulatePacket(engine, tick, packetInputs, packetIndex, maxIdleCycles)
+    val outputPackets = if (oneEngine) {
+        val (engine, tick) = engineWithTick(waveformPath)
+        simulate(engine, tick, ports, inputPackets, firstPacketIndex = 0, maxIdleCycles)
+    } else {
+        inputPackets.mapIndexed { packetIndex, packetInputs ->
+            val (engine, tick) = engineWithTick(waveformPath?.let { waveformPathForPacket(it, packetIndex, inputPackets.size) })
+            simulate(engine, tick, ports, listOf(packetInputs), firstPacketIndex = packetIndex, maxIdleCycles).single()
+        }
+    }
+
+    outputPackets.forEachIndexed { packetIndex, outputs ->
         println("Finished packet $packetIndex after ${outputs.size} output beat(s)")
-
         if (!checkPacket(packetIndex, expectedPackets[packetIndex], outputs)) {
             allPassed = false
         }
     }
 
-    exitProcess(if (allPassed) 0 else 1)
+    return allPassed
 }
 
 class SimKernelTest : CliktCommand(name = "sim-kernel-test") {
@@ -357,8 +402,20 @@ class SimKernelTest : CliktCommand(name = "sim-kernel-test") {
         help = "Idle cycles to wait for a packet's final output beat before giving up.",
     ).int().default(1000)
 
+    private val oneEngine: Boolean by option(
+        "--one-engine",
+        help = "Run every packet back to back through one Engine instead of a fresh Engine per packet - " +
+            "checks that the kernel resets its own per-packet state, rather than relying on the wrapper's reset.",
+    ).flag()
+
     override fun run() {
-        runSimKernelTest(gaplFile, inputs, expectedOutputs, waveformPath, targetModule, maxIdleCycles)
+        val passed = try {
+            runSimKernelTest(gaplFile, inputs, expectedOutputs, waveformPath, targetModule, maxIdleCycles, oneEngine)
+        } catch (e: SimKernelTestException) {
+            println("Error: ${e.message}")
+            exitProcess(1)
+        }
+        exitProcess(if (passed) 0 else 1)
     }
 }
 

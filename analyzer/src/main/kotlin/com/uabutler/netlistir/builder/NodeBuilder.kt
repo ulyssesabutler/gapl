@@ -1385,8 +1385,14 @@ class NodeBuilder(
             invalid("'${step.gaplFunctionName}' must have the shape $stepShape for the interfaces given")
         }
 
-        val initNode = createNodeFromFunctionInvocation(AnonymousIdentifierGenerator.genIdentifier(), init, callSiteSpan)
-        if (initNode.inputWireVectorGroups.isNotEmpty() || initNode.outputWireVectorGroups.map { it.gaplStructure } != listOf(state)) {
+        // `zeros(S)` is lowered to wiring rather than being a node of its own; anything else is an ordinary call.
+        val (initInputs, initOutputs) = if (PredefinedFunctionNames.from(init.gaplFunctionName) == PredefinedFunctionNames.ZEROS) {
+            lowerZeros(init, callSiteSpan).let { it.inputs to it.outputs }
+        } else {
+            createNodeFromFunctionInvocation(AnonymousIdentifierGenerator.genIdentifier(), init, callSiteSpan)
+                .let { it.inputWireVectorGroups to it.outputWireVectorGroups }
+        }
+        if (initInputs.isNotEmpty() || initOutputs.map { it.gaplStructure } != listOf(state)) {
             invalid("'${init.gaplFunctionName}' must take no inputs and produce the state")
         }
 
@@ -1394,7 +1400,7 @@ class NodeBuilder(
         val width = stepIn[1].wires().size
         val accumulator = createHandshakeNode(AccumulatorFunction(width), callSiteSpan)
         val (accInit, accNext, accFire, accLast) = accumulator.inputWireVectorGroups
-        connectWires(accInit.wires(), initNode.outputWireVectorGroups.single().wires())
+        connectWires(accInit.wires(), initOutputs.single().wires())
         connectWires(accNext.wires(), stepOut.last().wires())
         connectWires(stepIn[1].wires(), accumulator.outputWireVectorGroups.single().wires())
 

@@ -1094,6 +1094,9 @@ tasks.register<Exec>("runSimKernelTest") {
         inputs.forEach { args += listOf("-i", it) }
         expected.forEach { args += listOf("-o", it) }
         args += listOf("-w", waveFile.absolutePath)
+        // -PsimKernelOneEngine=true: every packet through one Engine, back to back, so a kernel must reset its
+        // own per-packet state (as scan/fold do) instead of relying on the wrapper's reset between packets.
+        if (propOrEnv("simKernelOneEngine", "SIM_KERNEL_ONE_ENGINE", "false").toBoolean()) args += "--one-engine"
 
         commandLine(listOf(exe.absolutePath) + args)
     }

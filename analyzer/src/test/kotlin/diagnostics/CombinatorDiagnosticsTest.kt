@@ -137,6 +137,16 @@ class CombinatorDiagnosticsTest {
         """.trimIndent(), "f")
     }
 
+    @Test
+    fun `zeros works as an init`() {
+        build("""
+            $types
+            @valid function f() i: stream(word) => o: word {
+                i => fold(word, word, fold_step(), zeros(word)) => o;
+            }
+        """.trimIndent(), "f")
+    }
+
     // ---- rejected ----
 
     @Test

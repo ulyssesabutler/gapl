@@ -587,6 +587,23 @@ groups, both flags checked) and `lifted-rv` (`@ready_valid`: a `@valid` per-pack
 in `sim-test` and `verilator-test`. A mutant whose callee ignores its enable reproduces the original bug and is
 caught. Regression: byte-identical except `aes/register-minimization` (488 registers).
 
+**3c.4 implemented (2026-11, branch `layer3`) — layer 2's exit test passes.** `netfpga:sim-kernel-test` now
+drives protocol'd kernels as well as today's record-port ones: `i` carries data/keep, `valid`/`last` go on
+`i$$valid`/`i$$last`, `island$$enable` and `o$$ready` are tied high where present, an input beat is taken only
+on `i$$ready` where present, and an output with no `o$$last` is a one-beat packet per lifecycle. A new
+`--one-engine` mode (`-PsimKernelOneEngine=true` on `:netfpga:runSimKernelTest`) runs every packet back to back
+through one Engine instead of a fresh Engine per packet — the untimed stand-in for the wrapper's reset — so only
+a kernel that resets its own per-packet state can pass it. The rewrites are new sibling applications,
+`netfpga/src/cms-scan` (a `map_lifecycles` of a `scan` whose step is the original's update, verbatim) and
+`netfpga/src/regex-fold` (a `map_lifecycles` of a `fold` over the original NFA, then a `map` to the original's
+result beat), each with its original's `test.properties` unchanged; they are simulation-only until 2e, since the
+hardware wrapper drives a `@pure` kernel's record ports. **Both reproduce every vector in both modes; the
+originals pass per packet and fail back to back** (CMS's sketch carries into packets 1 and 2; regex's result bit,
+never cleared, marks packet 3 as an email) — the control that shows the mode can tell. `ValidationTest` runs all
+of it under `./gradlew test`. Found along the way: `zeros(S)` is lowered to wiring rather than being a node, so
+`scan`/`fold` now accept it as an `init` specially. Regression: byte-identical except `aes/register-minimization`
+(488 registers); the two new applications also compile to Verilog.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

@@ -26,6 +26,8 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // The applications' sources and test.properties vectors, which ValidationTest runs.
+    systemProperty("netfpgaSrcRoot", rootProject.file("netfpga/src").absolutePath)
 
     testLogging {
         showStandardStreams = true
