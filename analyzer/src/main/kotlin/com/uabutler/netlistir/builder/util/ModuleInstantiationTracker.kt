@@ -87,7 +87,7 @@ class ModuleInstantiationTracker(
             )
         }
 
-        val signature = HandshakePorts.withHandshake(input, output, astNode.protocol)
+        val signature = HandshakePorts.withHandshake(input, output, astNode.protocol, programContext.needsEnable(astNode.identifier.value))
 
         val moduleInstantiation = ModuleInstantiation(
             moduleInvocation = instantiationData,

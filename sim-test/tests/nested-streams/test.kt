@@ -53,6 +53,7 @@ class NestedStreamsTest {
         }
 
         val sim = NestedStreamsSimulator(gaplSource())
+        sim.islandEnable = listOf(true)                          // the top level is never frozen
         val gotSums = mutableListOf<Beat>()
         val gotChecks = mutableListOf<Check>()
         var index = 0

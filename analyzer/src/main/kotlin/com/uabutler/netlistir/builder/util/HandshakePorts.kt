@@ -21,6 +21,14 @@ object HandshakePorts {
     // Depth 0 (the outermost stream level) keeps 3b's name, so single-level designs are unchanged.
     fun last(port: String, depth: Int = 0) = if (depth == 0) "$port${SEPARATOR}last" else "$port${SEPARATOR}last$depth"
 
+    /*
+     * A stateful @valid function's freeze input (type-system.md §1, 3c.3): its accumulators advance only on
+     * beats where it is high. A @valid caller passes its own down; a coercion-C island drives it with the
+     * island's fire, so a callee re-evaluating a beat its island refused does not advance its state. Not
+     * `$$enable`: a Verilog identifier cannot start with `$`.
+     */
+    const val ENABLE = "island${SEPARATOR}enable"
+
     fun isHandshakePort(name: String) = SEPARATOR in name
 
     data class Signature(val inputs: List<InterfaceDescription>, val outputs: List<InterfaceDescription>)
@@ -32,7 +40,7 @@ object HandshakePorts {
      * gets one `last` per level, flowing with its valid (type-system.md §5, "Realization": transmitted, not
      * derived), numbered by depth from the top.
      */
-    fun withHandshake(inputs: List<InterfaceDescription>, outputs: List<InterfaceDescription>, protocol: Protocol): Signature {
+    fun withHandshake(inputs: List<InterfaceDescription>, outputs: List<InterfaceDescription>, protocol: Protocol, enable: Boolean = false): Signature {
         fun bit(name: String) = InterfaceDescription(name, WireInterfaceStructure, InterfaceType.SIGNAL)
         fun lasts(ports: List<InterfaceDescription>) = ports.flatMap { port ->
             (0 until (port.datatype?.lastCount ?: 0)).map { depth -> bit(last(port.name, depth)) }
@@ -40,7 +48,7 @@ object HandshakePorts {
         return when (protocol) {
             Protocol.PURE -> Signature(inputs, outputs)
             Protocol.VALID -> Signature(
-                inputs = inputs + inputs.map { bit(valid(it.name)) } + lasts(inputs),
+                inputs = inputs + inputs.map { bit(valid(it.name)) } + lasts(inputs) + (if (enable) listOf(bit(ENABLE)) else emptyList()),
                 outputs = outputs + outputs.map { bit(valid(it.name)) } + lasts(outputs),
             )
             Protocol.READY_VALID -> Signature(

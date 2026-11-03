@@ -247,15 +247,20 @@ state, so all-to-all would invent loops between connected islands. Anything else
 combinational graph from primitives (retiming's converters, from stage 2d) must honour it too. See
 `brainstorming/claude/type-system.md` §5 for why.
 
-**Layer-2 datatypes (stages 3a-3b).** A port or `declare` type is a datatype expression
+**Layer-2 datatypes (stages 3a-3c).** A port or `declare` type is a datatype expression
 (`ast/node/datatypes/`); the builder resolves each to a canonical `netlistir/builder/util/Datatype`, whose
 equality is the compatibility rule (see its doc comment). A channel is built as its base interface's wires,
-plus — for a datatype with a `stream` level — an `i$$last` handshake port that `NodeBuilder` wires along
-exactly `valid`'s path. There is no stage tracking yet, so `ModuleBuilder` refuses a port whose datatype
-contains a `seq` or a second `stream` level (`DatatypeNotYetCompiled`). Datatypes ride along per channel
-group in `NodeBuilder.groupDatatypes`; a group with none is a single beat. `map` is lowered in `NodeBuilder`
-to an island over its step function. See `brainstorming/claude/type-system.md`, "3a implemented" and
-"3b implemented".
+plus one `last` handshake port per `stream` level (`i$$last`, `i$$last1`, … by depth from the top) that
+`NodeBuilder` wires along exactly `valid`'s path. There is no stage tracking yet, so `ModuleBuilder` refuses a
+port whose datatype contains a `seq` (`DatatypeNotYetCompiled`). Datatypes ride along per channel group in
+`NodeBuilder.groupDatatypes`; a group with none is a single beat. The combinators are lowered in `NodeBuilder`:
+`map` to an island over its step; `scan`/`fold`/`standing_scan` to an island plus an `AccumulatorFunction`
+(a handshake primitive, expanded by `HandshakeLowering`); `map_lifecycles` invokes its function as any call and
+then shifts that call's channel flags down a depth. A `@valid` function that holds state gets an
+`island$$enable` input (`ProgramContext.needsEnable`) — coercion C drives it with the island's `fire` to freeze
+the callee's state — and because that makes a C island's control and callee depend on each other at instance
+granularity, `simengine`'s `PlanBuilder` iterates such strongly connected groups to a fixpoint instead of
+assuming a DAG. See `brainstorming/claude/type-system.md`, "3a implemented" through "3c.3 implemented".
 
 ## Known gotchas
 

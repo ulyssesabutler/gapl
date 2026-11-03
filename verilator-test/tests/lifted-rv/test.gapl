@@ -1,0 +1,24 @@
+interface word wire[16]
+
+// Order-sensitive reduction: rotate the accumulator left by one, then xor in the beat.
+function mix_step() b: word, a: word => o: word {
+    declare rotated: word;
+    a[0:14] => rotated[1:15];
+    a[15] => rotated[0];
+    rotated, b => bitwise_xor(16) => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+// A per-packet function, written for one packet.
+@valid function per_packet() i: stream(word) => o: word {
+    i => fold(word, word, mix_step(), zero()) => o;
+}
+
+// Stage 3c.3: a @valid function lifted over every packet of a @ready_valid channel - coercion C, marked on the
+// argument - so the island freezes it while its output is held.
+@ready_valid function test() i: infinite(stream(word)) => o: infinite(word) {
+    i => map_lifecycles(infinite(stream(word)), per_packet()@ready_valid) => o;
+}

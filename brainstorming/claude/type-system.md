@@ -551,6 +551,42 @@ outputs) and `accumulators-valid` (`@valid`, with junk on idle cycles) in `sim-t
 `standing-valid` in `sim-test`; five seeds each. A mutant whose `in_lifecycle` never clears was caught by both
 packet fixtures. Regression: byte-identical.
 
+**3c.3 implemented (2026-11, branch `layer3`).** The grammar accepts a coercion mark on a generic argument; the
+resolver attaches it to a function instantiation (anything else is `ProtocolAnnotationOnNonCall`), and
+`ProgramContext` rejects it on any argument but `map_lifecycles`' (`MisplacedCoercion`) and exempts that argument
+from the `@pure`-argument rule. `NodeBuilder.lowerMapLifecycles` invokes `F` exactly as any call — a user function,
+a combinator, an island — then records a *lift*, applied in `wireChannels` once islands exist, that prepends the
+outer `last` flags to `F`'s input sink and output sources through one-bit relays.
+
+**Coercion C now freezes for real (decided 2026-11, implemented in 3c.3).** 3c gave `@valid` callees state, which
+exposed that 2c never built C's freeze: it hadn't needed to, since `@valid` callees were stateless, so
+re-evaluating one on a beat its island refused was harmless. With an accumulator inside, a refused beat was
+folded in again. Options weighed: (A) build the freeze now as an explicit port, (B) forbid stateful C callees until
+2d's per-instance enable, (C) buffer instead of freezing; **A chosen.**
+- A `@valid` function that holds state — a `scan`/`fold`/`standing_scan` in its body (`map_lifecycles` arguments
+  included) or a call to a `@valid` function that does, decided from the AST (`ProgramContext.needsEnable`) so a
+  callee's port list is known before its body is built — gets one extra input, `island$$enable`
+  (`HandshakePorts.ENABLE`; not `$$enable`, since a Verilog identifier cannot start with `$`). Its accumulators
+  fire on `valid && enable`; a `@valid` caller passes its own enable down; a C island drives it with its `fire`
+  (the control's `in_ready`). The callee still evaluates every cycle — only its state is frozen — which is §5's
+  meaning of "freeze". The analysis is exact because function-typed parameters are `@pure`, hence stateless.
+  Stateless `@valid` functions get no port, so every existing design is unchanged. A top-level stateful `@valid`
+  function exposes the port, and its environment ties it high.
+- **`simengine` had to learn about cycles that aren't real.** A C island's control and its callee depend on each
+  other at node granularity (fire feeds the callee's enable; the callee's output valid feeds fire), though at the
+  bit level the enable reaches only registers — the combinational-loop check, which works per port, accepts it,
+  and Verilog is fine. `PlanBuilder` evaluated a child instance as one node, so it saw a cycle. Now a module whose
+  node graph is not a DAG gets its strongly connected groups, each iterated to a fixpoint by `ModuleInstance.settle`
+  (at least two passes, so every member — child instances included — is finally evaluated with settled inputs;
+  failing loudly if it does not converge). Only groups containing a child instance are accepted; a cycle among
+  gates is still a real loop and still throws. Acyclic modules keep the single pass.
+
+Tests: `MapLifecyclesDiagnosticsTest` (10: flags at every depth, nested lifts, all four coercion-mark rules, the
+freeze input's presence and drivers, shapes); `nested-streams` (`@valid`: lifted `scan` and `fold` over packets of
+groups, both flags checked) and `lifted-rv` (`@ready_valid`: a `@valid` per-packet fold lifted under backpressure)
+in `sim-test` and `verilator-test`. A mutant whose callee ignores its enable reproduces the original bug and is
+caught. Regression: byte-identical except `aes/register-minimization` (488 registers).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
@@ -575,7 +611,10 @@ packet fixtures. Regression: byte-identical.
   `.enable(enable & …)` on that instance. `@valid` islands run every cycle and keep the inherited `enable`.
 - *Scoping proposed at the time:* hierarchical retiming modes (`--flatten none`/`recursive`) rejected for
   protocol'd designs, since they coordinate retiming across exactly the boundaries this keeps fixed;
-  `simengine` gets no `enable` support, since it only simulates unretimed IR where islands hold no state;
+  `simengine` gets no `enable` support, since it only simulates unretimed IR where islands hold no state
+  (**no longer true after 3c.3**: a coercion-C callee can hold accumulators, and its freeze is the explicit
+  `island$$enable` port — a netlist-level input, so `simengine` needs nothing more; 2d's per-instance enable
+  should build on that port rather than on Verilog's implicit `enable`);
   islands are pipelined independently (retiming cannot trade registers between them — inherent in keeping
   their boundaries). Tests: retimed variants of both `valid-channels` and `ready-valid-channels` in
   Verilator, the `@valid` harness made latency-insensitive.

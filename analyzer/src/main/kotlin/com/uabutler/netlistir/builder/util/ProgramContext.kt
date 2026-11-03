@@ -4,7 +4,16 @@ import com.uabutler.ast.node.FunctionInstantiationGenericParameterValueNode
 import com.uabutler.ast.node.InstantiationNode
 import com.uabutler.ast.node.ProgramNode
 import com.uabutler.ast.node.datatypes.*
+import com.uabutler.ast.node.functions.circuits.AnonymousFunctionCircuitExpressionNode
+import com.uabutler.ast.node.functions.circuits.CircuitConnectionExpressionNode
+import com.uabutler.ast.node.functions.circuits.CircuitExpressionNode
+import com.uabutler.ast.node.functions.circuits.CircuitExpressionNodeCircuitExpression
+import com.uabutler.ast.node.functions.circuits.CircuitStatementNode
+import com.uabutler.ast.node.functions.circuits.ConditionalCircuitStatementNode
+import com.uabutler.ast.node.functions.circuits.DeclaredFunctionCircuitExpressionNode
 import com.uabutler.ast.node.functions.circuits.MemberAccessOperationNode
+import com.uabutler.ast.node.functions.circuits.NonConditionalCircuitStatementNode
+import com.uabutler.ast.node.functions.circuits.RecordInterfaceConstructorExpressionNode
 import com.uabutler.ast.node.functions.circuits.SingleArrayAccessOperationNode
 import com.uabutler.ast.node.interfaces.*
 import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
@@ -249,6 +258,57 @@ class ProgramContext(program: ProgramNode) {
             is ErrorInterfaceExpressionNode -> throw IllegalStateException(
                 "Reached NodeBuilder with an error node (${node.message}) that should have been caught by semantic analysis - this is a compiler bug"
             )
+        }
+    }
+
+    // ---- Layer 2 + 3: which @valid functions hold state, and so get HandshakePorts.ENABLE ----
+
+    private val functionDefinitions = program.functions.associateBy { it.identifier.value }
+    private val holdsStateCache = mutableMapOf<String, Boolean>()
+
+    /**
+     * Whether a function gets HandshakePorts.ENABLE: it is @valid and holds state — a scan / fold / standing_scan
+     * anywhere in its body (map_lifecycles' arguments included), or a call to a @valid function that holds
+     * state. Decided from the AST, so a callee's port list is known before its body is built. Exact, because a
+     * function-typed parameter is @pure and therefore stateless (type-system.md §1, 3c.3).
+     */
+    fun needsEnable(functionName: String): Boolean = protocolOf(functionName) == Protocol.VALID && holdsState(functionName)
+
+    private fun holdsState(functionName: String): Boolean {
+        holdsStateCache[functionName]?.let { return it }
+        holdsStateCache[functionName] = false                 // a recursive cycle adds nothing on its own
+        val result = functionDefinitions[functionName]?.statements?.any(::statementHoldsState) ?: false
+        holdsStateCache[functionName] = result
+        return result
+    }
+
+    private fun statementHoldsState(statement: CircuitStatementNode): Boolean = when (statement) {
+        is NonConditionalCircuitStatementNode -> expressionHoldsState(statement.statement)
+        is ConditionalCircuitStatementNode -> (statement.ifBody + statement.elseBody).any(::statementHoldsState)
+    }
+
+    private fun expressionHoldsState(expression: CircuitExpressionNode): Boolean =
+        expression is CircuitConnectionExpressionNode && expression.connectedExpression.any { group ->
+            group.expressions.any { node ->
+                when (node) {
+                    is DeclaredFunctionCircuitExpressionNode -> instantiationHoldsState(node.instantiation)
+                    is AnonymousFunctionCircuitExpressionNode -> instantiationHoldsState(node.instantiation)
+                    is CircuitExpressionNodeCircuitExpression -> expressionHoldsState(node.expression)
+                    is RecordInterfaceConstructorExpressionNode -> node.statements.any(::statementHoldsState)
+                    else -> false
+                }
+            }
+        }
+
+    private fun instantiationHoldsState(instantiation: InstantiationNode): Boolean {
+        val name = instantiation.definitionIdentifier.value
+        return when (PredefinedFunctionNames.from(name)) {
+            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN -> true
+            PredefinedFunctionNames.MAP_LIFECYCLES -> instantiation.genericParameters
+                .filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
+                .any { instantiationHoldsState(it.instantiation) }
+            null -> protocolOf(name) == Protocol.VALID && holdsState(name)
+            else -> false
         }
     }
 

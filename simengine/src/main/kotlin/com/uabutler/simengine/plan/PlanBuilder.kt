@@ -2,6 +2,7 @@ package com.uabutler.simengine.plan
 
 import com.uabutler.netlistir.netlist.InputWire
 import com.uabutler.netlistir.netlist.Module
+import com.uabutler.netlistir.netlist.ModuleInvocationNode
 import com.uabutler.netlistir.netlist.Node
 import com.uabutler.netlistir.netlist.OutputWire
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
@@ -35,7 +36,21 @@ object PlanBuilder {
             }
         }
 
-        val evaluationOrder = UnweightedGraph(graphNodes.values, edges).topologicalSort().map { it.value }
+        // Usually a DAG, and one pass suffices. A module whose nodes depend on each other only at node
+        // granularity (a child instance is one node here, though its ports need not all be combinationally
+        // connected) gets its strongly connected groups, in order, each to be iterated to a fixpoint.
+        val graph = UnweightedGraph(graphNodes.values, edges)
+        val sourceOrder: Map<Node, Int> = orderedNodes.withIndex().associate { (index, node) -> node to index }
+        val evaluationGroups = runCatching { graph.topologicalSort().map { listOf(it.value) } }.getOrElse {
+            graph.condenseToDag().topologicalSort().map { scc ->
+                val members = scc.value.members.map { it.value }.sortedBy { sourceOrder.getValue(it) }
+                // Only a child instance can make a cycle that isn't real; among gates and wires it is one.
+                if (members.size > 1 && members.none { it is ModuleInvocationNode }) {
+                    throw IllegalArgumentException("Graph contains cycles: a combinational loop through ${members.map { it.name() }}")
+                }
+                members
+            }
+        }
 
         // Every OutputWire in the module (including register outputs, excluded above only from the
         // ordering graph) gets a dense storage slot; every InputWire resolves lazily to its driver's slot.
@@ -51,7 +66,7 @@ object PlanBuilder {
             outputWireIndex = outputWireIndex,
             outputWireCount = allOutputWires.size,
             inputWireSource = inputWireSource,
-            evaluationOrder = evaluationOrder,
+            evaluationGroups = evaluationGroups,
             registerNodes = registerNodes,
         )
     }

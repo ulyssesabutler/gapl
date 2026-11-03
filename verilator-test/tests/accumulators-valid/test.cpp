@@ -50,6 +50,7 @@ static bool run(unsigned seed) {
 
     top->reset = 1;
     top->enable = 1;
+    top->island__024__024enable = 1;    // the top level is never frozen
     top->i__024__024valid = 0;
     tick(top);
     top->reset = 0;

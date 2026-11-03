@@ -33,6 +33,7 @@ class StandingValidTest {
             val expected = values.map { total = (total + it) and 0xFFFF; total }
 
             val sim = StandingValidSimulator(gaplSource())
+            sim.islandEnable = listOf(true)                      // the top level is never frozen
             val got = mutableListOf<Int>()
             var index = 0
             while (index < values.size) {

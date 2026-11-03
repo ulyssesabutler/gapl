@@ -122,7 +122,8 @@ class CombinatorDiagnosticsTest {
                 i => standing_scan(word, word, word, plain_step(), zero()) => o;
             }
         """.trimIndent(), "f")
-        assertEquals(listOf("i", "i$\$valid"), module.getInputNodes().map { it.name() })
+        // No last; and, holding state under @valid, the freeze input (3c.3).
+        assertEquals(listOf("i", "i$\$valid", "island$\$enable"), module.getInputNodes().map { it.name() })
         assertEquals(1, accumulators(module).size)
     }
 

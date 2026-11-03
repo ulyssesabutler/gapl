@@ -44,6 +44,7 @@ class AccumulatorsValidTest {
         val checks = packets.map { p -> p.fold(0) { a, v -> rotl1(a) xor v } }
 
         val sim = AccumulatorsValidSimulator(gaplSource())
+        sim.islandEnable = listOf(true)                          // the top level is never frozen
         val gotSums = mutableListOf<Beat>()
         val gotChecks = mutableListOf<Int>()
 

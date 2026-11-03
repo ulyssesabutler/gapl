@@ -50,9 +50,33 @@ class ModuleInstance(
         wireValues[plan.outputWireIndex.getValue(wire)] = value
     }
 
-    /** One combinational settle pass: evaluate every non-register node in topological order. */
+    /**
+     * One combinational settle: evaluate every non-register node in order. A group of mutually dependent nodes
+     * (see ModulePlan.evaluationGroups) is re-evaluated until a whole pass changes none of its outputs - at least
+     * twice, so every member, child instances included, has finally been evaluated with settled inputs.
+     */
     fun settle() {
-        for (node in plan.evaluationOrder) {
+        for (group in plan.evaluationGroups) {
+            if (group.size == 1) {
+                evaluate(group.single())
+                continue
+            }
+            val outputs = group.flatMap { it.outputWires() }
+            var passes = 0
+            do {
+                val before = outputs.map { read(it) }
+                group.forEach(::evaluate)
+                passes++
+                val changed = outputs.map { read(it) } != before
+                check(passes <= group.size + 2) {
+                    "simulation did not settle in ${module.invocation.gaplFunctionName}: " +
+                        "${group.map { it.name() }} oscillate - a combinational loop the analyzer missed"
+                }
+            } while (changed || passes < 2)
+        }
+    }
+
+    private fun evaluate(node: com.uabutler.netlistir.netlist.Node) {
             when (node) {
                 is PredefinedFunctionNode -> {
                     val outputs = PredefinedFunctionEvaluator.evaluate(node) { read(it) }
@@ -82,7 +106,6 @@ class ModuleInstance(
 
                 else -> {}
             }
-        }
     }
 
     /**

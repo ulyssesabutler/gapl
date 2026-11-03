@@ -171,6 +171,10 @@ class NodeBuilder(
 
     private var diagnosticsBeforeBuild = 0
 
+    // HandshakePorts.ENABLE, for a @valid function holding state: gates every accumulator's fire here, and is
+    // passed to every stateful @valid callee.
+    private var enable: OutputWire? = null
+
     // `lasts` holds a channel's `last` flags by depth (one per stream level; empty if none), wired along
     // exactly valid's path. A sink's `lasts[d]` are the wires driven by its source's depth-d flag.
     private class ChannelSource(val description: String, val span: SourceSpan, val valid: OutputWire, val ready: InputWire?, val lasts: List<OutputWire> = emptyList())
@@ -252,6 +256,9 @@ class NodeBuilder(
         val outputLasts = outputAstNodes.associate { node ->
             val name = node.identifier.value
             name to (0 until lastCounts.getValue(name)).map { outputPort(HandshakePorts.last(name, it), node.span) }
+        }
+        if (programContext.needsEnable(functionName)) {
+            enable = inputPort(HandshakePorts.ENABLE, functionDefinitionAstNode.span).outputWires().single()
         }
         val outputReadys = if (readyValid) outputAstNodes.associate { it.identifier.value to inputPort(HandshakePorts.ready(it.identifier.value), it.span) } else emptyMap()
         val inputReadys = if (readyValid) inputAstNodes.associate { it.identifier.value to outputPort(HandshakePorts.ready(it.identifier.value), it.span) } else emptyMap()
@@ -364,7 +371,8 @@ class NodeBuilder(
         val valid = delay.outputWires().single()
         val relays = lastRelays(island.lastCount, island.span)
         val hooks = island.accumulator
-        hooks?.let { module.connect(it.fire, valid) }                  // no stalls: every valid beat fires
+        // No stalls, so every valid beat fires - unless this function is frozen (an island in @ready_valid).
+        hooks?.let { module.connect(it.fire, enable?.let { frozen -> andGate(valid, frozen, island.span) } ?: valid) }
         val outValid = hooks?.producedWhen?.let { andGate(valid, it, island.span) } ?: valid
         val outLasts = relays.map { it.second }.ifEmpty { hooks?.lastSources.orEmpty() }
         island.outputs.forEach { channelSources[it] = ChannelSource(describe(it), island.span, outValid, ready = null, lasts = outLasts) }
@@ -393,6 +401,8 @@ class NodeBuilder(
         val control = createHandshakeNode(function, island.span)
         val relays = lastRelays(island.lastCount, island.span)
         hooks?.let { module.connect(it.fire, outputBit(control, function.inReady(0))) }    // in_ready is fire
+        // Coercion C freezes the callee: its state advances only on beats this island accepts.
+        island.calleeValids?.get(HandshakePorts.ENABLE)?.let { module.connect(it.wires().single() as InputWire, outputBit(control, function.inReady(0))) }
 
         island.inputs.forEachIndexed { i, input ->
             val calleeValid = island.calleeValids?.get(HandshakePorts.valid(input.identifier))?.wires()?.single()
@@ -1157,6 +1167,12 @@ class NodeBuilder(
             PredefinedFunctionNames.from(calleeName) == PredefinedFunctionNames.FORK_LAZY ->
                 lazyForks += LazyFork(inputs.single(), outputs, callSiteSpan, lastCount = forkDatatype(invocation)?.lastCount ?: 0)
             else -> {
+                handshake[HandshakePorts.ENABLE]?.let { calleeEnable ->
+                    val own = enable ?: throw IllegalStateException(
+                        "'$functionName' calls stateful '$calleeName' but has no enable - ProgramContext.needsEnable disagrees, a compiler bug"
+                    )
+                    module.connect(calleeEnable.wires().single() as InputWire, own)
+                }
                 inputs.forEach { group ->
                     channelSinks += ChannelSink(
                         groups = listOf(group),

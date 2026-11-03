@@ -19,7 +19,16 @@ class ModulePlan(
     val outputWireCount: Int,
     /** Every [InputWire] in the module maps to the [outputWireIndex] slot of the wire driving it. */
     val inputWireSource: Map<InputWire, Int>,
-    /** Topological order of non-register body nodes for one settle() pass. */
-    val evaluationOrder: List<Node>,
+    /**
+     * Non-register body nodes in evaluation order, grouped. A group of one is evaluated once. A larger group is
+     * a set of nodes that depend on each other at node granularity without a bit-level combinational loop -
+     * e.g. a coercion-C island's control and its callee, whose freeze input depends on the control while the
+     * control depends on the callee's output valid (type-system.md §1, 3c.3). Such a group is iterated to a
+     * fixpoint; the analyzer's combinational-loop check guarantees one exists.
+     */
+    val evaluationGroups: List<List<Node>>,
     val registerNodes: List<PredefinedFunctionNode>,
-)
+) {
+    /** Every non-register body node, in evaluation order. */
+    val evaluationOrder: List<Node> get() = evaluationGroups.flatten()
+}

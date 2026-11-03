@@ -179,6 +179,53 @@ class MapLifecyclesDiagnosticsTest {
         """.trimIndent())
     }
 
+    // ---- the freeze input (3c.3): stateful @valid functions get `island$$enable` ----
+
+    private fun driverNodeOf(module: MutableModule, wire: InputWire): com.uabutler.netlistir.netlist.Node {
+        var current = wire
+        while (true) {
+            val source = module.getConnectionForInputWireOrNull(current)!!.source
+            val node = source.parentWireVector.parentGroup.parentNode
+            if (node !is PassThroughNode) return node
+            current = node.inputWires()[node.outputWires().indexOf(source)]
+        }
+    }
+
+    private fun calleeEnable(module: MutableModule): InputWire = module.getBodyNodes()
+        .filterIsInstance<com.uabutler.netlistir.netlist.ModuleInvocationNode>().single()
+        .inputWireVectorGroups.single { it.identifier == "island$\$enable" }.wires().single() as InputWire
+
+    @Test
+    fun `only a @valid function that holds state gets the freeze input`() {
+        val stateless = build("""
+            $types
+            @valid function f() i: stream(word) => o: stream(word) { i => map(stream(word), word, inc()) => o; }
+        """.trimIndent(), "f")
+        assertEquals(listOf("i", "i$\$valid", "i$\$last"), stateless.getInputNodes().map { it.name() })
+
+        // Holding state through a callee counts: per_packet folds.
+        val transitive = build("""
+            $types
+            @valid function f() i: stream(word) => o: word { i => per_packet() => o; }
+        """.trimIndent(), "f")
+        assertEquals("island$\$enable", transitive.getInputNodes().last().name())
+        assertEquals("island$\$enable", driverNodeOf(transitive, calleeEnable(transitive)).name())
+    }
+
+    @Test
+    fun `under coercion C the callee's freeze input is the island's fire`() {
+        val module = build("""
+            $types
+            @ready_valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), per_packet()@ready_valid) => o;
+            }
+        """.trimIndent(), "f")
+        val driver = driverNodeOf(module, calleeEnable(module))
+        assertIs<com.uabutler.netlistir.util.IslandControlFunction>((driver as com.uabutler.netlistir.netlist.PredefinedFunctionNode).predefinedFunction)
+        // A @ready_valid function never has the input: its accumulators take fire from their own control.
+        assertEquals(false, module.getInputNodes().any { it.name() == "island$\$enable" })
+    }
+
     // ---- shapes ----
 
     @Test
