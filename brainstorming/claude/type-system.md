@@ -464,6 +464,24 @@ can come later, and **`register` retirement waits until all four are rewritten**
   with `a`'s long clear. The real rule — a flag is set only where the datatype lets a lifecycle at that
   depth end — needs the position, i.e. 3d's stage tracker, which is also where §4's early `last` (a
   truncated lifecycle) is handled.
+- **What the compiler builds: one new primitive, the accumulator.** `AccumulatorFunction(S)` holds the state
+  register and a one-bit `in_lifecycle` flag; inputs `init`, `next`, `fire`, `last`, output `current =
+  in_lifecycle ? state : init`; on `fire` it stores `next` and sets `in_lifecycle` to `!last`. First-class
+  like 2c's handshake primitives — never retimed, expanded by `HandshakeLowering` into a register, a mux and
+  the flag, so `simengine` and Verilog emission see only gates. The reset is **on the read side** (select
+  `init` at the mux) rather than writing `init` back at a lifecycle's end, so every register resets to zero:
+  writing it back would need a register whose reset value is the `init` function, evaluated at compile time.
+  Its only combinational path is `init → current`, declared through `PredefinedFunction.combinationalPaths`;
+  all-to-all would invent the loop current → step → next → accumulator → current.
+- **The combinators are islands with an accumulator attached.** `scan` is an island over the step, as 3b's
+  `map` is; `fire` is the island's (`valid` under `@valid`, `valid && ready` under `@ready_valid`), and the
+  step receives `last(T)` built from the data and the channel's own `last`. `fold` is the same with output
+  only on the last beat: `valid_out = fire && last` under `@valid`; under `@ready_valid` it reuses coercion C's
+  "did the callee produce an output" input of `IslandControlFunction`, wired to `last`, so a non-last beat is
+  consumed with no output and the last waits for the output's `ready` — no new control primitive.
+  `standing_scan` is `scan` with `last` tied low: `init` is used once, on the first beat after reset.
+- **No per-channel "first beat" tracker in 3c.** Each accumulator's `in_lifecycle` is its own; a shared
+  per-channel tracker starts paying for itself with 3d's `seq` stages.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
