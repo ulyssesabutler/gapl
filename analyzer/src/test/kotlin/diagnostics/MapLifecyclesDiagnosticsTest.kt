@@ -1,0 +1,209 @@
+package diagnostics
+
+import com.uabutler.Analyzer
+import com.uabutler.diagnostics.BuilderDiagnosticKind
+import com.uabutler.netlistir.netlist.InputWire
+import com.uabutler.netlistir.netlist.MutableModule
+import com.uabutler.netlistir.netlist.PassThroughNode
+import com.uabutler.util.Logger
+import diagnostics.AnalyzerDiagnosticsTestUtil.compileFullExpectingDiagnostics
+import diagnostics.AnalyzerDiagnosticsTestUtil.defaultOptions
+import org.junit.jupiter.api.BeforeEach
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+
+/**
+ * Stage 3c.3 (type-system.md §1, 3c design): map_lifecycles(D, F) lifts F over D's inner lifecycles. These cover
+ * where each `last` flag comes from (the outer one routed around F, F's own shifted down a depth), the coercion
+ * mark on the argument, and what is rejected. Behaviour is covered by the `nested-streams` fixtures.
+ */
+class MapLifecyclesDiagnosticsTest {
+
+    @BeforeEach
+    fun `setup logger`() {
+        Logger.setLevel(Logger.Level.WARN)
+    }
+
+    private val withStdLib = defaultOptions.copy(includeStdLib = true)
+
+    private val types = """
+        interface word wire[16]
+
+        function sum_step() b: last(word), s: word => o: word, next: word {
+            b.value, s => add(16) => declare t: word;
+            t => next;
+            t => o;
+        }
+
+        function fold_step() b: word, a: word => o: word {
+            b, a => bitwise_xor(16) => o;
+        }
+
+        function inc() i: word => o: word {
+            i, literal(16, 1) => add(16) => o;
+        }
+
+        function zero() null => o: word {
+            literal(16, 0) => o;
+        }
+
+        @valid function per_packet() i: stream(word) => o: word {
+            i => fold(word, word, fold_step(), zero()) => o;
+        }
+    """.trimIndent()
+
+    private fun build(gapl: String, function: String): MutableModule {
+        val result = Analyzer.analyzeFull(gapl, withStdLib)
+        assertEquals(emptyList(), result.diagnostics.map { it.message })
+        return result.modules!!.single { it.invocation.gaplFunctionName == function }
+    }
+
+    private inline fun <reified T> singleError(gapl: String): T {
+        val diagnostics = compileFullExpectingDiagnostics(gapl, withStdLib)
+        assertEquals(1, diagnostics.size, diagnostics.joinToString { it.message })
+        return assertIs<T>(diagnostics.single().kind)
+    }
+
+    private fun driverOfOutput(module: MutableModule, port: String): String {
+        var current = module.getOutputNode(port).inputWires().single() as InputWire
+        while (true) {
+            val source = module.getConnectionForInputWireOrNull(current)!!.source
+            val node = source.parentWireVector.parentGroup.parentNode
+            if (node !is PassThroughNode) return node.name()
+            current = node.inputWires()[node.outputWires().indexOf(source)]
+        }
+    }
+
+    // ---- flags ----
+
+    @Test
+    fun `a scan lifted over a bounded outer stream keeps both flags at their depths`() {
+        val module = build("""
+            $types
+            @valid function f() i: stream(stream(word)) => o: stream(stream(word)) {
+                i => map_lifecycles(stream(stream(word)), scan(word, word, word, sum_step(), zero())) => o;
+            }
+        """.trimIndent(), "f")
+        assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))       // routed around the scan
+        assertEquals("i$\$last1", driverOfOutput(module, "o$\$last1"))     // the scan's own, one depth down
+    }
+
+    @Test
+    fun `a fold lifted over a stream emits one value per inner lifecycle, carrying the outer flag`() {
+        val module = build("""
+            $types
+            @valid function f() i: stream(stream(word)) => o: stream(word) {
+                i => map_lifecycles(stream(stream(word)), fold(word, word, fold_step(), zero())) => o;
+            }
+        """.trimIndent(), "f")
+        assertEquals(listOf("o", "o$\$valid", "o$\$last"), module.getOutputNodes().map { it.name() })
+        assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))
+    }
+
+    @Test
+    fun `over an infinite outer there is no outer flag`() {
+        val module = build("""
+            $types
+            @valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), fold(word, word, fold_step(), zero())) => o;
+            }
+        """.trimIndent(), "f")
+        assertEquals(listOf("o", "o$\$valid"), module.getOutputNodes().map { it.name() })
+    }
+
+    @Test
+    fun `lifts nest, each adding one depth`() {
+        val module = build("""
+            $types
+            @valid function f() i: stream(stream(stream(word))) => o: stream(stream(stream(word))) {
+                i => map_lifecycles(stream(stream(stream(word))),
+                        map_lifecycles(stream(stream(word)), scan(word, word, word, sum_step(), zero()))) => o;
+            }
+        """.trimIndent(), "f")
+        assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))
+        assertEquals("i$\$last1", driverOfOutput(module, "o$\$last1"))
+        assertEquals("i$\$last2", driverOfOutput(module, "o$\$last2"))
+    }
+
+    // ---- coercion marks ----
+
+    @Test
+    fun `lifting a function of a lower protocol needs the mark on the argument, and only then`() {
+        build("""
+            $types
+            @ready_valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), per_packet()@ready_valid) => o;
+            }
+        """.trimIndent(), "f")
+        singleError<BuilderDiagnosticKind.MissingCoercion>("""
+            $types
+            @ready_valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), per_packet()) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.UnnecessaryCoercion>("""
+            $types
+            @valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), per_packet()@valid) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
+    fun `a mark belongs on the argument, and only map_lifecycles' argument`() {
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), per_packet())@valid => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.MisplacedCoercion>("""
+            $types
+            @valid function f() i: stream(word) => o: stream(word) {
+                i => map(stream(word), word, inc()@valid) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
+    fun `a higher protocol cannot be lifted into a lower one`() {
+        singleError<BuilderDiagnosticKind.IllegalProtocolCall>("""
+            $types
+            @ready_valid function rv() i: stream(word) => o: word {
+                i => fold(word, word, fold_step(), zero()) => o;
+            }
+            @valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), rv()) => o;
+            }
+        """.trimIndent())
+    }
+
+    // ---- shapes ----
+
+    @Test
+    fun `D must be stream or infinite, and F must take exactly D's inner lifecycle on one channel`() {
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() i: repeat(word, 2) => o: repeat(word, 2) {
+                i => map_lifecycles(repeat(word, 2), per_packet()) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() i: infinite(stream(stream(word))) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(stream(word))), per_packet()) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @ready_valid function two() a: stream(word), b: word => o: word, p: word {
+                a => fold(word, word, fold_step(), zero()) => o;
+                b => p;
+            }
+            @ready_valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), two()) => o;
+            }
+        """.trimIndent())
+    }
+}

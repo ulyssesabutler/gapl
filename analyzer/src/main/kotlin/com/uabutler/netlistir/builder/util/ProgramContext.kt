@@ -432,8 +432,16 @@ class ProgramContext(program: ProgramNode) {
         fun invalid(reason: String): Nothing =
             throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidViewConversion(functionName, reason), node.span)
 
-        // Function-typed parameters are @pure (type-system.md §5), so only @pure functions may be passed.
+        // Function-typed parameters are @pure (type-system.md §5), so only @pure functions may be passed - except
+        // map_lifecycles' F, which may have any protocol at or below the caller's, and is the only argument a
+        // coercion mark may sit on (type-system.md §1, 3c design).
+        val liftsAFunction = functionName == PredefinedFunctionNames.MAP_LIFECYCLES.gaplName
         node.genericParameters.filterIsInstance<FunctionInstantiationGenericParameterValueNode>().forEach { argument ->
+            val mark = argument.instantiation.coercion
+            if (mark != null && !liftsAFunction) {
+                throw BuilderDiagnosticException(BuilderDiagnosticKind.MisplacedCoercion(functionName), mark.span)
+            }
+            if (liftsAFunction) return@forEach
             val argumentName = argument.instantiation.definitionIdentifier.value
             val argumentProtocol = protocolOf(argumentName)
             if (argumentProtocol != Protocol.PURE) {
@@ -483,6 +491,19 @@ class ProgramContext(program: ProgramNode) {
                 if (datatype != null) {
                     return Module.Invocation(functionName, listOf(structure), listOf(IntegerParameterValue(count), DatatypeParameterValue(datatype)))
                 }
+            }
+            PredefinedFunctionNames.MAP_LIFECYCLES -> {
+                // map_lifecycles(D, F): F applied to each inner lifecycle of D (type-system.md §1, 3c design).
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected map_lifecycles(D, F): a datatype and a function of its inner lifecycles"
+                if (interfaces.isNotEmpty() || parameterValues.size != 2) invalidCall(usage)
+                val datatype = (parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
+                val lifted = parameterValues[1] as? FunctionInstantiationParameterValue ?: invalidCall(usage)
+                if (datatype !is Datatype.Stream && datatype !is Datatype.Infinite) {
+                    invalidCall("D must be stream(X) or infinite(X), but it is ${datatype.describe()}")
+                }
+                return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(datatype), lifted))
             }
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN -> {
                 // scan(T, S, U, step, init), standing_scan(T, S, U, step, init), fold(T, A, step, init): the type

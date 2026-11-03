@@ -197,6 +197,11 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
             "(a seq arrives in stage 3d)"
     }
 
+    data class MisplacedCoercion(val functionName: String) : BuilderDiagnosticKind {
+        override val message get() =
+            "A coercion mark on a function argument applies only to map_lifecycles, not to '$functionName'"
+    }
+
     data class InvalidCombinatorCall(val combinator: String, val reason: String) : BuilderDiagnosticKind {
         override val message get() = "Invalid use of '$combinator': $reason"
     }

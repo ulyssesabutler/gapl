@@ -1,0 +1,28 @@
+interface word wire[16]
+
+// Running sum within a group; the group's last beat is inverted, so the inner `last` reaching the step shows.
+function sum_step() b: last(word), s: word => o: word, next: word {
+    b.value, s => add(16) => declare t: word;
+    t => next;
+    t => bitwise_not(16) => declare inverted: word;
+    b.last, inverted, t => if_else(word) => o;
+}
+
+// Order-sensitive reduction: rotate the accumulator left by one, then xor in the beat.
+function mix_step() b: word, a: word => o: word {
+    declare rotated: word;
+    a[0:14] => rotated[1:15];
+    a[15] => rotated[0];
+    rotated, b => bitwise_xor(16) => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+// Stage 3c.3: packets of groups of words. A scan lifted over the groups resets at each group and keeps both
+// `last` flags; a fold lifted over them emits one value per group, carrying the packet's flag.
+@valid function test() i: stream(stream(word)) => sums: stream(stream(word)), checks: stream(word) {
+    i => map_lifecycles(stream(stream(word)), scan(word, word, word, sum_step(), zero())) => sums;
+    i => map_lifecycles(stream(stream(word)), fold(word, word, mix_step(), zero())) => checks;
+}

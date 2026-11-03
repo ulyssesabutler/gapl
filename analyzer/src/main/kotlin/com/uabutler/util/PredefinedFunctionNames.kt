@@ -43,6 +43,7 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     SCAN("scan"),
     FOLD("fold"),
     STANDING_SCAN("standing_scan"),
+    MAP_LIFECYCLES("map_lifecycles"),
     ;
 
     companion object {

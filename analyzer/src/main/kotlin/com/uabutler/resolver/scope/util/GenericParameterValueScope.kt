@@ -57,15 +57,28 @@ class GenericParameterValueScope(
         val parameterValues = genericParameterValues.mapIndexed { index, value ->
             // A bare interface passed to a `datatype` parameter is a datatype (`single` of it), not an interface.
             val datatype = value.datatypeExpression()
-            if (expectedKinds.getOrNull(index) is CSTParser.DatatypeParameterDefinitionTypeContext && datatype != null) {
+            val resolved = if (expectedKinds.getOrNull(index) is CSTParser.DatatypeParameterDefinitionTypeContext && datatype != null) {
                 DatatypeGenericParameterValueNode(SourceSpan.of(datatype), DatatypeExpressionScope(parentScope, datatype).ast()).toParameterValue()
             } else {
                 singleParameter(value)
             }
+            withCoercion(resolved, value.protocolAnnotation())
         }
         val interfaces = parameterValues.mapNotNull { it.singleInterface }
         val parameters = parameterValues.mapNotNull { it.singleParameter }
         return ParameterValues(interfaces, parameters)
+    }
+
+    // A coercion mark on an argument only means something on a function instantiation.
+    private fun withCoercion(value: ParameterValue, annotation: CSTParser.ProtocolAnnotationContext?): ParameterValue {
+        if (annotation == null) return value
+        val coercion = ProtocolAnnotationScope(parentScope, annotation).ast() ?: return value
+        val argument = value.singleParameter
+        if (argument is FunctionInstantiationGenericParameterValueNode) {
+            return argument.copy(instantiation = argument.instantiation.copy(coercion = coercion)).toParameterValue()
+        }
+        diagnostics.reportError(ResolverDiagnosticKind.ProtocolAnnotationOnNonCall, coercion.span)
+        return ErrorGenericParameterValueNode(coercion.span, "protocol annotation on something other than a call").toParameterValue()
     }
 
     private data class ParameterValue(

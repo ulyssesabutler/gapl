@@ -1,5 +1,7 @@
 package com.uabutler.netlistir.builder
 
+import com.uabutler.ast.node.FunctionInstantiationGenericParameterValueNode
+import com.uabutler.ast.node.InstantiationNode
 import com.uabutler.ast.node.ProtocolAnnotationNode
 import com.uabutler.ast.node.functions.FunctionDefinitionNode
 import com.uabutler.ast.node.functions.circuits.*
@@ -215,6 +217,14 @@ class NodeBuilder(
     private val channelIslands = mutableListOf<ChannelIsland>()
 
     // fork_lazy calls: the input group and the branch groups.
+    /*
+     * A map_lifecycles call, applied once the body's channels exist (wireChannels): F's input sink and output
+     * sources were built with F's own `last` flags, so each gets the outer flags prepended - the input's depth 0
+     * goes into `outerFlags`' relays and comes out as depth 0 of every output (type-system.md §1, 3c design).
+     */
+    private class Lift(val input: InputWireVectorGroup, val outputs: List<OutputWireVectorGroup>, val outerFlags: List<Pair<InputWire, OutputWire>>)
+    private val lifts = mutableListOf<Lift>()
+
     private class LazyFork(val input: InputWireVectorGroup, val branches: List<OutputWireVectorGroup>, val span: SourceSpan, val lastCount: Int)
     private val lazyForks = mutableListOf<LazyFork>()
 
@@ -283,6 +293,20 @@ class NodeBuilder(
             channelSinks += ChannelSink(listOf(fork.input), listOf(inputBit(control, 0)), outputBit(control, 0), "the input of fork_lazy", relays.map { listOf(it.first) })
             fork.branches.forEachIndexed { k, branch ->
                 channelSources[branch] = ChannelSource(describe(branch), fork.span, outputBit(control, 1 + k), inputBit(control, 1 + k), relays.map { it.second })
+            }
+        }
+
+        // In call order, so an inner lift's flag lands inside an outer one's.
+        lifts.forEach { lift ->
+            val outerIn = lift.outerFlags.map { listOf(it.first) }
+            val outerOut = lift.outerFlags.map { it.second }
+            channelSinks.replaceAll { sink ->
+                if (lift.input in sink.groups) ChannelSink(sink.groups, sink.valids, sink.ready, sink.description, outerIn + sink.lasts) else sink
+            }
+            lift.outputs.forEach { output ->
+                channelSources[output]?.let { source ->
+                    channelSources[output] = ChannelSource(source.description, source.span, source.valid, source.ready, outerOut + source.lasts)
+                }
             }
         }
 
@@ -881,7 +905,8 @@ class NodeBuilder(
                     parameterValuesContext = parameterValuesContext,
                 )
 
-                invokeFunction(nodeExpression.identifier.value, instantiationData, nodeExpression.span, nodeExpression.instantiation.coercion)
+                invokeFunction(nodeExpression.identifier.value, instantiationData, nodeExpression.span, nodeExpression.instantiation.coercion,
+                    argumentCoercion(nodeExpression.instantiation))
             }
 
             is DeclaredGenericFunctionCircuitExpressionNode -> {
@@ -906,7 +931,8 @@ class NodeBuilder(
                     parameterValuesContext = parameterValuesContext,
                 )
 
-                invokeFunction(AnonymousIdentifierGenerator.genIdentifier(), instantiationData, nodeExpression.span, nodeExpression.instantiation.coercion)
+                invokeFunction(AnonymousIdentifierGenerator.genIdentifier(), instantiationData, nodeExpression.span, nodeExpression.instantiation.coercion,
+                    argumentCoercion(nodeExpression.instantiation))
             }
 
             is AnonymousGenericFunctionCircuitExpressionNode -> {
@@ -1058,16 +1084,25 @@ class NodeBuilder(
     private val loweredCallInputs = mutableSetOf<Node>()
     private val loweredCallOutputs = mutableSetOf<Node>()
 
+    // The coercion mark on a call's function argument, if any - only map_lifecycles accepts one (ProgramContext
+    // rejects it anywhere else), and map_lifecycles has exactly one function argument.
+    private fun argumentCoercion(instantiation: InstantiationNode): ProtocolAnnotationNode? =
+        instantiation.genericParameters.filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
+            .firstNotNullOfOrNull { it.instantiation.coercion }
+
     private fun invokeFunction(
         invocationName: String,
         invocation: Module.Invocation,
         callSiteSpan: SourceSpan,
         coercion: ProtocolAnnotationNode?,
+        argumentCoercion: ProtocolAnnotationNode? = null,
     ): IOGroups {
         when (PredefinedFunctionNames.from(invocation.gaplFunctionName)) {
             PredefinedFunctionNames.MAP -> return lowerMap(invocationName, invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN ->
                 return lowerAccumulating(invocationName, invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.MAP_LIFECYCLES ->
+                return lowerMapLifecycles(invocationName, invocation, callSiteSpan, coercion, argumentCoercion)
             else -> {}
         }
         val isIsland = validateCallProtocol(invocation, callSiteSpan, coercion)
@@ -1246,6 +1281,53 @@ class NodeBuilder(
         islands += op to callSiteSpan
         channelIslands += ChannelIsland(inputs, outputs, callSiteSpan, lastCount = input.lastCount)
         return IOGroups.fromWireVectorGroups(inputs = inputs, outputs = outputs)
+    }
+
+    /*
+     * map_lifecycles(D, F): F applied to each inner lifecycle of D. F is invoked as any call would be - a user
+     * function, a combinator, an island - and builds all the hardware; the lift only relabels its ports'
+     * datatypes and routes D's outer `last` around it (a wire: nothing in a protocol'd body has latency before
+     * 2d). Its coercion, if F's protocol is below the caller's, is the mark on the argument.
+     */
+    private fun lowerMapLifecycles(
+        invocationName: String,
+        invocation: Module.Invocation,
+        callSiteSpan: SourceSpan,
+        coercion: ProtocolAnnotationNode?,
+        argumentCoercion: ProtocolAnnotationNode?,
+    ): IOGroups {
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("map_lifecycles", reason), callSiteSpan)
+
+        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - map_lifecycles needs a @valid or @ready_valid caller")
+        if (coercion != null) invalid("map_lifecycles takes its caller's protocol; a coercion goes on its function argument")
+
+        val outer = (invocation.parameters[0] as DatatypeParameterValue).value
+        val lifted = (invocation.parameters[1] as FunctionInstantiationParameterValue).value
+        val inner = when (outer) {
+            is Datatype.Stream -> outer.inner
+            is Datatype.Infinite -> outer.inner
+            else -> throw IllegalStateException("map_lifecycles over ${outer.describe()} - ProgramContext rules this out")
+        }
+        fun wrap(datatype: Datatype) = if (outer is Datatype.Stream) Datatype.Stream(datatype) else Datatype.Infinite(datatype)
+
+        val groups = invokeFunction(invocationName, lifted, callSiteSpan, argumentCoercion)
+        val inputs = groups.inputs.map { it.sourceGroup as InputWireVectorGroup }
+        val outputs = groups.outputs.map { it.sourceGroup as OutputWireVectorGroup }
+        if (inputs.size != 1) {
+            invalid("'${lifted.gaplFunctionName}' must take exactly one input channel, but takes ${inputs.size}")
+        }
+
+        fun datatypeOf(group: WireVectorGroup<*>) = groupDatatypes[group] ?: Datatype.Beat(group.gaplStructure, null, "a single beat")
+        val takes = datatypeOf(inputs.single())
+        if (takes != inner) {
+            invalid("'${lifted.gaplFunctionName}' takes ${takes.describe()}, but the lifecycles inside ${outer.describe()} are ${inner.describe()}")
+        }
+
+        groupDatatypes[inputs.single()] = outer
+        outputs.forEach { groupDatatypes[it] = wrap(datatypeOf(it)) }
+        lifts += Lift(inputs.single(), outputs, outerFlags = if (outer is Datatype.Stream) listOf(bitRelay(callSiteSpan)) else emptyList())
+        return groups
     }
 
     /*

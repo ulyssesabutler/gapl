@@ -123,8 +123,9 @@ circuitNodeExpression:
 parameterValues: ParenL (parameterValue Comma)* parameterValue? ParenR;
 
 // A generic argument: a value or type (a datatype expression covers both), or - for built-in combinators
-// only - a lambda whose parameters the caller names (type-system.md §6, "Stage-generic functions").
-parameterValue: lambda | datatypeExpression;
+// only - a lambda whose parameters the caller names (type-system.md §6, "Stage-generic functions"). A function
+// argument may carry a coercion mark (`map_lifecycles(D, f()@ready_valid)`, type-system.md §1, 3c design).
+parameterValue: lambda | datatypeExpression protocolAnnotation?;
 lambda: CurlyL Id (Comma Id)* Arrow body=expression CurlyR;
 
 // TODO: Support null
