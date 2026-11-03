@@ -482,6 +482,24 @@ can come later, and **`register` retirement waits until all four are rewritten**
   `standing_scan` is `scan` with `last` tied low: `init` is used once, on the first beat after reset.
 - **No per-channel "first beat" tracker in 3c.** Each accumulator's `in_lifecycle` is its own; a shared
   per-channel tracker starts paying for itself with 3d's `seq` stages.
+- **`map_lifecycles(D, F)` rules.**
+  - *A coercion is marked on the argument* when `F`'s protocol is below the caller's —
+    `map_lifecycles(frames, cms_frame()@ready_valid)` — exactly as at any call site (aspirational ISSUE 29).
+    Implicit was the alternative, on `map`'s precedent; rejected because `map`'s `op` is always `@pure`, so
+    `map` is always an island and the name says so, whereas whether lifting forms an island depends on `F`'s
+    declared protocol, invisible at the call. Marking also shows where a callee gets frozen, which matters for
+    callees with time-based state (aspirational ISSUE 49). Needs a small grammar extension: a coercion mark on
+    a function instantiation in generic-argument position. Under the eventual `map` overload this stays
+    coherent: `map(op)` never takes a mark, `map(f()@ready_valid)` shows the freeze exactly when there is one.
+  - *`F` takes exactly one input channel* in 3c; several would be per-lifecycle channels joining inside `F`,
+    which waits for §10 item 25. Any number of outputs, each given the outer flags.
+  - *The outer flags are a wire because nothing in a protocol'd body has latency in 3c* — a direct
+    `register` there is a `@pure` call, hence an island, which 2b's check requires to be register-free, and
+    every 3c combinator emits in the cycle it consumes. So the output beat ending `F`'s lifecycle appears
+    while the input beat ending it is still presented. 2d and `scan_with_tail` break the invariant; each then
+    needs the small queue recorded above.
+  - *`D` is `stream(X)` or `infinite(X)`* with `X` exactly `F`'s input datatype; the output wraps `F`'s output
+    datatype in the same constructor.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
