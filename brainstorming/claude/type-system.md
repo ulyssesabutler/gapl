@@ -604,6 +604,15 @@ of it under `./gradlew test`. Found along the way: `zeros(S)` is lowered to wiri
 `scan`/`fold` now accept it as an `init` specially. Regression: byte-identical except `aes/register-minimization`
 (488 registers); the two new applications also compile to Verilog.
 
+**3c complete (2026-11).** Every sub-step ran the full suite, every Verilator simulation and the byte-identical
+regression, so 3c.5 is this note. What 3c deliberately left for later, each recorded where it was decided:
+`scan_with_tail` (with MD5, and with it aspirational ISSUE 10's rule that rate-increasing combinators need
+`@ready_valid`); `repeat(T, n)` as a scan input; multi-cycle steps and `loop` (the planned lift, after 2d or when
+MD5 needs it); data seeds and joins (§10 item 25); and `register` retirement, which waits on migrating the full
+corpus listed above (CMS and regex now have scan/fold versions beside their originals). Next on the plan: 3d,
+`seq` and stage-generic functions — with aspirational ISSUES 4 (`scan_stages`' binding) and 44 (are `seq` stages
+headers, or is a parser a chain of realignments?) to settle first.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
