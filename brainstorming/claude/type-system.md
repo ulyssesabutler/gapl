@@ -671,6 +671,13 @@ headers, or is a parser a chain of realignments?) to settle first.
   connected and every channel consumed, under the existing rules: `i => scan(…) => o, discard(S);`. Every
   existing `scan` call gains `, discard(S)` (and `map_lifecycles(D, scan(…))`, which lifts both outputs,
   `discard(infinite(S))`); with type inference it becomes `discard()`.
+- **Frames that end early or run long are contract violations in 3d, not handled cases (2026-11-25).** The
+  target applications guarantee at least three beats per packet, so `ipv4_frame`'s `body` always arrives.
+  The stage tracker still returns to the first stage on any `last` (§4's resync rule: free, and already
+  decided), so a runt cannot desynchronise the tracker. Beyond that, a lifecycle ending before its final stage
+  — or running past a `seq` whose stages are all `single` — trips a simulation-time assertion, and the
+  hardware does whatever falls out: for `scan_stages`, a stranded seed, so later packets see stale state
+  until reset. The fixes, for when an application needs runts, are recorded with §10 item 19.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
@@ -3216,7 +3223,13 @@ Ordered roughly by how much they block.
     whether a consumer emits, drops, or flags its output is not. Lean: emit by default, flag via `choice`
     as opt-in, never drop. Also open: whether the compiler should warn when a `seq` consumer ignores
     truncation. See "`last` returns the FSM to its initial state" in §4, and `header-parser-sketch.md`
-    finding 4.
+    finding 4. *Still deferred (2026-11-25), as an assertion in 3d* (§1, "3d design"): the target
+    applications guarantee three or more beats. Worked out for when that changes: `map_stages` routes the
+    lifecycle's depth-0 `last` to the output of the stage that ended it (as `map_lifecycles` routes outer
+    flags), giving a truncated output; `scan_stages` records one bit — "this stage ended the lifecycle" —
+    beside each `s_end` and steers that `s_end` to `final` instead of to the next stage's seed, so exactly one
+    `final` leaves per lifecycle and no seed is stranded; a stream stage cut short has its own flag set too
+    (3d's flag well-formedness). A lifecycle running past an all-`single` `seq` would drop beats until `last`.
 20. **Byte and bit order of network fields.** *Deferred 2026-10, as beyond the scope of views.* AXI puts
     byte 0 at `tdata[7:0]`; network fields are most-significant-byte first. Two consequences: multi-byte
     fields read byte-swapped (`ethertype` `0x0800` as `0x0008`), and sub-byte fields sit in surprising
