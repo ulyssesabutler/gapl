@@ -29,6 +29,8 @@ import com.uabutler.netlistir.util.SubtractionFunction
 import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LazyForkFunction
 import com.uabutler.netlistir.util.AccumulatorFunction
+import com.uabutler.netlistir.util.SimulationAssertFunction
+import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 
 /**
@@ -116,7 +118,10 @@ object PredefinedFunctionEvaluator {
             is RegisterFunction, is IntegerRegisterFunction ->
                 error("register nodes are handled by ModuleInstance.latchRegisters(), never dispatched to eval")
 
-            is ValidDelayFunction, is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction ->
+            // Checked at the clock edge by ModuleInstance.latchRegisters(); it drives nothing.
+            is SimulationAssertFunction -> emptyList()
+
+            is ValidDelayFunction, is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction, is StageTrackerFunction ->
                 error("handshake primitives are expanded by HandshakeLowering in Engine.build, never dispatched to eval")
         }
     }

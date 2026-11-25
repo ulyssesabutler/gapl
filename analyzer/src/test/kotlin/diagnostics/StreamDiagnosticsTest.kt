@@ -258,14 +258,15 @@ class StreamDiagnosticsTest {
     }
 
     @Test
-    fun `a seq is not compiled yet`() {
-        singleBuilderError<BuilderDiagnosticKind.DatatypeNotYetCompiled>("""
+    fun `a seq channel passes through, carrying its flags`() {
+        val module = build("""
             $types
             datatype packet of beat seq { h: beat; body: stream(beat); }
             @valid function f() i: packet => o: packet {
                 i => o;
             }
-        """.trimIndent())
+        """.trimIndent(), "f")
+        assertEquals(listOf("i", "i$\$valid", "i$\$last"), module.getInputNodes().map { it.name() })
     }
 
     // ---- nested streams (3c.1): one flag per stream level, numbered by depth from the top ----

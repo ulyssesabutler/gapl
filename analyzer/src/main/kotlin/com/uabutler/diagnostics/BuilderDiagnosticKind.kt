@@ -191,12 +191,6 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
             "In function '$functionName', '$sourceName' ($sourceDatatype) cannot connect to '$targetName' ($targetDatatype)"
     }
 
-    data class DatatypeNotYetCompiled(val functionName: String, val portName: String, val datatype: String) : BuilderDiagnosticKind {
-        override val message get() =
-            "Port '$portName' of '$functionName' has datatype $datatype, which is checked but not yet compiled " +
-            "(a seq arrives in stage 3d)"
-    }
-
     data class MisplacedCoercion(val functionName: String) : BuilderDiagnosticKind {
         override val message get() =
             "A coercion mark on a function argument applies only to map_lifecycles, not to '$functionName'"

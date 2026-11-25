@@ -762,6 +762,29 @@ combined with `&&`/`||` (static `&&`/`||` are unsupported anyway). Verified by `
 that skips it, and integer predicates unchanged); a mutant making every datatype comparison true fails it.
 Regression: byte-identical, `aes/register-minimization` aside (its known retiming variation, still 488 registers).
 
+**3d.3 implemented (2026-11-25): the tracker primitive, and `seq` channels.**
+
+- *`seq` channels compile.* A `seq` port, `declare`, fork or `discard` is its base's wires plus its flags
+  (`Datatype.lastCount` already counted a `seq`'s deepest stage), so the 3a refusal (`DatatypeNotYetCompiled`,
+  `ModuleBuilder.refuseUncompiledDatatypes`) is gone. What still refuses a `seq` is everything that would read
+  one: accessors, `map` (which points at `map_stages`), and the 3c combinators' single-level types.
+- *`StageTrackerFunction(streamStages, depth, lastCount)`*, a handshake primitive: inputs `fire` and the
+  channel's flags, outputs one `active_k` per stage, registered (no combinational path). Lowered by
+  `HandshakeLowering` to one register per stage after the first — one-hot over the rest, so the all-zero reset is
+  stage 0 — advancing on `fire` by the 3d design's rule: a `single` stage ends after its beat, a `stream` stage
+  on the `seq`'s own depth's flag; the `seq` returns to stage 0 after its final stage, or early on a flag the
+  current stage cannot produce. Only `single` and `stream` stages are tracked; `repeat` and nested `seq` stages
+  wait for a use.
+- *Simulation-time assertions.* `HandshakeLowering.lower(modules, assertions = true)` — only `simengine`'s
+  `Engine.build` passes it — adds a `SimulationAssertFunction` per check, which `ModuleInstance.latchRegisters`
+  evaluates at each clock edge, throwing `SimulationAssertionError`. The compiler never sees one. The tracker
+  checks two things: a `seq` cut short (a runt), and an enclosing flag on a `stream` stage's beat without the
+  stage's own flag (ill-formed flags). The over-long case agreed earlier turns out to be inexpressible: a `seq`
+  of only `single` stages has no flag at its own depth, so a channel carrying it cannot mark a lifecycle running
+  past it.
+- *Not yet verified end to end:* nothing instantiates a tracker until `map_stages` (3d.4), which carries the
+  fixtures the sub-steps table put here. Regression unchanged (byte-identical, the AES variation aside).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

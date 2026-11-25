@@ -369,6 +369,38 @@ data class LazyForkFunction(
 
 
 /**
+ * Where a `seq` channel is, for one side of a stage combinator (type-system.md §1, 3d design: trackers are per
+ * combinator, input and output side). `streamStages[k]` says whether stage k is a `stream` - ending on the `seq`'s
+ * own depth's `last` - or a `single`, ending after its one beat. The `seq` sits at `depth` (how many `stream`s
+ * enclose it) on a channel carrying `lastCount` flags. Inputs: `fire`, then the flags by depth. Outputs: `active_k`,
+ * one-hot, per stage. On `fire` it moves to the next stage when the current one ends, and back to the first when
+ * the `seq` ends: after its final stage, or early, on a flag the current stage cannot produce (a flag on a
+ * `single`'s beat, or an enclosing lifecycle's). Its outputs are registered, so it has no combinational path.
+ */
+data class StageTrackerFunction(
+    val streamStages: List<Boolean>,
+    val depth: Int,
+    val lastCount: Int,
+): PredefinedFunction(
+    inputs = listOf(IO("fire", wire())) + List(lastCount) { IO("last_$it", wire()) },
+    outputs = List(streamStages.size) { IO("active_$it", wire()) },
+) {
+    override val combinationalPaths get() = emptyMap<Int, Set<Int>>()
+}
+
+/**
+ * A simulation-time check (type-system.md §1, 3d design: runts are asserted contract violations): the simulator
+ * stops with `message` if `violated` is high at a clock edge. Only HandshakeLowering creates one, and only for the
+ * simulator, so the compiler never sees it.
+ */
+data class SimulationAssertFunction(
+    val message: String,
+): PredefinedFunction(
+    inputs = listOf(IO("violated", wire())),
+    outputs = emptyList(),
+)
+
+/**
  * A layer-2 combinator's state (type-system.md §1, 3c design): `scan`, `fold` and `standing_scan` are islands
  * over their step function with one of these attached. Inputs, in order: `init` and `next` (the state, as
  * `width` flat bits), `fire`, `last`. Outputs: `current = in_lifecycle ? state : init`, and `in_lifecycle`

@@ -45,9 +45,6 @@ sealed interface Datatype {
         is Beat, Null -> false
     }
 
-    /** Compiled as of stage 3c: anything without a `seq` (3d). */
-    val isCompiled: Boolean get() = !containsSeq
-
     /** The same lifecycle over a different beat - `map`'s output. Only defined without a `seq`. */
     fun withBeat(beat: Beat): Datatype = when (this) {
         is Beat -> beat

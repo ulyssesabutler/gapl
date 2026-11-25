@@ -25,7 +25,7 @@ class Engine private constructor(
         fun build(modules: List<Module>, topInvocation: Module.Invocation): Engine {
             // Handshake primitives are expanded to ordinary gates and registers here, so nothing in the
             // engine ever has to interpret one.
-            val byInvocation = HandshakeLowering.lower(modules).associateBy { it.invocation }
+            val byInvocation = HandshakeLowering.lower(modules, assertions = true).associateBy { it.invocation }
             val topModule = byInvocation[topInvocation]
                 ?: error("Top-level invocation $topInvocation not found among the ${modules.size} supplied modules")
 

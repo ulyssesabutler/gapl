@@ -12,12 +12,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 
 /**
  * Layer-2 datatypes (type-system.md §4): definitions, datatypes in ports / `declare` / generic arguments, and
- * every type check. A `seq` is not compiled yet (stage 3d), so a design using one is accepted only in the sense
- * that its sole diagnostics are `DatatypeNotYetCompiled`. Streams and `map` are in StreamDiagnosticsTest.
+ * every type check. Since 3d.3 a `seq` channel compiles like any other: its base's wires plus its flags. Streams
+ * and `map` are in StreamDiagnosticsTest.
  */
 class DatatypeDiagnosticsTest {
 
@@ -32,13 +31,8 @@ class DatatypeDiagnosticsTest {
         assertNotNull(result.modules)
     }
 
-    // Every check passed; only the refusal of uncompiled datatypes remains, once per function.
-    private fun checksCleanly(gapl: String) {
-        val diagnostics = compileFullExpectingDiagnostics(gapl)
-        diagnostics.forEach { assertIs<BuilderDiagnosticKind.DatatypeNotYetCompiled>(it.kind, it.message) }
-        // No modules, so neither the compiler nor any simulator entry point can run the design.
-        assertNull(Analyzer.analyzeFull(gapl, defaultOptions).modules)
-    }
+    // Every check passed - and, since 3d.3, a seq compiles too.
+    private fun checksCleanly(gapl: String) = compilesCleanly(gapl)
 
     private inline fun <reified T> singleBuilderError(gapl: String): T {
         val diagnostics = compileFullExpectingDiagnostics(gapl)

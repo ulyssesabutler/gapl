@@ -143,9 +143,6 @@ class NodeBuilder(
     private class PortDatatype(val name: String, val datatype: Datatype, val isInput: Boolean, val span: SourceSpan)
     private val portDatatypes = mutableListOf<PortDatatype>()
 
-    /** Ports whose datatype is checked but not yet compiled - ModuleBuilder refuses them. */
-    val uncompiledPorts get() = portDatatypes.filter { !it.datatype.isCompiled }.map { Triple(it.name, it.datatype, it.span) }
-
     fun buildNodesIntoModule() {
         diagnosticsBeforeBuild = diagnosticsCollector.diagnostics().size
         validateInputCount()

@@ -8,9 +8,13 @@ import com.uabutler.netlistir.netlist.PassThroughNode
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import com.uabutler.netlistir.netlist.Wire
 import com.uabutler.netlistir.util.IntegerRegisterFunction
+import com.uabutler.netlistir.util.SimulationAssertFunction
 import com.uabutler.simengine.eval.PredefinedFunctionEvaluator
 import com.uabutler.simengine.eval.unsignedBigIntegerToBits
 import com.uabutler.simengine.plan.ModulePlan
+
+/** A design broke a contract the simulator checks (a SimulationAssertFunction fired at a clock edge). */
+class SimulationAssertionError(message: String) : AssertionError(message)
 
 /**
  * Mutable runtime state for one instance of a [Module]: wire values plus the hierarchical tree of
@@ -28,6 +32,11 @@ class ModuleInstance(
     val children: Map<String, ModuleInstance>,
 ) {
     private val wireValues = BooleanArray(plan.outputWireCount)
+
+    // Simulation-time checks (HandshakeLowering's SimulationAssertFunction), evaluated at each clock edge.
+    private val assertions = module.getBodyNodes()
+        .filterIsInstance<PredefinedFunctionNode>()
+        .filter { it.predefinedFunction is SimulationAssertFunction }
 
     init {
         // IntegerRegisterFunction needs explicit default-value init; RegisterFunction's all-zero
@@ -114,6 +123,9 @@ class ModuleInstance(
      * value that was only just latched this same tick.
      */
     fun latchRegisters() {
+        assertions.forEach { node ->
+            if (read(node.inputWires().single())) throw SimulationAssertionError((node.predefinedFunction as SimulationAssertFunction).message)
+        }
         val pending = plan.registerNodes.map { node -> node.inputWires().map { read(it) } }
         children.values.forEach { it.latchRegisters() }
         plan.registerNodes.zip(pending).forEach { (node, values) ->

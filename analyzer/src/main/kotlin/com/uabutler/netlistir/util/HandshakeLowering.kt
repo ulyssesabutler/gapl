@@ -17,18 +17,22 @@ import java.math.BigInteger
  *
  * A module with no handshake primitives is returned untouched (not copied), so designs that don't use
  * layer 3 compile exactly as before.
+ *
+ * With `assertions`, which only the simulator asks for, it also adds SimulationAssertFunction checks for the
+ * contract violations the primitives can see (a `seq` cut short, for one).
  */
 object HandshakeLowering {
 
     private val PredefinedFunction.isHandshake
-        get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction || this is AccumulatorFunction
+        get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction ||
+            this is AccumulatorFunction || this is StageTrackerFunction
 
-    fun lower(modules: List<Module>): List<Module> = modules.map { module ->
+    fun lower(modules: List<Module>, assertions: Boolean = false): List<Module> = modules.map { module ->
         val hasPrimitives = module.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isHandshake }
-        if (hasPrimitives) module.toMutableModule().also(::lowerModule) else module
+        if (hasPrimitives) module.toMutableModule().also { lowerModule(it, assertions) } else module
     }
 
-    private fun lowerModule(module: MutableModule) {
+    private fun lowerModule(module: MutableModule, assertions: Boolean) {
         module.getBodyNodes()
             .filterIsInstance<PredefinedFunctionNode>()
             .filter { it.predefinedFunction.isHandshake }
@@ -46,6 +50,7 @@ object HandshakeLowering {
                     is IslandControlFunction -> islandControl(gates, function, sources)
                     is LazyForkFunction -> lazyFork(gates, function, sources)
                     is AccumulatorFunction -> accumulator(gates, function, sources)
+                    is StageTrackerFunction -> stageTracker(gates, function, sources, assertions, module.invocation.gaplFunctionName)
                     else -> error("not a handshake primitive: $function")
                 }
 
@@ -101,6 +106,59 @@ object HandshakeLowering {
         return List(width) { gates.mux(inLifecycle, init[it], state[it]) } + inLifecycle
     }
 
+    /*
+     * See StageTrackerFunction. Returns `active_k`, in stage order. One register per stage after the first, so the
+     * all-zero reset state is stage 0 (one-hot over the rest, with stage 0 active when none is set).
+     */
+    private fun stageTracker(
+        gates: Gates,
+        function: StageTrackerFunction,
+        sources: List<OutputWire>,
+        assertions: Boolean,
+        where: String,
+    ): List<OutputWire> {
+        val fire = sources[0]
+        val lasts = sources.drop(1)
+        val stages = function.streamStages
+        val enclosing = gates.or(lasts.take(function.depth))   // an enclosing lifecycle ends here
+        val own = lasts.getOrNull(function.depth)              // the seq's own depth, if any stage is a stream
+
+        val registers = (1 until stages.size).map { gates.register() }
+        val later = registers.map { it.second }
+        val active = listOf(if (later.isEmpty()) gates.constant(true) else gates.not(gates.or(later))) + later
+
+        // Per stage: does it end on this beat, and does the seq end early with it?
+        val ends = stages.map { isStream -> if (isStream) gates.or(listOfNotNull(enclosing, own)) else gates.constant(true) }
+        val early = stages.mapIndexed { k, isStream ->
+            when {
+                k == stages.lastIndex -> gates.constant(false)
+                isStream -> enclosing
+                else -> gates.or(listOfNotNull(enclosing, own))
+            }
+        }
+
+        registers.forEachIndexed { r, (next, current) ->
+            val k = r + 1
+            val arrives = gates.and(listOf(active[k - 1], ends[k - 1], gates.not(early[k - 1])))
+            val stays = gates.and(listOf(active[k], gates.not(ends[k])))
+            gates.drive(next, gates.mux(fire, current, gates.or(listOf(arrives, stays))))
+        }
+
+        if (assertions) {
+            val cutShort = gates.or(stages.indices.map { gates.and(listOf(active[it], early[it])) })
+            gates.check(gates.and(listOf(fire, cutShort)), "in '$where', a seq's lifecycle ended before its final stage (a runt)")
+            if (own != null) {
+                // An enclosing flag implies the seq's own: a stream stage cannot end without its own flag.
+                val streamActive = gates.or(stages.indices.filter { stages[it] }.map { active[it] })
+                gates.check(
+                    gates.and(listOf(fire, streamActive, enclosing, gates.not(own))),
+                    "in '$where', an enclosing lifecycle ended without the seq's stream stage ending (ill-formed flags)",
+                )
+            }
+        }
+        return active
+    }
+
     /** Builds one-bit logic into a module, naming each new node after the primitive it replaces. */
     private class Gates(private val module: MutableModule, private val prefix: String) {
         private var count = 0
@@ -146,6 +204,11 @@ object HandshakeLowering {
             node(MuxFunction(WireInterfaceStructure, 2, 1), listOf(selector, whenFalse, whenTrue)).outputWires().single()
 
         fun drive(input: InputWire, source: OutputWire) = module.connect(input, source)
+
+        /** A simulation-time check: the simulator stops with `message` if `violated` is high at a clock edge. */
+        fun check(violated: OutputWire, message: String) {
+            node(SimulationAssertFunction(message), listOf(violated))
+        }
 
         /** `source` delayed by `depth` cycles; depth 0 is the wire itself. */
         fun delay(source: OutputWire, depth: Int): OutputWire = (1..depth).fold(source) { previous, _ ->
