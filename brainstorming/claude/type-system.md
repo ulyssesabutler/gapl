@@ -673,9 +673,14 @@ headers, or is a parser a chain of realignments?) to settle first.
   `discard(infinite(S))`); with type inference it becomes `discard()`.
 - **Frames that end early or run long are contract violations in 3d, not handled cases (2026-11-25).** The
   target applications guarantee at least three beats per packet, so `ipv4_frame`'s `body` always arrives.
-  The stage tracker still returns to the first stage on any `last` (§4's resync rule: free, and already
-  decided), so a runt cannot desynchronise the tracker. Beyond that, a lifecycle ending before its final stage
-  — or running past a `seq` whose stages are all `single` — trips a simulation-time assertion, and the
+  The stage tracker advances when the current stage ends (its own depth's flag, or its one beat for a
+  `single`) and returns to the first stage when the `seq`'s lifecycle ends: normally, when the final stage
+  ends; early, when a flag arrives at a depth the current stage cannot end at — a flag on a `single` stage's
+  beat, or one at an enclosing lifecycle's depth (§4's resync rule, made precise: not "any `last`"). Where
+  stages share their depth with the enclosing lifecycle (`seq { a: stream(X); b: stream(Y) }` at depth 0), an
+  early end is indistinguishable from a stage end and cannot be detected or resynchronised from the flags
+  alone. Beyond that, a detectable early end — or a lifecycle running past a `seq` whose stages are all
+  `single` — trips a simulation-time assertion, and the
   hardware does whatever falls out: for `scan_stages`, a stranded seed, so later packets see stale state
   until reset. The fixes, for when an application needs runts, are recorded with §10 item 19.
 
