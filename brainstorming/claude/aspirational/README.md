@@ -104,7 +104,7 @@ The issues worth reading first, in rough order of how much they would change the
    beat before h1 exists, and the island joining them won't take h0 alone. The fix is a one-beat buffer,
    whose size is exactly what item 25's clocks compute. This affects the parser, classifier, load balancer
    and router. Decide whether the compiler inserts it or the user writes it and the compiler checks the size.
-8. **ISSUE 4: decide `scan_stages`' binding.** If a stream stage's instantiation receives the whole
+8. **ISSUE 4: decide `scan_stages`' binding.** *(Decided 2026-11-25: per-stage — see the table below.)* If a stream stage's instantiation receives the whole
    sub-stream (as `map_stages` does), the state arriving at that stage is a data seed again. If every
    instantiation runs per beat, state threads through all beats and no seed appears anywhere. AES-CTR option B
    and the parser's `fold_until` both want per-beat.
@@ -154,7 +154,7 @@ Each item gives the file(s) where it arises. *Tier* is how deep it cuts:
 | 7 | B | TCP and UDP diverge at byte 38, so one view of beat 1 can't serve both; minimum-size frames are truncated. `choice` is needed earlier than §10 item 24 says | prelude, header_parser, md5, l4_load_balancer |
 | 36 | B | Rewriting anything past the IP header (L4 checksum) needs per-protocol layouts, i.e. `choice` | l4_load_balancer |
 | 3 | B | `single(T)` → one-beat `stream(T)` (`to_stream`) is a missing rung-1 combinator | prelude, regex |
-| 27 | C | Dropping a channel (decapsulation) needs an explicit `discard` sink, since unconsumed channels are errors | header_parser |
+| 27 | C | Dropping a channel (decapsulation) needs an explicit `discard` sink, since unconsumed channels are errors. **Resolved 2026-11-25:** `discard(T)`, a protocol-polymorphic built-in (type-system.md §1, "3d design") | header_parser |
 | 38 | B | Lookahead needs a static bound; `repeat(T, n)` rows provide it, so `repeat` as a scan input has its use | stencil |
 | 42 | C | `merge` of whole lifecycles needs a depth parameter once streams nest | arbiter |
 | 43 | B | `route`'s pick is a third kind of function argument: a function of a lifecycle's first beat | arbiter, multi_protocol_parser |
@@ -167,7 +167,7 @@ Each item gives the file(s) where it arises. *Tier* is how deep it cuts:
 
 | # | tier | issue | files |
 |---|---|---|---|
-| 4 | A | `scan_stages`: per-stage binding reintroduces data seeds; per-beat binding doesn't (headline 8) | prelude, aes, header_parser |
+| 4 | A | `scan_stages`: per-stage binding reintroduces data seeds; per-beat binding doesn't (headline 8). **Decided 2026-11-25:** per-stage, with seeds as channels and `scan_stages` `@ready_valid` only (type-system.md §1, "3d design") | prelude, aes, header_parser |
 | 30 | B | Scan state is all-registers by construction; memory-backed state is a different combinator | cms, hyperloglog, bloom_filter |
 | 37 | B | `keyed_scan` (one indexed entry per step, forwarding built in) covers CMS / HLL / Bloom; design it before a raw memory | bloom_filter |
 | 16 | B | A time-multiplexed `loop` can't reuse static-parameter rounds; it needs runtime-indexed ones (ROM, barrel rotator) | md5 |

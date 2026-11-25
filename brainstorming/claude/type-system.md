@@ -396,7 +396,9 @@ can come later, and **`register` retirement waits until all four are rewritten**
   | `fold` | `fold(T, A, step, init)` | `i: stream(T) => o: single(A)` | `T, A => A` |
   | `standing_scan` | `standing_scan(T, S, U, step, init)` | `i: infinite(T) => o: infinite(U)` | `T, S => U, S` |
 
-  `repeat(T, n)` as a scan's input would need a derived counter and waits for a use.
+  `repeat(T, n)` as a scan's input would need a derived counter and waits for a use. *Since 2026-11-25 `init`
+  may be a channel (see "Seeds are channels again" below) and `scan` also emits `final: single(S)`, dropped
+  with `discard(S)` when unwanted (§1, "3d design").*
 - **The step holds no state between executions — permanently.** All of a combinator's state is `S`, held
   in its accumulator, which is what makes the scope right (reload on a lifecycle's first beat, advance only
   on beats that transfer). A register inside the step would get neither. Costs no expressiveness: whatever
@@ -449,7 +451,7 @@ can come later, and **`register` retirement waits until all four are rewritten**
   |---|---|---|
   | **constant** | CRC32 / FCS (`0xFFFFFFFF`), IPv4 / TCP checksums (0), MD5 / SHA-1 / SHA-256 (the standard IV — block chaining and the length count are the fold's own state), CMS, regex, `count-min`, `email-with-opt`, HyperLogLog, token bucket | a compile-time value: `init: null => S` |
   | **configuration** | keys (AES, HMAC's key-derived state), the L4 load balancer's backend table, a token bucket's rate, a fixed needle | a standing value set by a control plane before traffic — often an *operand* on every beat, not a seed at all. A separate, later feature: configuration inputs, §4's sticky latch, first used by the load balancer |
-  | **data from earlier in the same packet** | AES-CTR / CBC / GCM's IV in the header; the load balancer's header hash used to rewrite a later field | no seed: one scan over the whole packet, starting from a constant, whose header stage writes the value into the state — 3d's `scan_stages`. Same channel, earlier beats, so causality holds by construction |
+  | **data from earlier in the same packet** | AES-CTR / CBC / GCM's IV in the header; the load balancer's header hash used to rewrite a later field | no seed: one scan over the whole packet, starting from a constant, whose header stage writes the value into the state — 3d's `scan_stages`. Same channel, earlier beats, so causality holds by construction. *(2026-11-25: `scan_stages` binds whole stages, so the handoff is a seed after all — inside the combinator; see "3d design".)* |
 
   Item 16's three motivating cases dissolve accordingly: AES-CTR's nonce and "a scan seeded from a parsed
   header field" are header-stage state (3d), and the round-level fold of a time-multiplexed core takes the
@@ -631,6 +633,44 @@ MD5 needs it); data seeds and joins (§10 item 25); and `register` retirement, w
 corpus listed above (CMS and regex now have scan/fold versions beside their originals). Next on the plan: 3d,
 `seq` and stage-generic functions — with aspirational ISSUES 4 (`scan_stages`' binding) and 44 (are `seq` stages
 headers, or is a parser a chain of realignments?) to settle first.
+
+**3d design (2026-11).**
+
+- **`scan_stages` binds whole stages, like `map_stages` (aspirational ISSUE 4, decided 2026-11-25).** One
+  binding rule for both: `I` is the stage's whole datatype, so a `stream` stage's instantiation receives the
+  whole sub-stream and may run its own combinators. `scan_stages` is `map_stages` plus a state channel threaded
+  between consecutive instantiations, each of the shape
+
+  ```text
+  @ready_valid function f(I: stage of D, O: stage of E) i: I, s: single(S) => o: O, s_end: single(S)
+  ```
+
+  The combinator wires its seed to stage 0's `s` and stage k's `s_end` to stage k+1's `s`; it holds no state
+  of its own. A stream stage seeds an inner `scan` from `s` and takes `s_end` from that scan's `final`; a
+  `single` stage fires `i`, `s`, `o` and `s_end` together, so it behaves per beat. The handoff is causal
+  (stage k emits `s_end` at its last beat; stage k+1 waits on it) but, like every data seed, unchecked: one
+  `s_end` per stage is the user's contract (§1, "Seeds are channels again").
+  - *Why not per-beat binding* (every instantiation a step `last(beat), S => U, S`, one accumulator for the
+    packet), which was the recommendation: it would have kept `scan_stages` usable from `@valid` and used one
+    state bank, but it gives "stage-generic instantiation" two meanings and denies a stream stage its own
+    combinators. Chosen against it deliberately.
+  - *Costs accepted.* **`scan_stages` is `@ready_valid` only** — a stream stage's instantiation joins its
+    sub-stream with its seed, and `@valid` cannot join or host a higher protocol, so `@valid` code cannot call
+    it at all. **State is held more than once**: an accumulator per stream stage plus the handoff channels'
+    copies, about one `S`-wide bank each; fusing them is a possible later optimisation.
+- **`scan` and `scan_stages` emit their final state.** `scan(T, S, U, step, init)` gains a second output,
+  `final: single(S)`: the accumulator's `next` on the lifecycle's last beat, emitted in the same fire as `o`'s
+  last beat, so no new hardware. `scan_stages(D, E, S, f, init)` likewise ends `o: E, final: single(S)`, the
+  last stage's `s_end`. `fold` already emits only its final state, and `standing_scan` never ends; both are
+  unchanged. Under `@ready_valid`, taking both outputs makes them an eager fork, as for any multi-output
+  island. (Aspirational ISSUE 28's "state at the end of stage X" is not this, and stays open.)
+- **Unwanted outputs go to `discard(T)`, not to a new omission rule.** `discard` is `i: T => null`: it
+  accepts everything (no wire under `@valid`, `ready` tied to 1 under `@ready_valid`), takes any datatype —
+  `discard(stream(eth_header))` drains whole lifecycles, which is aspirational ISSUE 27's decapsulation sink —
+  and is a built-in that takes on its caller's protocol, so it needs no coercion mark. Every output stays
+  connected and every channel consumed, under the existing rules: `i => scan(…) => o, discard(S);`. Every
+  existing `scan` call gains `, discard(S)` (and `map_lifecycles(D, scan(…))`, which lifts both outputs,
+  `discard(infinite(S))`); with type inference it becomes `discard()`.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
@@ -2279,7 +2319,8 @@ machinery GAPL already has.
   datatypes' corresponding stages; the compiler checks the two datatypes' stages correspond.
 - **State across stages is `scan_stages`**: each instantiation receives the state when its stage starts and
   returns it when the stage ends, threading state through the sequence — §4's "carry it in `scan` state",
-  stage by stage.
+  stage by stage. *Confirmed 2026-11-25 with `I` still bound to the whole stage:* the state arrives as a seed
+  channel and leaves as the stage's `s_end`, so `scan_stages` is `@ready_valid` only — see §1, "3d design".
 - **Nesting.** A `choice` stage is presumably handled by a nested stage-generic combinator over its branches;
   how that composes is not yet worked out.
 - **Known limitation, deferred (§10 item 23):** dispatching on *type* merges stages that share a datatype.
