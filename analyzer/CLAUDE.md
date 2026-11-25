@@ -247,12 +247,16 @@ state, so all-to-all would invent loops between connected islands. Anything else
 combinational graph from primitives (retiming's converters, from stage 2d) must honour it too. See
 `brainstorming/claude/type-system.md` §5 for why.
 
-**Layer-2 datatypes (stages 3a-3c).** A port or `declare` type is a datatype expression
+**Layer-2 datatypes (stages 3a-3d).** A port or `declare` type is a datatype expression
 (`ast/node/datatypes/`); the builder resolves each to a canonical `netlistir/builder/util/Datatype`, whose
 equality is the compatibility rule (see its doc comment). A channel is built as its base interface's wires,
 plus one `last` handshake port per `stream` level (`i$$last`, `i$$last1`, … by depth from the top) that
-`NodeBuilder` wires along exactly `valid`'s path. There is no stage tracking yet, so `ModuleBuilder` refuses a
-port whose datatype contains a `seq` (`DatatypeNotYetCompiled`). Datatypes ride along per channel group in
+`NodeBuilder` wires along exactly `valid`'s path; a `seq` channel is no different. Only the stage combinators read
+a `seq`: `map_stages` / `scan_stages` (`NodeBuilder.lowerStages`) take a lambda that `ProgramContext` resolves into
+one function instantiation per stage, track position with two `StageTrackerFunction`s (input and output side), and
+hand `scan_stages`' state between stages through `ChannelBufferFunction`s; a static `if` may compare datatypes
+(`DatatypeComparisonStaticExpressionNode`) to elaborate one branch per stage. `HandshakeLowering` adds
+`SimulationAssertFunction` checks (runts, ill-formed flags) only for `simengine`. Datatypes ride along per channel group in
 `NodeBuilder.groupDatatypes`; a group with none is a single beat. The combinators are lowered in `NodeBuilder`:
 `map` to an island over its step; `scan`/`fold`/`standing_scan` to an island plus an `AccumulatorFunction`
 (a handshake primitive, expanded by `HandshakeLowering`), whose second input port is the seed — a channel taken
@@ -262,7 +266,7 @@ call and then shifts that call's channel flags down a depth. A `@valid` function
 `island$$enable` input (`ProgramContext.needsEnable`) — coercion C drives it with the island's `fire` to freeze
 the callee's state — and because that makes a C island's control and callee depend on each other at instance
 granularity, `simengine`'s `PlanBuilder` iterates such strongly connected groups to a fixpoint instead of
-assuming a DAG. See `brainstorming/claude/type-system.md`, "3a implemented" through "3d.1 implemented".
+assuming a DAG. See `brainstorming/claude/type-system.md`, "3a implemented" through "3d complete".
 
 ## Known gotchas
 

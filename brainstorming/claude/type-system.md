@@ -854,6 +854,31 @@ application wants one.
   deadlock argument predicts. `MapStagesDiagnosticsTest` covers the buffers' count and the rejections (`@valid`
   callers; an `f` without the state ports). Regression byte-identical (the AES variation aside).
 
+**3d.6 — the exit test passes (2026-11-25).** A `header-parser` fixture (sim-test and Verilator): the fixed
+Ethernet + IPv4 frame as `seq { h0: eth_ipv4_beat0; h1: ipv4_beat1; body: stream(axi_beat) }` over 256-bit beats
+with keep bits, through one `scan_stages` whose state is the five-tuple — h0 contributes the source address, the
+protocol and half the destination, h1 the rest and the ports, the body nothing (it hands the key on as soon as it
+arrives, so a key can leave before its frame ends) — giving the frames back unchanged and one key per frame, under
+random gaps and backpressure. Two things it shows about writing one:
+
+- *Views must cover every bit for a lossless pass-through* (`rest`, `keep` fields), since a stage's beat is laid
+  back onto the base through its view and the bits a view leaves out come back zero. A view's own fields being the
+  whole base is the cheap answer; a stage combinator that passes the base's unnamed bits through is a possible
+  refinement.
+- *Field byte order is AXI lane order* (§10 item 20, still deferred): the fixture's fields read with their bytes in
+  lane order, which is right for the test and wrong for a real IPv4 parser comparing against network-order
+  constants.
+
+**3d complete (2026-11-25).** Every sub-step ran the analyzer, sim-test, compiler, simengine, simgen, simtrace and
+lsp suites, every Verilator simulation, the netfpga validation and the byte-identical regression. What 3d left for
+later, each recorded where it was decided: a `null` output stage (decapsulation) and `repeat` / nested-`seq` stages
+in the trackers; coercing a lower-protocol stage function (a lambda body has nowhere for the mark); `map_lifecycles`
+of an F with per-lifecycle seed ports (aspirational ISSUE 21's question); the deadlock a positional
+`scan => fold` chain can now express (§10 item 25 would catch it); coverage diagnostics naming the stage rather than
+the function; aspirational ISSUE 28's "state at the end of stage X"; §10 item 26 (headers are not beat-aligned) and
+item 20 (byte order); and runts handled rather than asserted (§10 item 19). Next on the plan: 3e (`concat` / `split`
+and byte-granular realignment, aspirational ISSUE 5), corpus applications in simulation, then 2d and 2e.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

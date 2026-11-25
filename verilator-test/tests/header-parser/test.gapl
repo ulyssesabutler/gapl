@@ -1,0 +1,90 @@
+/*
+ * Layer 2's 3d exit test (type-system.md §1, 3d sub-steps): the fixed Ethernet + IPv4 header parser. Frames pass
+ * through unchanged and each yields its five-tuple key, built by scan_stages as the headers go by.
+ *
+ * Fields sit at AXI bit offsets: byte order inside a field is §10 item 20's question, deferred, so a field reads
+ * with its bytes in lane order. Each view covers every bit of its beat (`rest`, `keep`), because a stage
+ * combinator lays a stage's beat back onto the base through its view and zeroes the bits a view leaves out.
+ */
+
+// One NetFPGA bus beat: 32 bytes and their keep bits.
+interface axi_beat { data: wire[256]; keep: wire[32]; }
+
+// Beat 0: the Ethernet header and the first 18 bytes of IPv4 (IHL = 5).
+view eth_ipv4_beat0 of axi_beat {
+    dst_mac:     .data[0:47];
+    src_mac:     .data[48:95];
+    ethertype:   .data[96:111];
+    version_ihl: .data[112:119];
+    dscp_ecn:    .data[120:127];
+    total_len:   .data[128:143];
+    ident:       .data[144:159];
+    flags_frag:  .data[160:175];
+    ttl:         .data[176:183];
+    protocol:    .data[184:191];
+    checksum:    .data[192:207];
+    src_ip:      .data[208:239];
+    dst_ip_hi:   .data[240:255];
+    keep:        .keep;
+}
+
+// Beat 1: the rest of IPv4's destination, then the L4 ports.
+view ipv4_beat1 of axi_beat {
+    dst_ip_lo: .data[0:15];
+    src_port:  .data[16:31];
+    dst_port:  .data[32:47];
+    rest:      .data[48:255];
+    keep:      .keep;
+}
+
+// A frame of at least three beats - which the target applications guarantee (§1, 3d design).
+datatype ipv4_frame of axi_beat seq { h0: eth_ipv4_beat0; h1: ipv4_beat1; body: stream(axi_beat); }
+
+interface five_tuple {
+    src_ip:   wire[32];
+    dst_ip:   wire[32];
+    src_port: wire[16];
+    dst_port: wire[16];
+    protocol: wire[8];
+}
+
+// h0 holds the source address, the protocol and half the destination.
+function key0() i: eth_ipv4_beat0, s: five_tuple => o: eth_ipv4_beat0, s_end: five_tuple {
+    i => o;
+    i.src_ip => s_end.src_ip;
+    i.protocol => s_end.protocol;
+    i.dst_ip_hi => s_end.dst_ip[16:31];
+    s.dst_ip[0:15] => s_end.dst_ip[0:15];
+    s.src_port => s_end.src_port;
+    s.dst_port => s_end.dst_port;
+}
+
+// h1 holds the other half of the destination and the ports.
+function key1() i: ipv4_beat1, s: five_tuple => o: ipv4_beat1, s_end: five_tuple {
+    i => o;
+    s.src_ip => s_end.src_ip;
+    s.protocol => s_end.protocol;
+    s.dst_ip[16:31] => s_end.dst_ip[16:31];
+    i.dst_ip_lo => s_end.dst_ip[0:15];
+    i.src_port => s_end.src_port;
+    i.dst_port => s_end.dst_port;
+}
+
+// Each stage passes its beats through and adds what it holds to the key. The body adds nothing, so it hands the
+// key on as soon as it arrives - which is what lets the key leave before the frame ends.
+@ready_valid function key_step(I: datatype stage of ipv4_frame, O: datatype stage of ipv4_frame)
+    i: I, s: five_tuple => o: O, s_end: five_tuple
+{
+    if (I == eth_ipv4_beat0) { i, s => key0()@ready_valid => o, s_end; }
+    else if (I == ipv4_beat1) { i, s => key1()@ready_valid => o, s_end; }
+    else {
+        i => o;
+        s => s_end;
+    }
+}
+
+// Frames in, the same frames out, and one key per frame.
+@ready_valid function test() i: infinite(ipv4_frame) => o: infinite(ipv4_frame), keys: five_tuple {
+    i, zeros(five_tuple)@ready_valid => scan_stages(infinite(ipv4_frame), infinite(ipv4_frame), five_tuple, { I, O -> key_step(I, O) })
+        => o, keys;
+}
