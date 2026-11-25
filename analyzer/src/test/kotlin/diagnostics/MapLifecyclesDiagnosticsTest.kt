@@ -49,7 +49,12 @@ class MapLifecyclesDiagnosticsTest {
         }
 
         @valid function per_packet() i: stream(word) => o: word {
-            i => fold(word, word, fold_step(), zero()) => o;
+            i, zero()@valid => fold(word, word, fold_step()) => o;
+        }
+
+        // A scan has a seed port since 3d.1, so lifting one means wrapping it: F takes one channel.
+        @valid function sums() i: stream(word) => o: stream(word) {
+            i, zero()@valid => scan(word, word, word, sum_step()) => o, discard(word);
         }
     """.trimIndent()
 
@@ -78,15 +83,23 @@ class MapLifecyclesDiagnosticsTest {
     // ---- flags ----
 
     @Test
-    fun `a scan lifted over a bounded outer stream keeps both flags at their depths`() {
+    fun `a stream function lifted over a bounded outer stream keeps both flags at their depths`() {
+        // An inline combinator, so the flags can be traced to the input; a lifted call (sums) is wired the same
+        // way, through the callee's ports, and the nested-streams fixtures check it end to end.
         val module = build("""
             $types
             @valid function f() i: stream(stream(word)) => o: stream(stream(word)) {
-                i => map_lifecycles(stream(stream(word)), scan(word, word, word, sum_step(), zero())) => o;
+                i => map_lifecycles(stream(stream(word)), map(stream(word), word, inc())) => o;
             }
         """.trimIndent(), "f")
-        assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))       // routed around the scan
-        assertEquals("i$\$last1", driverOfOutput(module, "o$\$last1"))     // the scan's own, one depth down
+        assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))       // routed around the map
+        assertEquals("i$\$last1", driverOfOutput(module, "o$\$last1"))     // the map's own, one depth down
+        build("""
+            $types
+            @valid function f() i: stream(stream(word)) => o: stream(stream(word)) {
+                i => map_lifecycles(stream(stream(word)), sums()) => o;
+            }
+        """.trimIndent(), "f")
     }
 
     @Test
@@ -94,7 +107,7 @@ class MapLifecyclesDiagnosticsTest {
         val module = build("""
             $types
             @valid function f() i: stream(stream(word)) => o: stream(word) {
-                i => map_lifecycles(stream(stream(word)), fold(word, word, fold_step(), zero())) => o;
+                i => map_lifecycles(stream(stream(word)), per_packet()) => o;
             }
         """.trimIndent(), "f")
         assertEquals(listOf("o", "o$\$valid", "o$\$last"), module.getOutputNodes().map { it.name() })
@@ -106,7 +119,7 @@ class MapLifecyclesDiagnosticsTest {
         val module = build("""
             $types
             @valid function f() i: infinite(stream(word)) => o: infinite(word) {
-                i => map_lifecycles(infinite(stream(word)), fold(word, word, fold_step(), zero())) => o;
+                i => map_lifecycles(infinite(stream(word)), per_packet()) => o;
             }
         """.trimIndent(), "f")
         assertEquals(listOf("o", "o$\$valid"), module.getOutputNodes().map { it.name() })
@@ -118,7 +131,7 @@ class MapLifecyclesDiagnosticsTest {
             $types
             @valid function f() i: stream(stream(stream(word))) => o: stream(stream(stream(word))) {
                 i => map_lifecycles(stream(stream(stream(word))),
-                        map_lifecycles(stream(stream(word)), scan(word, word, word, sum_step(), zero()))) => o;
+                        map_lifecycles(stream(stream(word)), map(stream(word), word, inc()))) => o;
             }
         """.trimIndent(), "f")
         assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))
@@ -171,7 +184,7 @@ class MapLifecyclesDiagnosticsTest {
         singleError<BuilderDiagnosticKind.IllegalProtocolCall>("""
             $types
             @ready_valid function rv() i: stream(word) => o: word {
-                i => fold(word, word, fold_step(), zero()) => o;
+                i, zero()@ready_valid => fold(word, word, fold_step()) => o;
             }
             @valid function f() i: infinite(stream(word)) => o: infinite(word) {
                 i => map_lifecycles(infinite(stream(word)), rv()) => o;
@@ -245,11 +258,18 @@ class MapLifecyclesDiagnosticsTest {
         singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             @ready_valid function two() a: stream(word), b: word => o: word, p: word {
-                a => fold(word, word, fold_step(), zero()) => o;
+                a, zero()@ready_valid => fold(word, word, fold_step()) => o;
                 b => p;
             }
             @ready_valid function f() i: infinite(stream(word)) => o: infinite(word) {
                 i => map_lifecycles(infinite(stream(word)), two()) => o;
+            }
+        """.trimIndent())
+        // A combinator with a seed port is such an F too.
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() i: infinite(stream(word)) => o: infinite(word) {
+                i => map_lifecycles(infinite(stream(word)), fold(word, word, fold_step())) => o;
             }
         """.trimIndent())
     }

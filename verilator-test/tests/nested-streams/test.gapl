@@ -20,9 +20,18 @@ function zero() null => o: word {
     literal(16, 0) => o;
 }
 
+// One group: a running sum, and an order-sensitive check. Each seeds its state from a constant (3d.1).
+@valid function sum_group() i: stream(word) => o: stream(word) {
+    i, zero()@valid => scan(word, word, word, sum_step()) => o, discard(word);
+}
+
+@valid function check_group() i: stream(word) => o: word {
+    i, zero()@valid => fold(word, word, mix_step()) => o;
+}
+
 // Stage 3c.3: packets of groups of words. A scan lifted over the groups resets at each group and keeps both
 // `last` flags; a fold lifted over them emits one value per group, carrying the packet's flag.
 @valid function test() i: stream(stream(word)) => sums: stream(stream(word)), checks: stream(word) {
-    i => map_lifecycles(stream(stream(word)), scan(word, word, word, sum_step(), zero())) => sums;
-    i => map_lifecycles(stream(stream(word)), fold(word, word, mix_step(), zero())) => checks;
+    i => map_lifecycles(stream(stream(word)), sum_group()) => sums;
+    i => map_lifecycles(stream(stream(word)), check_group()) => checks;
 }

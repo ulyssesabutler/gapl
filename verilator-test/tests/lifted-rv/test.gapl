@@ -14,7 +14,7 @@ function zero() null => o: word {
 
 // A per-packet function, written for one packet.
 @valid function per_packet() i: stream(word) => o: word {
-    i => fold(word, word, mix_step(), zero()) => o;
+    i, zero()@valid => fold(word, word, mix_step()) => o;
 }
 
 // Stage 3c.3: a @valid function lifted over every packet of a @ready_valid channel - coercion C, marked on the

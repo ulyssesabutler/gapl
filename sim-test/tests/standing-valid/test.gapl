@@ -13,5 +13,5 @@ function zero() null => o: word {
 
 // Stage 3c.2: standing_scan under @valid.
 @valid function test() i: infinite(word) => totals: infinite(word) {
-    i => standing_scan(word, word, word, total_step(), zero()) => totals;
+    i, zero()@valid => standing_scan(word, word, word, total_step()) => totals;
 }

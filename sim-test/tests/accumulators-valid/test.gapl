@@ -23,6 +23,6 @@ function zero() null => o: word {
 // Stage 3c.2: scan and fold under @valid. One input (a @valid function may have only one), fanned out by an
 // implicit fork; no backpressure anywhere, so every valid beat fires.
 @valid function test() i: stream(word) => sums: stream(word), check: word {
-    i => scan(word, word, word, sum_step(), zero()) => sums;
-    i => fold(word, word, mix_step(), zero()) => check;
+    i, zero()@valid => scan(word, word, word, sum_step()) => sums, discard(word);
+    i, zero()@valid => fold(word, word, mix_step()) => check;
 }

@@ -698,6 +698,42 @@ a `@valid` channel versus a `@ready_valid` one) and before 3d.4 (what "the stage
 | **3d.5** | `scan_stages`: state channels between instantiations, `final`, `@ready_valid` only | a fixture whose stream stage runs an inner `scan` seeded from the header stage |
 | **3d.6** | exit test: the fixed Ethernet + IPv4 parser in simulation, emitting a key per frame | sim-test and Verilator vectors; full regression |
 
+**The seed is an input port (decided 2026-11-25, before 3d.1).** `init` is gone from the parameters: the seed is
+the combinators' second input, `i, md5_iv() => scan(T, S, U, step()) => o, discard(S);` for a constant and
+`i, iv => scan(…)` for data, and `fold` and `standing_scan` take theirs the same way. One spelling for both; a
+constant is a zero-input island (always valid), so it stays legal under `@valid`. The alternative — keep `init`
+for constants and add a four-argument form taking a port — was two spellings of one concept.
+
+**3d.1 implemented (2026-11-25).**
+
+- *Surface.* `scan(T, S, U, step)`, `fold(T, A, step)`, `standing_scan(T, S, U, step)`, each with inputs
+  `i, seed`; `scan`'s outputs are `o, final`. A constant seed is written like any constant in a protocol'd body,
+  with its coercion mark: `i, zero()@valid => …`, `i, zeros(S)@ready_valid => …`. `discard(D)` (or `discard(T)`
+  for a single beat) is a built-in sink in the caller's protocol; marking it is an error.
+- *The seed's handshake.* `AccumulatorFunction` gained a second output, `in_lifecycle` (a register, so no new
+  combinational path). Under `@ready_valid` the seed is the island control's second input: its valid counts as
+  `seed_valid || in_lifecycle`, and its `ready` is `fire && !in_lifecycle`, so it is taken exactly once per
+  lifecycle, by the fire that starts one; each output's `produced` is qualified by the beat's valid and that
+  seed term (and by `last` for `final` and `fold`'s result). Under `@valid` the seed must come from a constant
+  island — anything else is reported as `JoinInValidFunction` — so there is nothing to wait for.
+- *`map_lifecycles` and seeds.* A seeded combinator has two input channels, and `map_lifecycles`' F still takes
+  exactly one, so lifting one means wrapping it in a function (`per_packet()` around `i, zeros(S)@valid =>
+  scan(…)`); CMS, regex, the `nested-streams` fixtures and the tests now do. Lifting an F whose extra inputs are
+  per-lifecycle seeds is not built: it needs the extra inputs' datatypes lifted (`infinite(S)`) and decided
+  against the outer flags, and it is aspirational ISSUE 21's question (which ports a lift leaves alone) in another
+  form.
+- *A hazard found while migrating.* Positional wiring makes `i, s => scan(…) => fold(…)` legal and wrong: scan's
+  two outputs (`o`, `final`) land on fold's two inputs (beat, seed), so each lifecycle's fold waits at its first
+  beat for a seed that arrives at that lifecycle's end — the deadlock §10 item 25 opens with, now writable by
+  accident. Chains through a seeded combinator need a `declare` and an explicit seed. Not checked; item 25's
+  clocks would catch it.
+- *Verified.* A new `seeded` fixture (sim-test and Verilator): per-packet data seeds for a scan and a fold on two
+  independent channels, scan's `final`, and a standing scan seeded once, under random gaps and backpressure, also
+  checking each seed is consumed exactly once per packet. A mutant that takes the seed on every beat fails it.
+  Every 3c fixture, CMS and regex were migrated to the new form and pass (the netfpga rewrites in both modes).
+  Regression against the pre-3a baseline: `gapl-example`, all 14 baseline Verilator fixture outputs and the 8
+  original netfpga applications byte-identical.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

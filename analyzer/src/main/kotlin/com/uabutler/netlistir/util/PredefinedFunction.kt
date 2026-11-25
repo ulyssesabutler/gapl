@@ -112,7 +112,7 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.PROJECT, PredefinedFunctionNames.OVERLAY, PredefinedFunctionNames.ZEROS,
                 PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY, PredefinedFunctionNames.MAP,
                 PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
-                PredefinedFunctionNames.MAP_LIFECYCLES ->
+                PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.DISCARD ->
                     throw IllegalStateException(
                         "${invocation.gaplFunctionName} is lowered to wiring by NodeBuilder and should never reach PredefinedFunction.search - this is a compiler bug"
                     )
@@ -371,7 +371,8 @@ data class LazyForkFunction(
 /**
  * A layer-2 combinator's state (type-system.md §1, 3c design): `scan`, `fold` and `standing_scan` are islands
  * over their step function with one of these attached. Inputs, in order: `init` and `next` (the state, as
- * `width` flat bits), `fire`, `last`. Output: `current = in_lifecycle ? state : init`. On `fire` it stores `next`
+ * `width` flat bits), `fire`, `last`. Outputs: `current = in_lifecycle ? state : init`, and `in_lifecycle`
+ * itself, which tells the island when the seed (`init`, a channel since 3d.1) is due. On `fire` it stores `next`
  * and sets `in_lifecycle` to `!last`, so the next lifecycle reads `init` again. Reset is on the read side, so
  * every register it lowers to resets to zero.
  */
@@ -379,7 +380,7 @@ data class AccumulatorFunction(
     val width: Int,
 ): PredefinedFunction(
     inputs = listOf(IO("init", wireVector(width)), IO("next", wireVector(width)), IO("fire", wire()), IO("last", wire())),
-    outputs = listOf(IO("current", wireVector(width))),
+    outputs = listOf(IO("current", wireVector(width)), IO("in_lifecycle", wire())),
 ) {
     // Only init -> current: the state and the flag are registered. All-to-all would invent the loop
     // current -> step -> next -> accumulator -> current.

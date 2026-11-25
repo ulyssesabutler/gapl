@@ -84,7 +84,7 @@ object HandshakeLowering {
         return listOf(gates.and(outReady)) + outValid
     }
 
-    // See AccumulatorFunction. Returns `current`, bit by bit.
+    // See AccumulatorFunction. Returns `current`, bit by bit, then `in_lifecycle`.
     private fun accumulator(gates: Gates, function: AccumulatorFunction, sources: List<OutputWire>): List<OutputWire> {
         val width = function.width
         val init = sources.subList(0, width)
@@ -98,7 +98,7 @@ object HandshakeLowering {
         val (stateNext, state) = gates.registers(width)
         stateNext.indices.forEach { gates.drive(stateNext[it], gates.mux(fire, state[it], next[it])) }
 
-        return List(width) { gates.mux(inLifecycle, init[it], state[it]) }
+        return List(width) { gates.mux(inLifecycle, init[it], state[it]) } + inLifecycle
     }
 
     /** Builds one-bit logic into a module, naming each new node after the primitive it replaces. */

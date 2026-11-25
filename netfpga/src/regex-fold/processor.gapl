@@ -42,9 +42,14 @@ function result_beat() s: state => o: nf_beat {
         => o.keep;
 }
 
-// Per packet: a fold over its beats, then one result beat.
+// One packet: a fold over its beats, from the all-false start state.
+@valid function per_packet() i: stream(nf_beat) => o: state {
+    i, zeros(state)@valid => fold(nf_beat, state, regex_step()) => o;
+}
+
+// Every packet's fold, then one result beat each.
 @valid function packet_body_processor() i: infinite(stream(nf_beat)) => o: infinite(nf_beat) {
-    i => map_lifecycles(infinite(stream(nf_beat)), fold(nf_beat, state, regex_step(), zeros(state)))
+    i => map_lifecycles(infinite(stream(nf_beat)), per_packet())
       => map(infinite(state), nf_beat, result_beat())
       => o;
 }

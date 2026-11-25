@@ -566,15 +566,15 @@ class ProgramContext(program: ProgramNode) {
                 return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(datatype), lifted))
             }
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN -> {
-                // scan(T, S, U, step, init), standing_scan(T, S, U, step, init), fold(T, A, step, init): the type
-                // arguments name the beats and the state; the lifecycle is the combinator's (§1, 3c design).
+                // scan(T, S, U, step), standing_scan(T, S, U, step), fold(T, A, step): the type arguments name the
+                // beats and the state; the lifecycle is the combinator's (§1, 3c design). The initial state is the
+                // second input port, the seed (§1, 3d design).
                 val isFold = functionName == PredefinedFunctionNames.FOLD.gaplName
-                val usage = if (isFold) "expected fold(T, A, step, init)" else "expected $functionName(T, S, U, step, init)"
+                val usage = if (isFold) "expected fold(T, A, step)" else "expected $functionName(T, S, U, step)"
                 fun invalidCall(reason: String): Nothing =
                     throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
-                if (interfaces.size != (if (isFold) 2 else 3) || parameterValues.size != 2) invalidCall(usage)
+                if (interfaces.size != (if (isFold) 2 else 3) || parameterValues.size != 1) invalidCall(usage)
                 val step = parameterValues[0] as? FunctionInstantiationParameterValue ?: invalidCall(usage)
-                val init = parameterValues[1] as? FunctionInstantiationParameterValue ?: invalidCall(usage)
 
                 fun beat(index: Int) = Datatype.Beat(
                     interfaces[index],
@@ -589,8 +589,26 @@ class ProgramContext(program: ProgramNode) {
                 return Module.Invocation(
                     gaplFunctionName = functionName,
                     interfaces = listOf(interfaces[1]),                    // the state
-                    parameters = listOf(DatatypeParameterValue(input), DatatypeParameterValue(output), step, init),
+                    parameters = listOf(DatatypeParameterValue(input), DatatypeParameterValue(output), step),
                 )
+            }
+            PredefinedFunctionNames.DISCARD -> {
+                // discard(D), or discard(T) for a single beat of T: normalized to the base's wires plus D.
+                val datatype = when {
+                    interfaces.size == 1 && parameterValues.isEmpty() -> Datatype.Beat(
+                        interfaces[0], viewLayoutOf(node.genericInterfaces[0].value, interfaceValuesContext, parameterValuesContext)?.base,
+                        describeInterface(node.genericInterfaces[0].value, interfaces[0]),
+                    )
+                    interfaces.isEmpty() && parameterValues.size == 1 -> (parameterValues[0] as? DatatypeParameterValue)?.value
+                    else -> null
+                } ?: throw BuilderDiagnosticException(
+                    BuilderDiagnosticKind.InvalidCombinatorCall(functionName, "expected discard(D): the datatype of the channel it drops"),
+                    node.span,
+                )
+                val structure = datatype.base ?: throw BuilderDiagnosticException(
+                    BuilderDiagnosticKind.InvalidCombinatorCall(functionName, "a null datatype has no channel to drop"), node.span,
+                )
+                return Module.Invocation(functionName, listOf(structure), listOf(DatatypeParameterValue(datatype)))
             }
             PredefinedFunctionNames.MAP -> {
                 fun invalidMap(reason: String): Nothing =

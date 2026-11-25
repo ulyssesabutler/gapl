@@ -31,7 +31,7 @@ function zero() null => o: word {
 // and a fold (an eager fork); `j` is an independent infinite channel feeding a standing scan.
 @ready_valid function test() i: stream(word), j: infinite(word) => sums: stream(word), check: word, totals: infinite(word) {
     i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
-    a => scan(word, word, word, sum_step(), zero()) => sums;
-    b => fold(word, word, mix_step(), zero()) => check;
-    j => standing_scan(word, word, word, total_step(), zero()) => totals;
+    a, zero()@ready_valid => scan(word, word, word, sum_step()) => sums, discard(word);
+    b, zero()@ready_valid => fold(word, word, mix_step()) => check;
+    j, zero()@ready_valid => standing_scan(word, word, word, total_step()) => totals;
 }

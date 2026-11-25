@@ -44,6 +44,10 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     FOLD("fold"),
     STANDING_SCAN("standing_scan"),
     MAP_LIFECYCLES("map_lifecycles"),
+
+    // A sink that accepts and drops a channel of any datatype, under its caller's protocol (type-system.md §1,
+    // 3d design). Lowered by NodeBuilder to a pass-through whose input is consumed and whose `ready` is 1.
+    DISCARD("discard"),
     ;
 
     companion object {

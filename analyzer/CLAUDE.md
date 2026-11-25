@@ -255,12 +255,14 @@ plus one `last` handshake port per `stream` level (`i$$last`, `i$$last1`, … by
 port whose datatype contains a `seq` (`DatatypeNotYetCompiled`). Datatypes ride along per channel group in
 `NodeBuilder.groupDatatypes`; a group with none is a single beat. The combinators are lowered in `NodeBuilder`:
 `map` to an island over its step; `scan`/`fold`/`standing_scan` to an island plus an `AccumulatorFunction`
-(a handshake primitive, expanded by `HandshakeLowering`); `map_lifecycles` invokes its function as any call and
-then shifts that call's channel flags down a depth. A `@valid` function that holds state gets an
+(a handshake primitive, expanded by `HandshakeLowering`), whose second input port is the seed — a channel taken
+once per lifecycle, gated by the accumulator's `in_lifecycle` output (stage 3d.1) — and `scan` has a second
+output, `final`; `discard` to a pass-through sink whose `ready` is 1; `map_lifecycles` invokes its function as any
+call and then shifts that call's channel flags down a depth. A `@valid` function that holds state gets an
 `island$$enable` input (`ProgramContext.needsEnable`) — coercion C drives it with the island's `fire` to freeze
 the callee's state — and because that makes a C island's control and callee depend on each other at instance
 granularity, `simengine`'s `PlanBuilder` iterates such strongly connected groups to a fixpoint instead of
-assuming a DAG. See `brainstorming/claude/type-system.md`, "3a implemented" through "3c.3 implemented".
+assuming a DAG. See `brainstorming/claude/type-system.md`, "3a implemented" through "3d.1 implemented".
 
 ## Known gotchas
 

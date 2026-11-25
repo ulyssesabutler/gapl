@@ -13,6 +13,8 @@ import com.uabutler.netlistir.netlist.*
 import com.uabutler.netlistir.util.AccumulatorFunction
 import com.uabutler.netlistir.util.LiteralFunction
 import com.uabutler.netlistir.util.LogicalAndFunction
+import com.uabutler.netlistir.util.LogicalNotFunction
+import com.uabutler.netlistir.util.LogicalOrFunction
 import com.uabutler.netlistir.util.PredefinedFunction
 import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LazyForkFunction
@@ -177,13 +179,24 @@ class NodeBuilder(
 
     // `lasts` holds a channel's `last` flags by depth (one per stream level; empty if none), wired along
     // exactly valid's path. A sink's `lasts[d]` are the wires driven by its source's depth-d flag.
-    private class ChannelSource(val description: String, val span: SourceSpan, val valid: OutputWire, val ready: InputWire?, val lasts: List<OutputWire> = emptyList())
+    // `alwaysValid` marks a @valid island with no inputs - a constant.
+    private class ChannelSource(
+        val description: String,
+        val span: SourceSpan,
+        val valid: OutputWire,
+        val ready: InputWire?,
+        val lasts: List<OutputWire> = emptyList(),
+        val alwaysValid: Boolean = false,
+    )
+    // `seedOf` names the combinator whose seed this is: under @valid it may only be fed by a constant, since
+    // anything else would be a join (type-system.md §1, "Seeds are channels again").
     private class ChannelSink(
         val groups: List<InputWireVectorGroup>,
         val valids: List<InputWire>,
         val ready: OutputWire?,
         val description: String,
         val lasts: List<List<InputWire>> = emptyList(),
+        val seedOf: String? = null,
     )
 
     /** Every channel's handshake, by the output group carrying its data. */
@@ -204,19 +217,24 @@ class NodeBuilder(
     )
 
     /*
-     * How an accumulating combinator's island meets its channel. `fire` is driven with the island's fire (its
-     * input's valid under @valid; valid && ready under @ready_valid). `lastSink` receives the input channel's
-     * `last` (null for standing_scan, whose input has none) and `lastSources` are the flags its output channel
-     * presents (scan's output keeps the input's `last`). `producedWhen` is set for fold, which produces output
-     * only on the last beat; `validSink` / `validSource` carry the input's valid to qualify it.
+     * How an accumulating combinator's island meets its channels. Its one input is the beat channel; the seed,
+     * `seed`, is a second channel consumed only at a lifecycle's first beat (`inLifecycle` low). `fire` is driven
+     * with the island's fire (its input's valid under @valid; valid && ready under @ready_valid). `lastSink`
+     * receives the input channel's `last` (null for standing_scan, whose input has none) and `lastSources` are the
+     * flags its first output presents (scan's output keeps the input's `last`). `producedWhen` holds, per output,
+     * null for one that emits on every fire, or the input's `last` for one that emits only at a lifecycle's end
+     * (fold's result, scan's `final`); `validSink` / `validSource` carry the input's valid to qualify them.
      */
     private class AccumulatorHooks(
+        val seed: InputWireVectorGroup,
+        val seedOf: String,
+        val inLifecycle: OutputWire,
         val fire: InputWire,
         val lastSink: InputWire?,
         val lastSources: List<OutputWire>,
-        val producedWhen: OutputWire? = null,
-        val validSink: InputWire? = null,
-        val validSource: OutputWire? = null,
+        val producedWhen: List<OutputWire?>,
+        val validSink: InputWire,
+        val validSource: OutputWire,
     )
     private val channelIslands = mutableListOf<ChannelIsland>()
 
@@ -308,11 +326,11 @@ class NodeBuilder(
             val outerIn = lift.outerFlags.map { listOf(it.first) }
             val outerOut = lift.outerFlags.map { it.second }
             channelSinks.replaceAll { sink ->
-                if (lift.input in sink.groups) ChannelSink(sink.groups, sink.valids, sink.ready, sink.description, outerIn + sink.lasts) else sink
+                if (lift.input in sink.groups) ChannelSink(sink.groups, sink.valids, sink.ready, sink.description, outerIn + sink.lasts, sink.seedOf) else sink
             }
             lift.outputs.forEach { output ->
                 channelSources[output]?.let { source ->
-                    channelSources[output] = ChannelSource(source.description, source.span, source.valid, source.ready, outerOut + source.lasts)
+                    channelSources[output] = ChannelSource(source.description, source.span, source.valid, source.ready, outerOut + source.lasts, source.alwaysValid)
                 }
             }
         }
@@ -335,6 +353,12 @@ class NodeBuilder(
                     joined += sources
                 }
                 sources.size == 1 -> {
+                    if (sink.seedOf != null && protocol == Protocol.VALID && !sources.single().alwaysValid) {
+                        diagnosticsCollector.reportError(
+                            BuilderDiagnosticKind.JoinInValidFunction(functionName, sink.seedOf, 2),
+                            nodeSpans[sink.groups.first().parentNode] ?: functionDefinitionAstNode.span,
+                        )
+                    }
                     sink.valids.forEach { module.connect(it as InputWire, sources.single().valid) }
                     // Datatype checks give both sides the same flags; a mismatch was already reported.
                     sources.single().lasts.forEachIndexed { depth, last ->
@@ -373,9 +397,17 @@ class NodeBuilder(
         val hooks = island.accumulator
         // No stalls, so every valid beat fires - unless this function is frozen (an island in @ready_valid).
         hooks?.let { module.connect(it.fire, enable?.let { frozen -> andGate(valid, frozen, island.span) } ?: valid) }
-        val outValid = hooks?.producedWhen?.let { andGate(valid, it, island.span) } ?: valid
-        val outLasts = relays.map { it.second }.ifEmpty { hooks?.lastSources.orEmpty() }
-        island.outputs.forEach { channelSources[it] = ChannelSource(describe(it), island.span, outValid, ready = null, lasts = outLasts) }
+        island.outputs.forEachIndexed { o, output ->
+            val producedWhen = hooks?.producedWhen?.get(o)
+            channelSources[output] = ChannelSource(
+                description = describe(output),
+                span = island.span,
+                valid = producedWhen?.let { andGate(valid, it, island.span) } ?: valid,
+                ready = null,
+                lasts = relays.map { it.second }.ifEmpty { if (o == 0) hooks?.lastSources.orEmpty() else emptyList() },
+                alwaysValid = island.inputs.isEmpty(),
+            )
+        }
 
         if (island.inputs.isEmpty()) {
             val one = createHandshakeNode(LiteralFunction(1, BigInteger.ONE), island.span)
@@ -386,17 +418,23 @@ class NodeBuilder(
                 lasts = relays.map { listOf(it.first) }.ifEmpty { listOfNotNull(hooks?.lastSink).map { listOf(it) } },
             )
         }
+        // The seed: a constant, so always valid - nothing to wait for (wireChannels rejects anything else).
+        hooks?.let { channelSinks += ChannelSink(listOf(it.seed), emptyList(), ready = null, description = "the seed of ${it.seedOf}", seedOf = it.seedOf) }
     }
 
     // A @ready_valid island's control (IslandControlFunction): a join over its inputs, an eager fork over its
     // outputs. For a @valid callee (coercion C) the callee's own valids also see the input's valid, and the
     // control learns which outputs it produced from the callee's output valids; a stream port's `last` goes
     // into the callee and comes out of it the same way.
+    //
+    // An accumulator's seed is the control's second input, needed only at a lifecycle's first beat: it counts as
+    // valid while the lifecycle is under way, and is taken (ready) only by the fire that starts one.
     private fun wireReadyValidIsland(island: ChannelIsland) {
 
         val hooks = island.accumulator
+        val inputCount = island.inputs.size + (if (hooks != null) 1 else 0)
         val function = IslandControlFunction(
-            island.inputs.size, island.outputs.size, producedByCallee = island.calleeValids != null || hooks?.producedWhen != null,
+            inputCount, island.outputs.size, producedByCallee = island.calleeValids != null || hooks != null,
         )
         val control = createHandshakeNode(function, island.span)
         val relays = lastRelays(island.lastCount, island.span)
@@ -416,13 +454,31 @@ class NodeBuilder(
                     .ifEmpty { listOfNotNull(hooks?.lastSink).map { listOf(it) } },
             )
         }
+
+        // The seed: valid enough once the lifecycle has started; taken by the fire that starts one.
+        val seedPresent = hooks?.let {
+            val seedIndex = island.inputs.size
+            val (seedValidSink, seedValid) = bitRelay(island.span)
+            val notStarted = createHandshakeNode(LogicalNotFunction, island.span).also { gate -> module.connect(gate.inputWires().single(), it.inLifecycle) }
+            val seedReady = andGate(outputBit(control, function.inReady(seedIndex)), notStarted.outputWires().single(), island.span)
+            val present = createHandshakeNode(LogicalOrFunction, island.span).also { gate ->
+                module.connect(gate.inputWires()[0], seedValid)
+                module.connect(gate.inputWires()[1], it.inLifecycle)
+            }.outputWires().single()
+            module.connect(inputBit(control, function.inValid(seedIndex)), present)
+            channelSinks += ChannelSink(listOf(it.seed), listOf(seedValidSink), seedReady, "the seed of ${it.seedOf}", seedOf = it.seedOf)
+            present
+        }
+
         island.outputs.forEachIndexed { o, output ->
             island.calleeValids?.let { valids ->
                 module.connect(inputBit(control, function.produced(o)), valids.getValue(HandshakePorts.valid(output.identifier)).wires().single() as OutputWire)
             }
-            // fold: an output only for the last beat - qualified by the input's valid, as a callee's own would be.
-            hooks?.producedWhen?.let { last ->
-                module.connect(inputBit(control, function.produced(o)), andGate(hooks.validSource!!, last, island.span))
+            // An accumulator's output is produced when the beat and the seed are both there - and, for one that
+            // emits at a lifecycle's end, only on the last beat.
+            hooks?.let {
+                val present = andGate(it.validSource, seedPresent!!, island.span)
+                module.connect(inputBit(control, function.produced(o)), it.producedWhen[o]?.let { last -> andGate(present, last, island.span) } ?: present)
             }
             channelSources[output] = ChannelSource(
                 description = describe(output),
@@ -431,7 +487,7 @@ class NodeBuilder(
                 ready = inputBit(control, function.outReady(o)),
                 lasts = relays.map { it.second }
                     .ifEmpty { calleeLasts(island.calleeValids, output.identifier).map { it as OutputWire } }
-                    .ifEmpty { hooks?.lastSources.orEmpty() },
+                    .ifEmpty { if (o == 0) hooks?.lastSources.orEmpty() else emptyList() },
             )
         }
     }
@@ -1113,6 +1169,7 @@ class NodeBuilder(
                 return lowerAccumulating(invocationName, invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.MAP_LIFECYCLES ->
                 return lowerMapLifecycles(invocationName, invocation, callSiteSpan, coercion, argumentCoercion)
+            PredefinedFunctionNames.DISCARD -> return lowerDiscard(invocation, callSiteSpan, coercion)
             else -> {}
         }
         val isIsland = validateCallProtocol(invocation, callSiteSpan, coercion)
@@ -1347,10 +1404,12 @@ class NodeBuilder(
     }
 
     /*
-     * scan(T, S, U, step, init), fold(T, A, step, init), standing_scan(T, S, U, step, init): an island over the
-     * step with an AccumulatorFunction attached (type-system.md §1, 3c design). The step is an ordinary call;
-     * the island's input is a pass-through of the beat interface, since a scan's step sees `last(T)` - the beat
-     * plus the channel's `last` - which no channel carries as data. `init` is a zero-input @pure function.
+     * scan(T, S, U, step), fold(T, A, step), standing_scan(T, S, U, step): an island over the step with an
+     * AccumulatorFunction attached (type-system.md §1, 3c and 3d designs). The step is an ordinary call; the
+     * island's input is a pass-through of the beat interface, since a scan's step sees `last(T)` - the beat plus
+     * the channel's `last` - which no channel carries as data. The second input is the seed, a channel of S taken
+     * at each lifecycle's first beat. Outputs: scan's per-beat output and its `final` state; fold's result;
+     * standing_scan's per-beat output.
      */
     private fun lowerAccumulating(invocationName: String, invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
         val name = invocation.gaplFunctionName
@@ -1364,7 +1423,6 @@ class NodeBuilder(
         val input = (invocation.parameters[0] as DatatypeParameterValue).value
         val output = (invocation.parameters[1] as DatatypeParameterValue).value
         val step = (invocation.parameters[2] as FunctionInstantiationParameterValue).value
-        val init = (invocation.parameters[3] as FunctionInstantiationParameterValue).value
         val state = invocation.interfaces.single()
         val beat = input.base!!
         val isFold = kind == PredefinedFunctionNames.FOLD
@@ -1385,24 +1443,15 @@ class NodeBuilder(
             invalid("'${step.gaplFunctionName}' must have the shape $stepShape for the interfaces given")
         }
 
-        // `zeros(S)` is lowered to wiring rather than being a node of its own; anything else is an ordinary call.
-        val (initInputs, initOutputs) = if (PredefinedFunctionNames.from(init.gaplFunctionName) == PredefinedFunctionNames.ZEROS) {
-            lowerZeros(init, callSiteSpan).let { it.inputs to it.outputs }
-        } else {
-            createNodeFromFunctionInvocation(AnonymousIdentifierGenerator.genIdentifier(), init, callSiteSpan)
-                .let { it.inputWireVectorGroups to it.outputWireVectorGroups }
-        }
-        if (initInputs.isNotEmpty() || initOutputs.map { it.gaplStructure } != listOf(state)) {
-            invalid("'${init.gaplFunctionName}' must take no inputs and produce the state")
-        }
-
-        // The accumulator: init and next in, current to the step's state input.
+        // The accumulator: the seed and next in, current to the step's state input.
+        val seed = conversionPassThrough(state, callSiteSpan)
         val width = stepIn[1].wires().size
         val accumulator = createHandshakeNode(AccumulatorFunction(width), callSiteSpan)
         val (accInit, accNext, accFire, accLast) = accumulator.inputWireVectorGroups
-        connectWires(accInit.wires(), initOutputs.single().wires())
+        val (accCurrent, accInLifecycle) = accumulator.outputWireVectorGroups
+        connectWires(accInit.wires(), seed.outputWires())
         connectWires(accNext.wires(), stepOut.last().wires())
-        connectWires(stepIn[1].wires(), accumulator.outputWireVectorGroups.single().wires())
+        connectWires(stepIn[1].wires(), accCurrent.wires())
 
         // The beat: a pass-through of T is the island's input; scan's step also gets the channel's `last`.
         val beatIn = conversionPassThrough(beat, callSiteSpan)
@@ -1417,28 +1466,59 @@ class NodeBuilder(
 
         val (fireSink, fireSource) = bitRelay(callSiteSpan)
         module.connect(accFire.wires().single() as InputWire, fireSource)
-        val (validSink, validSource) = if (isFold) bitRelay(callSiteSpan) else null to null
+        val (validSink, validSource) = bitRelay(callSiteSpan)
 
         val inputGroup = beatIn.inputWireVectorGroups.single()
-        val outputGroup = stepOut.first()
+        val seedGroup = seed.inputWireVectorGroups.single()
+        // scan: the per-beat output, then `final` - the next state, emitted on the last beat. fold: its result.
+        val outputGroups = if (isScan) stepOut else listOf(stepOut.first())
         groupDatatypes[inputGroup] = input
-        groupDatatypes[outputGroup] = output
+        groupDatatypes[outputGroups.first()] = output
         islands += step to callSiteSpan                               // the step must be register-free
-        islands += init to callSiteSpan                               // ...and so must init
         channelIslands += ChannelIsland(
             inputs = listOf(inputGroup),
-            outputs = listOf(outputGroup),
+            outputs = outputGroups,
             span = callSiteSpan,
             accumulator = AccumulatorHooks(
+                seed = seedGroup,
+                seedOf = name,
+                inLifecycle = accInLifecycle.wires().single() as OutputWire,
                 fire = fireSink,
                 lastSink = lastSink,
                 lastSources = if (isScan) listOf(lastSource!!) else emptyList(),
-                producedWhen = if (isFold) lastSource else null,
+                producedWhen = when (kind) {
+                    PredefinedFunctionNames.SCAN -> listOf(null, lastSource)
+                    PredefinedFunctionNames.FOLD -> listOf(lastSource)
+                    else -> listOf(null)
+                },
                 validSink = validSink,
                 validSource = validSource,
             ),
         )
-        return IOGroups.fromWireVectorGroups(inputs = listOf(inputGroup), outputs = listOf(outputGroup))
+        return IOGroups.fromWireVectorGroups(inputs = listOf(inputGroup, seedGroup), outputs = outputGroups)
+    }
+
+    /*
+     * discard(D): a sink that accepts everything - the input is a pass-through whose outputs go nowhere, and under
+     * @ready_valid its `ready` is 1 (type-system.md §1, 3d design). Its protocol is the caller's, so it takes no
+     * coercion mark, and in a @pure body it is just an unused value.
+     */
+    private fun lowerDiscard(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        if (coercion != null) {
+            throw BuilderDiagnosticException(
+                BuilderDiagnosticKind.InvalidCombinatorCall("discard", "discard takes its caller's protocol, so it is never marked with one"),
+                callSiteSpan,
+            )
+        }
+        val datatype = (invocation.parameters.single() as DatatypeParameterValue).value
+        val sink = conversionPassThrough(invocation.interfaces.single(), callSiteSpan)
+        val input = sink.inputWireVectorGroups.single()
+        groupDatatypes[input] = datatype
+        if (protocol != Protocol.PURE) {
+            val ready = if (protocol == Protocol.READY_VALID) createHandshakeNode(LiteralFunction(1, BigInteger.ONE), callSiteSpan).outputWires().single() else null
+            channelSinks += ChannelSink(listOf(input), emptyList(), ready, "discard")
+        }
+        return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = emptyList())
     }
 
     // An anonymous PassThroughNode of one structure - the building block lowered calls are made of.
