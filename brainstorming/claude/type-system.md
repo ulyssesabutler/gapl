@@ -459,6 +459,25 @@ can come later, and **`register` retirement waits until all four are rewritten**
   latency — is the case that needs a join; it arrives with the memory primitive (`applications.md` tier 3).
   So every 3c combinator has exactly one input channel, and joins, seed timing and the seed's rate
   assertion all leave 3c. **The join design worked out first is kept for that return** — §10 item 25.
+- **Seeds are channels again — reopened (2026-11-25), narrowly.** The survey above holds only if no frame is
+  ever split and every configuration value is compile-time. Aspirational ISSUE 25 broke the first: realigning
+  a payload is a fork, so any split → transform → concat design (AES-CTR's IV, GCM's J0, the load balancer's
+  rewrite) needs a header-derived seed on another channel. And the decision was really buying deadlock freedom,
+  which GAPL does not otherwise promise under `@ready_valid` (lazy-fork diamonds, ISSUE 26's unbuffered
+  split → join, two `infinite` ports at an island). So:
+  - **`init` is a channel, `seed: single(S)`, consumed once per lifecycle**: the scan waits for it at a
+    lifecycle's first beat and holds it to the end — §4's sticky latch, per lifecycle. A constant is the
+    special case (a zero-input callee is always valid), so existing code is unchanged.
+  - **A data seed needs `@ready_valid`**, or an island when called from `@valid` code — the existing join rule.
+    `@valid`'s no-join rule stays: it is about silent data loss, not deadlock.
+  - **No deadlock or rate guarantee.** One seed per lifecycle is the user's contract; the cheap help is a
+    simulation-time assertion (a seed with no lifecycle to start, a lifecycle stuck waiting). Item 25's clock
+    analysis stays future work, as a checker rather than a prerequisite.
+  - **Standing configuration values** (aspirational ISSUES 18/21/22: HMAC's and AES's keys) stay a separate,
+    later feature on an `always` clock; a per-lifecycle seed covers them only crudely.
+  - *Cost:* small. The accumulator already takes `init` as a port; `fire` gains the seed's `valid` on a
+    lifecycle's first beat, the seed's `ready` is `fire && !in_lifecycle`, and the one-input-channel check
+    exempts the seed. Not yet scheduled.
 - **Flag well-formedness is checked in 3d, not 3c.** "An outer flag implies the inner ones" holds only for
   chains of streams: in `stream(seq { a: stream(X); b: single(Y) })` the outer flag lands on `b`'s beat,
   with `a`'s long clear. The real rule — a flag is set only where the datatype lets a lifecycle at that
@@ -3121,7 +3140,9 @@ Ordered roughly by how much they block.
     three motivating cases dissolve — the nonce and the header-field seed are state written by a header
     stage (3d's `scan_stages`), and the time-multiplexed fold takes the block as its input — and a survey of
     the roadmap found no seed that must arrive on an independent channel before memories exist. See "Seeds
-    are constants" in §1's 3c design, and item 25 for what a real data seed will need.
+    are constants" in §1's 3c design, and item 25 for what a real data seed will need. **Reopened
+    (2026-11-25): a seed is a `single(S)` channel again, `@ready_valid`-only and with no timing guarantee** —
+    see "Seeds are channels again" in §1's 3c design.
 17. **Round-tripping outer state, and the beat-granular standing scan.** *Not a blocker; deferred
     2026-10.* When an outer state only round-trips an inner scan's state — outer's next value is exactly
     the inner's final value, and the inner's seed is exactly the outer's current value — the two
@@ -3204,7 +3225,9 @@ Ordered roughly by how much they block.
       whether `last` already arrived, so no tag is transmitted. General `choice` is not needed for either.
 25. **Joins between channels whose relative timing must be proved — a clock analysis.** *Designed in outline,
     deferred 2026-11 until memories (or another independent per-lifecycle input) arrive.* Worked out while
-    seeds were still ports; kept because a real data seed or a lookup result will need it.
+    seeds were still ports; kept because a real data seed or a lookup result will need it. *Since
+    2026-11-25 data seeds are allowed without it* (§1, "Seeds are channels again"): this analysis would be a
+    checker for them, no longer a prerequisite.
 
     *The problem.* A seed is a join of two channels. Under `@valid` nothing can wait, so a join is sound only
     when the second channel is known to arrive in time; under `@ready_valid` a join waits, but can deadlock.
