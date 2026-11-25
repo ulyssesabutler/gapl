@@ -3,6 +3,7 @@ package com.uabutler.ast.node.staticexpressions
 import com.uabutler.ast.node.GAPLNode
 import com.uabutler.ast.node.IdentifierNode
 import com.uabutler.ast.node.IntegerLiteralNode
+import com.uabutler.ast.node.datatypes.DatatypeExpressionNode
 import com.uabutler.diagnostics.SourceSpan
 
 sealed interface StaticExpressionNode: GAPLNode
@@ -85,6 +86,17 @@ data class GreaterThanEqualsStaticExpressionNode(
     override val span: SourceSpan,
     val lhs: StaticExpressionNode,
     val rhs: StaticExpressionNode,
+): StaticExpressionNode
+
+/**
+ * A static `if` comparing two datatypes (type-system.md §6): true when they are equal under the compatibility
+ * rule (`Datatype` equality), negated for `!=`. Only ever a whole predicate - nothing evaluates it as an integer.
+ */
+data class DatatypeComparisonStaticExpressionNode(
+    override val span: SourceSpan,
+    val lhs: DatatypeExpressionNode,
+    val rhs: DatatypeExpressionNode,
+    val equal: Boolean,
 ): StaticExpressionNode
 
 data class ErrorStaticExpressionNode(

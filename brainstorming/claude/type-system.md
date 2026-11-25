@@ -734,6 +734,22 @@ for constants and add a four-argument form taking a port — was two spellings o
   Regression against the pre-3a baseline: `gapl-example`, all 14 baseline Verilator fixture outputs and the 8
   original netfpga applications byte-identical.
 
+**3d.2 implemented (2026-11-25).** A static `if` may compare datatypes: `if (I == eth_beat)`, `if (D ==
+stream(word))`, `if (word != D)`, `if (T == wire[16])`. Grammar: the predicate is a new rule,
+`conditionalPredicate`, whose first alternative is `datatypeExpression (== | !=) datatypeExpression` and second a
+plain expression. A bare `a == b` matches the first either way, so the resolver decides: it is a datatype
+comparison if either side is a constructor or a name for a datatype, interface, lambda binder, or datatype- or
+interface-kind parameter (or `wire`, possibly indexed), and an integer comparison otherwise — exactly what every
+`if` meant before. A datatype comparison becomes `DatatypeComparisonStaticExpressionNode`, only ever a whole
+predicate; `NodeBuilder` builds both sides and compares them with `Datatype` equality, the compatibility rule, so
+two same-shaped views compare equal (interfaces are structural until §10 item 18). Only the taken branch is
+elaborated, as for integer `if`s; `ProgramContext.holdsState` still looks at both, so a function whose only state
+is in an untaken branch gets an `island$$enable` it does not need — harmless. Not supported: datatype comparisons
+combined with `&&`/`||` (static `&&`/`||` are unsupported anyway). Verified by `StaticTypeIfDiagnosticsTest`
+(branch selection with constructors, bare interfaces, `!=`, a branch that would not compile for the instantiation
+that skips it, and integer predicates unchanged); a mutant making every datatype comparison true fails it.
+Regression: byte-identical, `aes/register-minimization` aside (its known retiming variation, still 488 registers).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

@@ -206,8 +206,16 @@ functionIOList:
 conditionalCircuitBody: circuitStatement | CurlyL circuitStatement* CurlyR;
 
 conditional:
-    If ParenL predicate=expression ParenR ifBody=conditionalCircuitBody
+    If ParenL predicate=conditionalPredicate ParenR ifBody=conditionalCircuitBody
     (Else elseBody=conditionalCircuitBody)?
+;
+
+// A static `if`'s condition: an integer expression, or a comparison of datatypes - `I == eth_beat`,
+// `I != stream(axi_beat)` - for a function generic over datatypes (type-system.md §6, "Stage-generic
+// functions"). A plain `a == b` parses as a comparison either way; the resolver decides by what the names are.
+conditionalPredicate:
+      lhs=datatypeExpression op=(Equals|NotEquals) rhs=datatypeExpression #comparisonPredicate
+    | expression #expressionPredicate
 ;
 
 circuitStatement:

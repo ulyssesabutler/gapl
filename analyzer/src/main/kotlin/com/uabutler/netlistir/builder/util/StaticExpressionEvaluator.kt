@@ -55,6 +55,9 @@ object StaticExpressionEvaluator {
                         e.span,
                     )
             }
+            is DatatypeComparisonStaticExpressionNode -> throw IllegalStateException(
+                "A datatype comparison is only ever a whole `if` predicate, which NodeBuilder evaluates - this is a compiler bug"
+            )
             is ErrorStaticExpressionNode -> throw IllegalStateException(
                 "Reached NodeBuilder with an error node (${e.message}) that should have been caught by semantic analysis - this is a compiler bug"
             )

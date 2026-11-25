@@ -5,6 +5,7 @@ import com.uabutler.ast.node.InstantiationNode
 import com.uabutler.ast.node.ProtocolAnnotationNode
 import com.uabutler.ast.node.functions.FunctionDefinitionNode
 import com.uabutler.ast.node.functions.circuits.*
+import com.uabutler.ast.node.staticexpressions.DatatypeComparisonStaticExpressionNode
 import com.uabutler.diagnostics.BuilderDiagnosticKind
 import com.uabutler.diagnostics.DiagnosticsCollector
 import com.uabutler.diagnostics.SourceSpan
@@ -718,12 +719,17 @@ class NodeBuilder(
         return when (circuitStatementNode) {
             is NonConditionalCircuitStatementNode -> listOf(circuitStatementNode.statement)
             is ConditionalCircuitStatementNode -> {
-                val predicateValue = StaticExpressionEvaluator.evaluateStaticExpressionWithContext(
-                    staticExpression = circuitStatementNode.predicate,
-                    context = parameterValuesContext,
-                )
+                // Elaboration, not a mux: only the branch taken is built (type-system.md §6, "Stage-generic functions").
+                val taken = when (val predicate = circuitStatementNode.predicate) {
+                    is DatatypeComparisonStaticExpressionNode -> {
+                        val lhs = programContext.buildDatatypeWithContext(predicate.lhs, interfaceValuesContext, parameterValuesContext)
+                        val rhs = programContext.buildDatatypeWithContext(predicate.rhs, interfaceValuesContext, parameterValuesContext)
+                        (lhs == rhs) == predicate.equal
+                    }
+                    else -> StaticExpressionEvaluator.evaluateStaticExpressionWithContext(predicate, parameterValuesContext) != BigInteger.ZERO
+                }
 
-                if (predicateValue != BigInteger.ZERO) {
+                if (taken) {
                     circuitStatementNode.ifBody.flatMap { getCircuitExpressionsFromCircuitStatement(it) }
                 } else {
                     circuitStatementNode.elseBody.flatMap { getCircuitExpressionsFromCircuitStatement(it) }
