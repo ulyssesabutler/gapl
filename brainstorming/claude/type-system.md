@@ -698,6 +698,18 @@ a `@valid` channel versus a `@ready_valid` one) and before 3d.4 (what "the stage
 | **3d.5** | `scan_stages`: state channels between instantiations, `final`, `@ready_valid` only | a fixture whose stream stage runs an inner `scan` seeded from the header stage |
 | **3d.6** | exit test: the fixed Ethernet + IPv4 parser in simulation, emitting a key per frame | sim-test and Verilator vectors; full regression |
 
+**Stage trackers are per combinator, not per channel (decided 2026-11-25, the 3d.3 checkpoint).** A channel-wide
+tracker is wrong after `fork_eager`, whose branches advance independently, so each `map_stages` / `scan_stages`
+holds its own, as each accumulating combinator holds its accumulator — a handshake primitive attached to its
+island. It holds two: an **input-side** tracker routing each beat to the active stage's instantiation, and an
+**output-side** tracker merging the instantiations' outputs in stage order — separate because a stage may change
+rate (a `stream` stage mapped to a `single`), so input and output stage boundaries need not coincide. Under
+`@valid` the input side advances on the input's `valid && island$$enable` (frozen under coercion C, like the
+accumulator) and the output side on each output beat's `valid`; under `@ready_valid` each advances on its own
+handshake (`valid && ready`). *Constraint for 2d:* under `@valid` the merge assumes at most one instantiation emits
+per cycle, which holds while everything is combinational (all of 3d); instantiations of unequal latency would
+collide, so 2d must equalise them.
+
 **The seed is an input port (decided 2026-11-25, before 3d.1).** `init` is gone from the parameters: the seed is
 the combinators' second input, `i, md5_iv() => scan(T, S, U, step()) => o, discard(S);` for a constant and
 `i, iv => scan(…)` for data, and `fold` and `standing_scan` take theirs the same way. One spelling for both; a
