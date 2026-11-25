@@ -684,6 +684,20 @@ headers, or is a parser a chain of realignments?) to settle first.
   hardware does whatever falls out: for `scan_stages`, a stranded seed, so later packets see stale state
   until reset. The fixes, for when an application needs runts, are recorded with §10 item 19.
 
+**3d implementation sub-steps (agreed 2026-11-25).** The grammar and resolution of `I: stage of D` and of
+`{ I, O -> … }` lambdas went in with 3a. Two checkpoints with the author: before 3d.3 (how the tracker drives
+a `@valid` channel versus a `@ready_valid` one) and before 3d.4 (what "the stages correspond" means for
+`map_stages` — the same count and kinds, or may a `stream` stage map to a `single`).
+
+| step | what | done when |
+|---|---|---|
+| **3d.1** | seeds as channels (the accumulator's `fire` waits on the seed's `valid` at a lifecycle's first beat); `scan`'s `final` output; `discard(T)`; migrate existing `scan` calls | a seeded-scan fixture under `@ready_valid` in sim-test and Verilator; `cms-scan` passes in both modes; regression byte-identical apart from migrated files |
+| **3d.2** | static `if` on types: `if (I == eth_beat)` compares canonical `Datatype`s at elaboration | analyzer tests; untaken branches are never elaborated |
+| **3d.3** | the stage tracker: position in a `seq` channel, the reset rule above, per-stage flag decoding, flag well-formedness, the runt/over-long assertion in simengine | tracker tests; a fixture reading per-stage views |
+| **3d.4** | `map_stages` and the coverage check: one instantiation per stage, `I`/`O` bound pairwise, stage correspondence checked, the tracker routing beats and merging outputs | diagnostics tests; a header-rewrite fixture |
+| **3d.5** | `scan_stages`: state channels between instantiations, `final`, `@ready_valid` only | a fixture whose stream stage runs an inner `scan` seeded from the header stage |
+| **3d.6** | exit test: the fixed Ethernet + IPv4 parser in simulation, emitting a key per frame | sim-test and Verilator vectors; full regression |
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
