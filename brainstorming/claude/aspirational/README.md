@@ -148,7 +148,7 @@ Each item gives the file(s) where it arises. *Tier* is how deep it cuts:
 | # | tier | issue | files |
 |---|---|---|---|
 | 5 | A | Protocol boundaries fall mid-beat: realignment (`drop_front`) and byte-packing `concat` needed everywhere (headline 4) | md5, aes, multi_protocol_parser |
-| 44 | A | `seq` stages can't be header boundaries; a parser is a chain of realign + `parse_as` | multi_protocol_parser |
+| 44 | A | `seq` stages can't be header boundaries; a parser is a chain of realign + `parse_as`. **Deferred 2026-11-25:** status quo (beat-layout views) for now; type-system.md §10 item 26 | multi_protocol_parser |
 | 8 | A | Views banned on external ports vs. structure free at boundaries; `parse_as` / `erase` needed (headline 5) | prelude, md5, switch |
 | 6 | C | Fields straddling beats (dst_ip) are reassembled by hand; header-parser-sketch finding 5's stdlib `parse` | prelude |
 | 7 | B | TCP and UDP diverge at byte 38, so one view of beat 1 can't serve both; minimum-size frames are truncated. `choice` is needed earlier than §10 item 24 says | prelude, header_parser, md5, l4_load_balancer |

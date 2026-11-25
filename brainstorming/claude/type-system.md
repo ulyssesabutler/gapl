@@ -3330,6 +3330,25 @@ Ordered roughly by how much they block.
     Semantics of Pure Esterel* (draft book); Shiple, Berry, Touati, *Constructive Analysis of Cyclic
     Circuits*, ED&TC 1996. What looks new: clocks counted against **lifecycles** (`ends`, `starts`, `stage`)
     rather than a base clock, so one analysis covers seeds, joins and header-derived values.
+26. **Protocol headers are not beat-aligned: what is a `seq` stage?** *Deferred 2026-11-25 (aspirational
+    ISSUE 44); not a blocker.* A `seq` stage is whole beats, but header boundaries fall at byte offsets (on the
+    32-byte bus, Ethernet + IPv4 ends at byte 34, mid-way through beat 1). Today's `ipv4_frame` copes with
+    beat-layout views ("the first two beats are the header"), which serves fixed stacks and 3d's exit test, but
+    breaks on branch-dependent offsets (VLAN: a full set of beat views per protocol combination), runtime offsets
+    (IHL > 5, item 15), and payloads starting mid-beat (aspirational ISSUE 5). Three answers were laid out:
+    - **A. `seq` stays beat-level; headers are described by beat-layout views** (the status quo). Reads are free
+      wires; the cost is authoring.
+    - **B. A parser is a chain of realign + `parse_as` steps** (P4's extract model). Modular, but each
+      realignment costs a beat-wide register and a cycle, and keeping the original frame means a fork whose
+      header-derived values need joins and buffers back (aspirational ISSUES 25, 26).
+    - **C. A header-level `seq`, compiled to beats**: the compiler derives beat views from byte-sized headers.
+      A's cheap reads with B's modularity, but a beat can then hold parts of two stages, which breaks
+      per-stage dispatch — the largest redesign.
+
+    The lean was A for 3d, stating in §4 that stages are beat-granular and not headers, with C recorded as a
+    later compile-time *layout generator* that emits A's views (header-parser-sketch finding 5's stdlib `parse`,
+    generalised; it would absorb aspirational ISSUE 6). Every option needs 3e's byte-granular `drop_front` and
+    `concat` for payloads. Revisit with `choice` (item 24) and the dynamic-offset package (item 15).
 
 ---
 
