@@ -60,8 +60,17 @@ sealed interface Datatype {
         override fun describe() = "null"
     }
 
-    /** One beat of an interface. `viewOf` is the view's base when the interface is a view, for anchoring. */
-    class Beat(val structure: InterfaceStructure, val viewOf: InterfaceStructure?, private val name: String) : Datatype {
+    /**
+     * One beat of an interface. `viewOf` is the view's base when the interface is a view, for anchoring, and
+     * `baseBits` its bit mapping (ViewLayout's), where known: a `seq` stage's beats arrive as the base's wires and
+     * `map_stages` projects them through it. Neither takes part in equality.
+     */
+    class Beat(
+        val structure: InterfaceStructure,
+        val viewOf: InterfaceStructure?,
+        private val name: String,
+        val baseBits: List<Int>? = null,
+    ) : Datatype {
         override val base get() = structure
         override val isBoundedVariable get() = false
         override fun describe() = name

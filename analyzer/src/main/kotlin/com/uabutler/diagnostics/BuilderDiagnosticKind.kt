@@ -162,6 +162,15 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
         override val message get() = "'$name' has datatype null - a channel must carry at least one beat"
     }
 
+    data class NotAStageOf(val functionName: String, val parameterName: String, val datatype: String, val bound: String) : BuilderDiagnosticKind {
+        override val message get() =
+            "'$functionName' is instantiated with $parameterName = $datatype, which is not a stage of $bound"
+    }
+
+    data class InvalidStageBound(val bound: String, val datatype: String) : BuilderDiagnosticKind {
+        override val message get() = "A 'stage of' bound must name a seq, but $bound is $datatype"
+    }
+
     data class MultiBeatPortInPureFunction(val functionName: String, val portName: String, val datatype: String) : BuilderDiagnosticKind {
         override val message get() =
             "Port '$portName' of @pure function '$functionName' has datatype $datatype - every port of a @pure function " +

@@ -799,6 +799,38 @@ application wants one.
 - *Not yet verified end to end:* nothing instantiates a tracker until `map_stages` (3d.4), which carries the
   fixtures the sub-steps table put here. Regression unchanged (byte-identical, the AES variation aside).
 
+**3d.4 implemented (2026-11-25): `map_stages`, the `stage of` bound, and coverage.**
+
+- *Surface.* `i => map_stages(D, E, { I, O -> f(I, O) }) => o;`, in the caller's protocol (no mark), with `f`
+  declared `function f(I: datatype stage of packet, O: datatype stage of out) i: I => o: O` and branching with
+  3d.2's static `if`. Lambdas are now accepted, by `map_stages` only.
+- *Normalization.* `ProgramContext` resolves the lambda away: the invocation becomes D, E, then one ordinary
+  function instantiation per stage pair, built by binding the lambda's two names to the stages' datatypes. The
+  checks of the 3d.4 checkpoint live there: D and E are `seq`s under the same wrapping (`StageLayout.unwrap`)
+  with as many stages.
+- *Lowering* (`NodeBuilder.lowerMapStages`). Each stage's instantiation is a call with its own handshake ports,
+  wired by hand rather than through the body's channel bookkeeping; the combinator presents one sink and one
+  source to the body, like any lowered call. The input side: the base's wires are projected onto each stage's beat
+  (`Datatype.Beat` now carries its view's `baseBits`), each call's `valid` is the input's AND its stage's
+  `active`, its `last` flags are the channel's from the `seq`'s depth down, and under `@ready_valid` the input's
+  `ready` is the OR of each call's `ready` AND its `active`. The output side: each call's output is laid back onto
+  E's base (bits its view leaves out are zero), selected by a one-hot AND/OR over the flattened bits, with `valid`
+  and the `seq`'s own flags selected the same way; flags shallower than the `seq` come straight from the input, as
+  in `map_lifecycles`. Each tracker fires on its own side's handshake, or `valid && island$$enable` under `@valid`.
+  `map_stages` holds state (its trackers), so a `@valid` caller gets `island$$enable`.
+- *`stage of` bound.* Instantiating a function whose `I: datatype stage of S` with a datatype that is not one of
+  `S`'s stages is `NotAStageOf`; a bound naming something other than a `seq` is `InvalidStageBound`.
+- *Coverage* falls out as the 2026-10 design said: a stage no branch drives leaves that instantiation's output
+  undriven (`UndrivenOutputPort`). The diagnostic names the function, not the stage — worth improving.
+- *Verified.* Fixtures `stages-valid` and `stages` (sim-test and Verilator): packets of two header views and a body
+  stream, through one `map_stages` keeping every stage's kind (a bumped field, swapped bytes, a running sum over the
+  body with its `last`) and one folding the body into a single beat (output stages change kind), under random gaps
+  and, for `@ready_valid`, a fork and random backpressure on both outputs; plus a runt (a packet ending on `h1`),
+  which the simulator asserts. Mutants caught: a tracker whose stages never end; an input tracker advancing on
+  `valid` without `ready`. Gating each call's `ready` by its stage's `active` is not observable while every call
+  is combinational — inactive calls see `valid` low — but is kept for 2d. `MapStagesDiagnosticsTest` covers the
+  structure, the bound, coverage and the rejections. Regression byte-identical (the AES variation aside).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

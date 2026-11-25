@@ -18,6 +18,7 @@ import com.uabutler.resolver.scope.Scope
 import com.uabutler.resolver.scope.datatypes.DatatypeExpressionScope
 import com.uabutler.resolver.scope.interfaces.InterfaceExpressionScope
 import com.uabutler.resolver.scope.staticexpressions.StaticExpressionScope
+import com.uabutler.util.PredefinedFunctionNames
 
 /**
  * Generic arguments. `calleeName` is the function being instantiated, when there is one: only built-in
@@ -33,8 +34,8 @@ class GenericParameterValueScope(
     override fun symbols(): List<DeclaredSymbol> = emptyList()
 
     companion object {
-        // Built-in combinators that take a lambda. None yet: map_stages / scan_stages arrive in stage 3d.
-        val combinatorsAcceptingLambdas: Set<String> = emptySet()
+        // Built-in combinators that take a lambda (type-system.md §6, "Stage-generic functions").
+        val combinatorsAcceptingLambdas: Set<String> = setOf(PredefinedFunctionNames.MAP_STAGES.gaplName)
     }
 
     // Horrible, hacky bridge between the grammar's lack of caring about a parameter type and the AST very much caring.

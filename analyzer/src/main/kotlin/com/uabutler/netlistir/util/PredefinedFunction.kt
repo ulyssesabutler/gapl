@@ -112,7 +112,7 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.PROJECT, PredefinedFunctionNames.OVERLAY, PredefinedFunctionNames.ZEROS,
                 PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY, PredefinedFunctionNames.MAP,
                 PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
-                PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.DISCARD ->
+                PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.DISCARD, PredefinedFunctionNames.MAP_STAGES ->
                     throw IllegalStateException(
                         "${invocation.gaplFunctionName} is lowered to wiring by NodeBuilder and should never reach PredefinedFunction.search - this is a compiler bug"
                     )

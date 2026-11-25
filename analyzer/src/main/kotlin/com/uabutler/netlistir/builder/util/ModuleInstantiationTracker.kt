@@ -1,5 +1,6 @@
 package com.uabutler.netlistir.builder.util
 
+import com.uabutler.ast.node.DatatypeGenericParameterTypeNode
 import com.uabutler.ast.node.functions.FunctionDefinitionNode
 import com.uabutler.diagnostics.BuilderDiagnosticKind
 import com.uabutler.diagnostics.SourceSpan
@@ -65,6 +66,18 @@ class ModuleInstantiationTracker(
                 BuilderDiagnosticKind.GenericParameterArityMismatch(instantiationData.gaplFunctionName, e.expected, e.actual),
                 callSiteSpan,
             )
+        }
+
+        // A `stage of` bound: the datatype must be one of the seq's stages (type-system.md §6).
+        astNode.genericParameters.forEach { definition ->
+            val bound = (definition.type as? DatatypeGenericParameterTypeNode)?.stageOf ?: return@forEach
+            val value = (parameterValues[definition.identifier.value] as? DatatypeParameterValue)?.value ?: return@forEach
+            if (value !in programContext.stagesOf(bound.value, bound.span)) {
+                throw BuilderDiagnosticException(
+                    BuilderDiagnosticKind.NotAStageOf(instantiationData.gaplFunctionName, definition.identifier.value, value.describe(), bound.value),
+                    callSiteSpan,
+                )
+            }
         }
 
         val input = astNode.inputFunctionIO.map {

@@ -1,0 +1,51 @@
+interface beat { data: wire[16]; }
+view hdr0 of beat { kind: .data[0:7]; len: .data[8:15]; }
+view hdr1 of beat { a: .data[0:7]; b: .data[8:15]; }
+
+// Two header beats, then a body of one or more beats.
+datatype packet of beat seq { h0: hdr0; h1: hdr1; body: stream(beat); }
+// The same headers, with the body summed into one beat.
+datatype summary of beat seq { h0: hdr0; h1: hdr1; total: beat; }
+
+function bump_kind() i: hdr0 => o: hdr0 {
+    i.kind, literal(8, 1) => add(8) => o.kind;
+    i.len => o.len;
+}
+
+function swap() i: hdr1 => o: hdr1 {
+    i.a => o.b;
+    i.b => o.a;
+}
+
+function sum_step() b: last(beat), s: beat => o: beat, next: beat {
+    b.value.data, s.data => add(16) => declare t: wire[16];
+    t => next.data;
+    t => o.data;
+}
+
+function add_step() b: beat, a: beat => o: beat {
+    b.data, a.data => add(16) => o.data;
+}
+
+function zero() null => o: beat {
+    literal(16, 0) => o.data;
+}
+
+// Stage by stage, each stage keeping its kind: bump h0's kind, swap h1's bytes, and a running sum over the body.
+@valid function rewrite(I: datatype stage of packet, O: datatype stage of packet) i: I => o: O {
+    if (I == hdr0) { i => bump_kind()@valid => o; }
+    else if (I == hdr1) { i => swap()@valid => o; }
+    else { i, zero()@valid => scan(beat, beat, beat, sum_step()) => o, discard(beat); }
+}
+
+// The headers unchanged, and the body - a stream stage - folded into a single one.
+@valid function summarize(I: datatype stage of packet, O: datatype stage of summary) i: I => o: O {
+    if (I == stream(beat)) { i, zero()@valid => fold(beat, beat, add_step()) => o; }
+    else { i => o; }
+}
+
+// Stage 3d.4: map_stages under @valid, over a channel of packets.
+@valid function test() i: infinite(packet) => o: infinite(packet), s: infinite(summary) {
+    i => map_stages(infinite(packet), infinite(packet), { I, O -> rewrite(I, O) }) => o;
+    i => map_stages(infinite(packet), infinite(summary), { I, O -> summarize(I, O) }) => s;
+}

@@ -1,6 +1,7 @@
 package com.uabutler.netlistir.builder.util
 
 import com.uabutler.ast.node.FunctionInstantiationGenericParameterValueNode
+import com.uabutler.ast.node.LambdaGenericParameterValueNode
 import com.uabutler.ast.node.InstantiationNode
 import com.uabutler.ast.node.ProgramNode
 import com.uabutler.ast.node.datatypes.*
@@ -303,7 +304,9 @@ class ProgramContext(program: ProgramNode) {
     private fun instantiationHoldsState(instantiation: InstantiationNode): Boolean {
         val name = instantiation.definitionIdentifier.value
         return when (PredefinedFunctionNames.from(name)) {
-            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN -> true
+            // map_stages holds its stage trackers.
+            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
+            PredefinedFunctionNames.MAP_STAGES -> true
             PredefinedFunctionNames.MAP_LIFECYCLES -> instantiation.genericParameters
                 .filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
                 .any { instantiationHoldsState(it.instantiation) }
@@ -345,8 +348,8 @@ class ProgramContext(program: ProgramNode) {
             }
             is InterfaceDatatypeNode -> {
                 val structure = buildInterfaceWithContext(node.interfaceExpression, interfaceValuesContext, parameterValuesContext)
-                val viewOf = viewLayoutOf(node.interfaceExpression, interfaceValuesContext, parameterValuesContext)?.base
-                Datatype.Beat(structure, viewOf, describeInterface(node.interfaceExpression, structure))
+                val layout = viewLayoutOf(node.interfaceExpression, interfaceValuesContext, parameterValuesContext)
+                Datatype.Beat(structure, layout?.base, describeInterface(node.interfaceExpression, structure), layout?.baseBits)
             }
             is DefinedDatatypeNode -> {
                 val name = node.identifier.value
@@ -438,6 +441,15 @@ class ProgramContext(program: ProgramNode) {
         }
     }
 
+    /** The stages of the `seq` a `stage of` bound names (type-system.md §6): the closed set of datatypes it allows. */
+    fun stagesOf(bound: String, span: SourceSpan): List<Datatype> {
+        val definition = datatypeDefinitions[bound]
+            ?: throw BuilderDiagnosticException(BuilderDiagnosticKind.CannotFindDatatype(bound), span)
+        val datatype = buildDefinedDatatype(definition, emptyList(), emptyList(), span)
+        return (datatype as? Datatype.Seq)?.stages?.map { it.second }
+            ?: throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidStageBound(bound, datatype.describe()), span)
+    }
+
     /** The wires a channel of this datatype is made of: its base. A `null` channel carries nothing. */
     fun channelStructure(datatype: Datatype, name: String, span: SourceSpan): InterfaceStructure =
         datatype.base ?: throw BuilderDiagnosticException(BuilderDiagnosticKind.NullChannel(name), span)
@@ -478,8 +490,8 @@ class ProgramContext(program: ProgramNode) {
             )
         }
 
-        // This supports positional arguments
-        val parameterValues = node.genericParameters.map {
+        // This supports positional arguments. A lambda is not a value: map_stages instantiates it per stage below.
+        val parameterValues = node.genericParameters.filterNot { it is LambdaGenericParameterValueNode }.map {
             ParameterValue.fromNode(
                 node = it,
                 programContext = this,
@@ -591,6 +603,37 @@ class ProgramContext(program: ProgramNode) {
                     interfaces = listOf(interfaces[1]),                    // the state
                     parameters = listOf(DatatypeParameterValue(input), DatatypeParameterValue(output), step),
                 )
+            }
+            PredefinedFunctionNames.MAP_STAGES -> {
+                // map_stages(D, E, { I, O -> f(I, O) }): f instantiated once per pair of corresponding stages
+                // (type-system.md §1, 3d design). Normalized to D, E, then each stage's instantiation in order.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected map_stages(D, E, { I, O -> f(I, O) })"
+                val lambda = node.genericParameters.filterIsInstance<LambdaGenericParameterValueNode>().singleOrNull() ?: invalidCall(usage)
+                if (interfaces.isNotEmpty() || parameterValues.size != 2) invalidCall(usage)
+                val input = (parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
+                val output = (parameterValues[1] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
+                if (lambda.binders.size != 2) invalidCall("its function binds two names, the input and output stage: { I, O -> f(I, O) }")
+
+                val (inputSeq, inputWrapping) = StageLayout.unwrap(input)
+                    ?: invalidCall("D must be a seq, or a seq inside stream / infinite, but it is ${input.describe()}")
+                val (outputSeq, outputWrapping) = StageLayout.unwrap(output)
+                    ?: invalidCall("E must be a seq, or a seq inside stream / infinite, but it is ${output.describe()}")
+                if (inputWrapping != outputWrapping) {
+                    invalidCall("D and E must wrap their seqs the same way, but they are ${input.describe()} and ${output.describe()}")
+                }
+                if (inputSeq.stages.size != outputSeq.stages.size) {
+                    invalidCall("D and E must have as many stages, but ${inputSeq.name} has ${inputSeq.stages.size} and ${outputSeq.name} ${outputSeq.stages.size}")
+                }
+
+                val (inputBinder, outputBinder) = lambda.binders.map { it.value }
+                val instantiations = inputSeq.stages.zip(outputSeq.stages).map { (from, to) ->
+                    val context = parameterValuesContext +
+                        (inputBinder to DatatypeParameterValue(from.second)) + (outputBinder to DatatypeParameterValue(to.second))
+                    FunctionInstantiationParameterValue(buildModuleInvocationDataWithContext(lambda.body, interfaceValuesContext, context))
+                }
+                return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(input), DatatypeParameterValue(output)) + instantiations)
             }
             PredefinedFunctionNames.DISCARD -> {
                 // discard(D), or discard(T) for a single beat of T: normalized to the base's wires plus D.
