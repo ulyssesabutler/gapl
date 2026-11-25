@@ -304,9 +304,9 @@ class ProgramContext(program: ProgramNode) {
     private fun instantiationHoldsState(instantiation: InstantiationNode): Boolean {
         val name = instantiation.definitionIdentifier.value
         return when (PredefinedFunctionNames.from(name)) {
-            // map_stages holds its stage trackers.
+            // map_stages and scan_stages hold their stage trackers.
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
-            PredefinedFunctionNames.MAP_STAGES -> true
+            PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES -> true
             PredefinedFunctionNames.MAP_LIFECYCLES -> instantiation.genericParameters
                 .filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
                 .any { instantiationHoldsState(it.instantiation) }
@@ -604,14 +604,16 @@ class ProgramContext(program: ProgramNode) {
                     parameters = listOf(DatatypeParameterValue(input), DatatypeParameterValue(output), step),
                 )
             }
-            PredefinedFunctionNames.MAP_STAGES -> {
-                // map_stages(D, E, { I, O -> f(I, O) }): f instantiated once per pair of corresponding stages
-                // (type-system.md §1, 3d design). Normalized to D, E, then each stage's instantiation in order.
+            PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES -> {
+                // map_stages(D, E, { I, O -> f(I, O) }), scan_stages(D, E, S, { I, O -> f(I, O) }): f instantiated once
+                // per pair of corresponding stages (type-system.md §1, 3d design). Normalized to D, E, then each
+                // stage's instantiation in order; scan_stages keeps its state S as its one interface.
                 fun invalidCall(reason: String): Nothing =
                     throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
-                val usage = "expected map_stages(D, E, { I, O -> f(I, O) })"
+                val scans = functionName == PredefinedFunctionNames.SCAN_STAGES.gaplName
+                val usage = if (scans) "expected scan_stages(D, E, S, { I, O -> f(I, O) })" else "expected map_stages(D, E, { I, O -> f(I, O) })"
                 val lambda = node.genericParameters.filterIsInstance<LambdaGenericParameterValueNode>().singleOrNull() ?: invalidCall(usage)
-                if (interfaces.isNotEmpty() || parameterValues.size != 2) invalidCall(usage)
+                if (interfaces.size != (if (scans) 1 else 0) || parameterValues.size != 2) invalidCall(usage)
                 val input = (parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
                 val output = (parameterValues[1] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
                 if (lambda.binders.size != 2) invalidCall("its function binds two names, the input and output stage: { I, O -> f(I, O) }")
@@ -633,7 +635,7 @@ class ProgramContext(program: ProgramNode) {
                         (inputBinder to DatatypeParameterValue(from.second)) + (outputBinder to DatatypeParameterValue(to.second))
                     FunctionInstantiationParameterValue(buildModuleInvocationDataWithContext(lambda.body, interfaceValuesContext, context))
                 }
-                return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(input), DatatypeParameterValue(output)) + instantiations)
+                return Module.Invocation(functionName, interfaces, listOf(DatatypeParameterValue(input), DatatypeParameterValue(output)) + instantiations)
             }
             PredefinedFunctionNames.DISCARD -> {
                 // discard(D), or discard(T) for a single beat of T: normalized to the base's wires plus D.

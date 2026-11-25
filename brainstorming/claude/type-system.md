@@ -645,8 +645,13 @@ headers, or is a parser a chain of realignments?) to settle first.
   @ready_valid function f(I: stage of D, O: stage of E) i: I, s: single(S) => o: O, s_end: single(S)
   ```
 
-  The combinator wires its seed to stage 0's `s` and stage k's `s_end` to stage k+1's `s`; it holds no state
-  of its own. A stream stage seeds an inner `scan` from `s` and takes `s_end` from that scan's `final`; a
+  The combinator wires its seed to stage 0's `s` and stage k's `s_end` to stage k+1's `s`. *Corrected
+  (2026-11-25, before 3d.5):* the original said "it holds no state of its own", but a direct handoff deadlocks
+  — stage k's last beat fires an island producing `o` and `s_end` together, which consumes the beat only once
+  both are taken; `s_end` is taken only when stage k+1 starts; stage k+1 cannot start until that beat is consumed.
+  So each handoff between stages goes through a one-entry buffer (a register slice with its own valid / ready,
+  `ChannelBufferFunction`) — the handoff copy already counted under the costs below. The seed into stage 0 and
+  `final` out of the last stage stay direct. A stream stage seeds an inner `scan` from `s` and takes `s_end` from that scan's `final`; a
   `single` stage fires `i`, `s`, `o` and `s_end` together, so it behaves per beat. The handoff is causal
   (stage k emits `s_end` at its last beat; stage k+1 waits on it) but, like every data seed, unchecked: one
   `s_end` per stage is the user's contract (§1, "Seeds are channels again").
@@ -830,6 +835,24 @@ application wants one.
   `valid` without `ready`. Gating each call's `ready` by its stage's `active` is not observable while every call
   is combinational — inactive calls see `valid` low — but is kept for 2d. `MapStagesDiagnosticsTest` covers the
   structure, the bound, coverage and the rejections. Regression byte-identical (the AES variation aside).
+
+**3d.5 implemented (2026-11-25): `scan_stages`.**
+
+- *Surface.* `i, seed => scan_stages(D, E, S, { I, O -> f(I, O) }) => o, final;`, `@ready_valid` only, with
+  `f(I: datatype stage of …, O: datatype stage of …) i: I, s: S => o: O, s_end: S` — the stage and the state in,
+  the stage and the state out. A stream stage's instantiation runs its own combinators, typically
+  `i, s => scan(…) => o, s_end`, its seed being what the earlier stages left.
+- *Lowering.* `NodeBuilder.lowerStages` is `map_stages`' lowering with the state added: the combinator's seed goes
+  to stage 0's `s`, each stage's `s_end` to the next stage's `s` through a `ChannelBufferFunction` (a one-entry
+  register slice: takes an item when empty or when the one it holds leaves that cycle; the only combinational path
+  is `out_ready` to `in_ready`), and the last stage's `s_end` is `final`. The buffer is the correction recorded in
+  the 3d design above; it is also the primitive aspirational ISSUE 26 (split → join) needs.
+- *Verified.* A `scan-stages` fixture (sim-test and Verilator): a per-packet seed on its own channel, h0 xoring
+  itself into the state, h1 adding itself, and the body running its own scan from the result, handing back its final
+  state — under random gaps on both inputs and random backpressure on both outputs, also checking each seed is
+  consumed exactly once per packet. Wiring the handoffs directly, without the buffer, makes it fail, as the
+  deadlock argument predicts. `MapStagesDiagnosticsTest` covers the buffers' count and the rejections (`@valid`
+  callers; an `f` without the state ports). Regression byte-identical (the AES variation aside).
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 

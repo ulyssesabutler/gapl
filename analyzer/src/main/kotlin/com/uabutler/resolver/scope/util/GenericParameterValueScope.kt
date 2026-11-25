@@ -35,7 +35,7 @@ class GenericParameterValueScope(
 
     companion object {
         // Built-in combinators that take a lambda (type-system.md §6, "Stage-generic functions").
-        val combinatorsAcceptingLambdas: Set<String> = setOf(PredefinedFunctionNames.MAP_STAGES.gaplName)
+        val combinatorsAcceptingLambdas: Set<String> = setOf(PredefinedFunctionNames.MAP_STAGES.gaplName, PredefinedFunctionNames.SCAN_STAGES.gaplName)
     }
 
     // Horrible, hacky bridge between the grammar's lack of caring about a parameter type and the AST very much caring.

@@ -45,6 +45,7 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     STANDING_SCAN("standing_scan"),
     MAP_LIFECYCLES("map_lifecycles"),
     MAP_STAGES("map_stages"),
+    SCAN_STAGES("scan_stages"),
 
     // A sink that accepts and drops a channel of any datatype, under its caller's protocol (type-system.md §1,
     // 3d design). Lowered by NodeBuilder to a pass-through whose input is consumed and whose `ready` is 1.

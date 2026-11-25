@@ -25,7 +25,7 @@ object HandshakeLowering {
 
     private val PredefinedFunction.isHandshake
         get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction ||
-            this is AccumulatorFunction || this is StageTrackerFunction
+            this is AccumulatorFunction || this is StageTrackerFunction || this is ChannelBufferFunction
 
     fun lower(modules: List<Module>, assertions: Boolean = false): List<Module> = modules.map { module ->
         val hasPrimitives = module.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isHandshake }
@@ -51,6 +51,7 @@ object HandshakeLowering {
                     is LazyForkFunction -> lazyFork(gates, function, sources)
                     is AccumulatorFunction -> accumulator(gates, function, sources)
                     is StageTrackerFunction -> stageTracker(gates, function, sources, assertions, module.invocation.gaplFunctionName)
+                    is ChannelBufferFunction -> channelBuffer(gates, function, sources)
                     else -> error("not a handshake primitive: $function")
                 }
 
@@ -104,6 +105,23 @@ object HandshakeLowering {
         stateNext.indices.forEach { gates.drive(stateNext[it], gates.mux(fire, state[it], next[it])) }
 
         return List(width) { gates.mux(inLifecycle, init[it], state[it]) } + inLifecycle
+    }
+
+    // See ChannelBufferFunction. Returns `in_ready`, `out_valid`, then `out_data` bit by bit.
+    private fun channelBuffer(gates: Gates, function: ChannelBufferFunction, sources: List<OutputWire>): List<OutputWire> {
+        val width = function.width
+        val inValid = sources[0]
+        val inData = sources.subList(1, 1 + width)
+        val outReady = sources[1 + width]
+
+        val (fullNext, full) = gates.register()
+        val (dataNext, data) = gates.registers(width)
+        val inReady = gates.or(listOf(gates.not(full), outReady))
+        val take = gates.and(listOf(inValid, inReady))
+        val leave = gates.and(listOf(full, outReady))
+        gates.drive(fullNext, gates.or(listOf(take, gates.and(listOf(full, gates.not(leave))))))
+        dataNext.indices.forEach { gates.drive(dataNext[it], gates.mux(take, data[it], inData[it])) }
+        return listOf(inReady, full) + data
     }
 
     /*

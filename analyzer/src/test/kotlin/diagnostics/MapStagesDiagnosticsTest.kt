@@ -6,6 +6,7 @@ import com.uabutler.diagnostics.ResolverDiagnosticKind
 import com.uabutler.netlistir.netlist.MutableModule
 import com.uabutler.netlistir.netlist.ModuleInvocationNode
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
+import com.uabutler.netlistir.util.ChannelBufferFunction
 import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.util.Logger
 import diagnostics.AnalyzerDiagnosticsTestUtil.compileExpectingDiagnostics
@@ -174,6 +175,50 @@ class MapStagesDiagnosticsTest {
             @valid function fixed(I: datatype, O: datatype) i: hdr0 => o: hdr0 { i => o; }
             @valid function f() i: infinite(packet) => o: infinite(packet) {
                 i => map_stages(infinite(packet), infinite(packet), { I, O -> fixed(I, O) }) => o;
+            }
+        """.trimIndent())
+    }
+
+    // ---- scan_stages (3d.5) ----
+
+    private val stepping = """
+        @ready_valid function step(I: datatype stage of packet, O: datatype stage of packet) i: I, s: beat => o: O, s_end: beat {
+            i => o;
+            s => s_end;
+        }
+    """.trimIndent()
+
+    @Test
+    fun `scan_stages threads its state through a buffer between each pair of stages`() {
+        val module = build("""
+            $types
+            $stepping
+            @ready_valid function f() i: infinite(packet), t: beat => o: infinite(packet), final: beat {
+                i, t => scan_stages(infinite(packet), infinite(packet), beat, { I, O -> step(I, O) }) => o, final;
+            }
+        """.trimIndent(), "f")
+        val functions = module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>().map { it.predefinedFunction }
+        assertEquals(2, functions.filterIsInstance<ChannelBufferFunction>().size)   // three stages, two handoffs
+        assertEquals(2, functions.filterIsInstance<StageTrackerFunction>().size)
+    }
+
+    @Test
+    fun `scan_stages is @ready_valid only, and f must take and produce the state`() {
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function vstep(I: datatype stage of packet, O: datatype stage of packet) i: I, s: beat => o: O, s_end: beat {
+                i => o;
+                s => s_end;
+            }
+            @valid function f() i: infinite(packet) => o: infinite(packet), final: beat {
+                i, zero()@valid => scan_stages(infinite(packet), infinite(packet), beat, { I, O -> vstep(I, O) }) => o, final;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @ready_valid function stateless(I: datatype stage of packet, O: datatype stage of packet) i: I => o: O { i => o; }
+            @ready_valid function f() i: infinite(packet), t: beat => o: infinite(packet), final: beat {
+                i, t => scan_stages(infinite(packet), infinite(packet), beat, { I, O -> stateless(I, O) }) => o, final;
             }
         """.trimIndent())
     }

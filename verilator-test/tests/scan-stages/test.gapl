@@ -1,0 +1,43 @@
+interface beat { data: wire[16]; }
+view hdr0 of beat { kind: .data[0:7]; len: .data[8:15]; }
+view hdr1 of beat { a: .data[0:7]; b: .data[8:15]; }
+
+// Two header beats, then a body of one or more beats.
+datatype packet of beat seq { h0: hdr0; h1: hdr1; body: stream(beat); }
+
+// h0: passed through; the state becomes the seed xor the header.
+function mix0() i: hdr0, s: beat => o: hdr0, s_end: beat {
+    i => o;
+    declare raw: wire[16];
+    i.kind => raw[0:7];
+    i.len => raw[8:15];
+    raw, s.data => bitwise_xor(16) => s_end.data;
+}
+
+// h1: passed through; the header is added to the state.
+function mix1() i: hdr1, s: beat => o: hdr1, s_end: beat {
+    i => o;
+    declare raw: wire[16];
+    i.a => raw[0:7];
+    i.b => raw[8:15];
+    raw, s.data => add(16) => s_end.data;
+}
+
+function sum_step() b: last(beat), s: beat => o: beat, next: beat {
+    b.value.data, s.data => add(16) => declare t: wire[16];
+    t => next.data;
+    t => o.data;
+}
+
+// Stage by stage, with the state carried across: the headers write it, and the body - a stream stage - runs its
+// own scan from it, seeded with what the headers left, and hands back that scan's final state.
+@ready_valid function step(I: datatype stage of packet, O: datatype stage of packet) i: I, s: beat => o: O, s_end: beat {
+    if (I == hdr0) { i, s => mix0()@ready_valid => o, s_end; }
+    else if (I == hdr1) { i, s => mix1()@ready_valid => o, s_end; }
+    else { i, s => scan(beat, beat, beat, sum_step()) => o, s_end; }
+}
+
+// Stage 3d.5: scan_stages, each packet seeded from `t`, its state at the end on `finals`.
+@ready_valid function test() i: infinite(packet), t: beat => o: infinite(packet), finals: beat {
+    i, t => scan_stages(infinite(packet), infinite(packet), beat, { I, O -> step(I, O) }) => o, finals;
+}

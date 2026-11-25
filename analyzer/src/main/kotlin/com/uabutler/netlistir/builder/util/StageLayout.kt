@@ -20,8 +20,8 @@ object StageLayout {
     fun depth(wrapping: List<Boolean>) = wrapping.count { it }
 
     /**
-     * Whether each stage is a `stream` (true) or a `single` (false), or null naming the first stage a tracker cannot
-     * follow yet - anything but a beat or a `stream` without a `seq` inside (`repeat`, a nested `seq`, `null`).
+     * Whether each stage is a `stream` (true) or a `single` (false), or a failure naming the first stage a tracker
+     * cannot follow yet - anything but a beat or a `stream` without a `seq` inside (`repeat`, a nested `seq`, `null`).
      */
     fun streamStages(seq: Datatype.Seq): Result<List<Boolean>> = runCatching {
         seq.stages.map { (name, datatype) ->

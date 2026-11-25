@@ -112,7 +112,8 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.PROJECT, PredefinedFunctionNames.OVERLAY, PredefinedFunctionNames.ZEROS,
                 PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY, PredefinedFunctionNames.MAP,
                 PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
-                PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.DISCARD, PredefinedFunctionNames.MAP_STAGES ->
+                PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.DISCARD, PredefinedFunctionNames.MAP_STAGES,
+                PredefinedFunctionNames.SCAN_STAGES ->
                     throw IllegalStateException(
                         "${invocation.gaplFunctionName} is lowered to wiring by NodeBuilder and should never reach PredefinedFunction.search - this is a compiler bug"
                     )
@@ -386,6 +387,22 @@ data class StageTrackerFunction(
     outputs = List(streamStages.size) { IO("active_$it", wire()) },
 ) {
     override val combinationalPaths get() = emptyMap<Int, Set<Int>>()
+}
+
+/**
+ * A one-entry buffer on a `@ready_valid` channel (type-system.md §1, 3d design: scan_stages' handoffs between
+ * stages, which deadlock without one): a register slice holding one item of `width` bits. Inputs: `in_valid`,
+ * `in_data`, `out_ready`. Outputs: `in_ready`, `out_valid`, `out_data`. It takes an item when empty, or when full
+ * and the item it holds leaves in the same cycle, and offers the item it holds. The only combinational path is
+ * `out_ready` to `in_ready`.
+ */
+data class ChannelBufferFunction(
+    val width: Int,
+): PredefinedFunction(
+    inputs = listOf(IO("in_valid", wire()), IO("in_data", wireVector(width)), IO("out_ready", wire())),
+    outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_data", wireVector(width))),
+) {
+    override val combinationalPaths get() = mapOf(2 to setOf(0))
 }
 
 /**

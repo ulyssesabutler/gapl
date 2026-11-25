@@ -30,6 +30,7 @@ import com.uabutler.netlistir.util.UnaryFunction
 import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LazyForkFunction
 import com.uabutler.netlistir.util.AccumulatorFunction
+import com.uabutler.netlistir.util.ChannelBufferFunction
 import com.uabutler.netlistir.util.SimulationAssertFunction
 import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
@@ -546,7 +547,7 @@ object PredefinedFunctionNodeCreator {
             is BitwiseNotFunction -> add(unaryFunction(node))
             LogicalNotFunction -> add(unaryFunction(node))
             is ValidDelayFunction, is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction, is StageTrackerFunction,
-            is SimulationAssertFunction -> throw IllegalStateException(
+            is SimulationAssertFunction, is ChannelBufferFunction -> throw IllegalStateException(
                 "Handshake primitives are expanded by HandshakeLowering before Verilog emission - this is a compiler bug"
             )
         }

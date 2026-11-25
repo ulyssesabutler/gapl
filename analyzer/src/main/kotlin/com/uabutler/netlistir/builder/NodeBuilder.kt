@@ -22,6 +22,7 @@ import com.uabutler.netlistir.util.LazyForkFunction
 import com.uabutler.netlistir.util.BitwiseAndFunction
 import com.uabutler.netlistir.util.BitwiseOrFunction
 import com.uabutler.netlistir.util.StageTrackerFunction
+import com.uabutler.netlistir.util.ChannelBufferFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.util.AnonymousIdentifierGenerator
 import com.uabutler.util.PredefinedFunctionNames
@@ -1176,7 +1177,8 @@ class NodeBuilder(
             PredefinedFunctionNames.MAP_LIFECYCLES ->
                 return lowerMapLifecycles(invocationName, invocation, callSiteSpan, coercion, argumentCoercion)
             PredefinedFunctionNames.DISCARD -> return lowerDiscard(invocation, callSiteSpan, coercion)
-            PredefinedFunctionNames.MAP_STAGES -> return lowerMapStages(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.MAP_STAGES -> return lowerStages(invocation, callSiteSpan, coercion, state = null)
+            PredefinedFunctionNames.SCAN_STAGES -> return lowerStages(invocation, callSiteSpan, coercion, state = invocation.interfaces.single())
             else -> {}
         }
         val isIsland = validateCallProtocol(invocation, callSiteSpan, coercion)
@@ -1512,13 +1514,23 @@ class NodeBuilder(
      * ready back - projecting the base's wires onto the stage's beat; the output side's takes the active stage's
      * output, laid back onto E's base, with its flags. Flags shallower than the seq belong to enclosing lifecycles
      * and are routed around, a wire as in map_lifecycles (nothing here has latency before 2d).
+     *
+     * scan_stages(D, E, S, { I, O -> f(I, O) }) is the same with `state` set: each call also takes `s: S` and
+     * produces `s_end: S`. The combinator's seed (its second input) goes to stage 0's `s`, each stage's `s_end` to
+     * the next stage's `s` through a one-entry buffer - directly, the stage's last beat could not be consumed
+     * until the next stage started, which waits for that beat - and the last stage's `s_end` is its `final`.
      */
-    private fun lowerMapStages(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+    private fun lowerStages(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?, state: InterfaceStructure?): IOGroups {
+        val name = invocation.gaplFunctionName
         fun invalid(reason: String): Nothing =
-            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("map_stages", reason), callSiteSpan)
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(name, reason), callSiteSpan)
 
-        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - map_stages needs a @valid or @ready_valid caller")
-        if (coercion != null) invalid("map_stages takes its caller's protocol, so it is never marked with one")
+        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - $name needs a @valid or @ready_valid caller")
+        if (coercion != null) invalid("$name takes its caller's protocol, so it is never marked with one")
+        if (state != null && protocol != Protocol.READY_VALID) {
+            invalid("'$functionName' is $protocol - scan_stages hands state between stages as channels, which only @ready_valid can join")
+        }
+        val ports = if (state != null) 2 else 1
 
         val input = (invocation.parameters[0] as DatatypeParameterValue).value
         val output = (invocation.parameters[1] as DatatypeParameterValue).value
@@ -1551,32 +1563,40 @@ class NodeBuilder(
         val outValids = mutableListOf<OutputWire>()
         val outData = mutableListOf<List<OutputWire>>()      // each stage's output, laid onto E's base
         val outFlags = mutableListOf<List<OutputWire>>()     // each stage's own flags, from the seq's depth down
+        val stateCalls = mutableListOf<StateCall>()          // scan_stages: each stage's `s` and `s_end`
 
         calls.forEachIndexed { k, call ->
             val (stageName, stageIn) = inputSeq.stages[k]
             val stageOut = outputSeq.stages[k].second
             val calleeProtocol = programContext.protocolOf(call.gaplFunctionName)
             if (calleeProtocol != protocol) {
-                invalid("'${call.gaplFunctionName}' is $calleeProtocol, but map_stages' function must have its caller's protocol, $protocol")
+                invalid("'${call.gaplFunctionName}' is $calleeProtocol, but $name's function must have its caller's protocol, $protocol")
             }
             val node = createNodeFromFunctionInvocation(AnonymousIdentifierGenerator.genIdentifier(), call, callSiteSpan)
             val dataIn = node.inputWireVectorGroups.filter { !HandshakePorts.isHandshakePort(it.identifier) }
             val dataOut = node.outputWireVectorGroups.filter { !HandshakePorts.isHandshakePort(it.identifier) }
             val handshake = (node.inputWireVectorGroups + node.outputWireVectorGroups)
                 .filter { HandshakePorts.isHandshakePort(it.identifier) }.associateBy { it.identifier }
-            if (dataIn.size != 1 || dataOut.size != 1) invalid("'${call.gaplFunctionName}' must take one input and produce one output")
-            fun datatypeOf(group: WireVectorGroup<*>) = groupDatatypes[group] ?: Datatype.Beat(group.gaplStructure, null, "a single beat")
-            if (datatypeOf(dataIn.single()) != stageIn) {
-                invalid("for stage '$stageName', '${call.gaplFunctionName}' takes ${datatypeOf(dataIn.single()).describe()}, but the stage is ${stageIn.describe()}")
+            if (dataIn.size != ports || dataOut.size != ports) {
+                invalid(if (state == null) "'${call.gaplFunctionName}' must take one input and produce one output"
+                        else "'${call.gaplFunctionName}' must take the stage and the state, and produce the stage and the state")
             }
-            if (datatypeOf(dataOut.single()) != stageOut) {
-                invalid("for stage '$stageName', '${call.gaplFunctionName}' produces ${datatypeOf(dataOut.single()).describe()}, but E's stage is ${stageOut.describe()}")
+            if (state != null && (dataIn[1].gaplStructure != state || dataOut[1].gaplStructure != state)) {
+                invalid("'${call.gaplFunctionName}' must take and produce the state as its second input and output")
+            }
+            fun datatypeOf(group: WireVectorGroup<*>) = groupDatatypes[group] ?: Datatype.Beat(group.gaplStructure, null, "a single beat")
+            if (datatypeOf(dataIn.first()) != stageIn) {
+                invalid("for stage '$stageName', '${call.gaplFunctionName}' takes ${datatypeOf(dataIn.first()).describe()}, but the stage is ${stageIn.describe()}")
+            }
+            if (datatypeOf(dataOut.first()) != stageOut) {
+                invalid("for stage '$stageName', '${call.gaplFunctionName}' produces ${datatypeOf(dataOut.first()).describe()}, but E's stage is ${stageOut.describe()}")
             }
             fun port(name: String) = handshake.getValue(name).wires().single()
-            val inName = dataIn.single().identifier
-            val outName = dataOut.single().identifier
+            val inName = dataIn.first().identifier
+            val outName = dataOut.first().identifier
+            if (state != null) stateCalls += StateCall(dataIn[1], dataOut[1], ::port)
 
-            connectWires(dataIn.single().wires(), stageBits(inBase.outputWires(), stageIn, inputSeq.base) ?: invalid("stage '$stageName' is not a view of ${inputSeq.name}'s base"))
+            connectWires(dataIn.first().wires(), stageBits(inBase.outputWires(), stageIn, inputSeq.base) ?: invalid("stage '$stageName' is not a view of ${inputSeq.name}'s base"))
             module.connect(port(HandshakePorts.valid(inName)) as InputWire, andGate(inValid, inActive[k], callSiteSpan))
             calleeLasts(handshake, inName).forEachIndexed { j, last -> module.connect(last as InputWire, inLasts[depth + j].second) }
             if (readyValid) inReadies += andGate(port(HandshakePorts.ready(inName)) as OutputWire, inActive[k], callSiteSpan)
@@ -1587,7 +1607,7 @@ class NodeBuilder(
 
             outValids += andGate(port(HandshakePorts.valid(outName)) as OutputWire, outActive[k], callSiteSpan)
             if (readyValid) module.connect(port(HandshakePorts.ready(outName)) as InputWire, andGate(outReady!!, outActive[k], callSiteSpan))
-            outData += onBase(dataOut.single().wires().map { it as OutputWire }, stageOut, outputSeq.base, callSiteSpan)
+            outData += onBase(dataOut.first().wires().map { it as OutputWire }, stageOut, outputSeq.base, callSiteSpan)
                 ?: invalid("E's stage '${outputSeq.stages[k].first}' is not a view of ${outputSeq.name}'s base")
             outFlags += calleeLasts(handshake, outName).map { it as OutputWire }
         }
@@ -1611,10 +1631,43 @@ class NodeBuilder(
         module.connect(inputBit(outTracker, 0), fire(outValid, outReady))
         outLasts.forEachIndexed { d, last -> module.connect(inputBit(outTracker, 1 + d), last) }
 
-        channelSinks += ChannelSink(listOf(inputGroup), listOf(inValidSink), inReady, "the input of map_stages", inLasts.map { listOf(it.first) })
+        channelSinks += ChannelSink(listOf(inputGroup), listOf(inValidSink), inReady, "the input of $name", inLasts.map { listOf(it.first) })
         channelSources[outputGroup] = ChannelSource(describe(outputGroup), callSiteSpan, outValid, outReadySink, outLasts)
-        return IOGroups.fromWireVectorGroups(inputs = listOf(inputGroup), outputs = listOf(outputGroup))
+        if (state == null) return IOGroups.fromWireVectorGroups(inputs = listOf(inputGroup), outputs = listOf(outputGroup))
+
+        // scan_stages: the seed into stage 0, a buffered handoff between each pair of stages, stage K-1's out as final.
+        val seed = conversionPassThrough(state, callSiteSpan)
+        val (seedValidSink, seedValid) = bitRelay(callSiteSpan)
+        val first = stateCalls.first()
+        connectWires(first.s.wires(), seed.outputWires())
+        module.connect(first.port(HandshakePorts.valid(first.s.identifier)) as InputWire, seedValid)
+        channelSinks += ChannelSink(seed.inputWireVectorGroups, listOf(seedValidSink), first.port(HandshakePorts.ready(first.s.identifier)) as OutputWire, "the seed of $name")
+
+        stateCalls.zipWithNext { from, to ->
+            val buffer = createHandshakeNode(ChannelBufferFunction(from.sEnd.wires().size), callSiteSpan)
+            val (inValidPort, inDataPort, outReadyPort) = buffer.inputWireVectorGroups
+            val (inReadyPort, outValidPort, outDataPort) = buffer.outputWireVectorGroups
+            module.connect(inValidPort.wires().single() as InputWire, from.port(HandshakePorts.valid(from.sEnd.identifier)) as OutputWire)
+            connectWires(inDataPort.wires(), from.sEnd.wires())
+            module.connect(from.port(HandshakePorts.ready(from.sEnd.identifier)) as InputWire, inReadyPort.wires().single() as OutputWire)
+            connectWires(to.s.wires(), outDataPort.wires())
+            module.connect(to.port(HandshakePorts.valid(to.s.identifier)) as InputWire, outValidPort.wires().single() as OutputWire)
+            module.connect(outReadyPort.wires().single() as InputWire, to.port(HandshakePorts.ready(to.s.identifier)) as OutputWire)
+        }
+
+        val last = stateCalls.last()
+        val finalPass = conversionPassThrough(state, callSiteSpan)
+        loweredCallOutputs += finalPass
+        connectWires(finalPass.inputWires(), last.sEnd.wires())
+        val (finalReadySink, finalReady) = bitRelay(callSiteSpan)
+        module.connect(last.port(HandshakePorts.ready(last.sEnd.identifier)) as InputWire, finalReady)
+        val finalGroup = finalPass.outputWireVectorGroups.single()
+        channelSources[finalGroup] = ChannelSource(describe(finalGroup), callSiteSpan, last.port(HandshakePorts.valid(last.sEnd.identifier)) as OutputWire, finalReadySink)
+        return IOGroups.fromWireVectorGroups(inputs = listOf(inputGroup) + seed.inputWireVectorGroups, outputs = listOf(outputGroup, finalGroup))
     }
+
+    // One stage's call, for scan_stages: its state input and output, and its handshake ports by name.
+    private class StateCall(val s: InputWireVectorGroup, val sEnd: OutputWireVectorGroup, val port: (String) -> Wire)
 
     // The innermost beat of a stage: the beat itself, or a stream's (possibly nested) beats.
     private fun stageBeat(stage: Datatype): Datatype.Beat? = when (stage) {
