@@ -762,6 +762,20 @@ combined with `&&`/`||` (static `&&`/`||` are unsupported anyway). Verified by `
 that skips it, and integer predicates unchanged); a mutant making every datatype comparison true fails it.
 Regression: byte-identical, `aes/register-minimization` aside (its known retiming variation, still 488 registers).
 
+**`map_stages`' stages correspond pairwise, of any kinds (decided 2026-11-25, the 3d.4 checkpoint).** D and E
+need the same number of stages and the same outer wrapping (`infinite(seq)` to `infinite(seq)`); stage k of D is
+bound with stage k of E and the pair may be of any kinds — `stream` to `single` (folding a stage) and `single`
+to `stream` (unrolling one) included. Whether an instantiation may emit more beats than it takes is not
+`map_stages`' business: the combinator producing the extra beats carries the rule (aspirational ISSUE 10:
+rate-increasing combinators need `@ready_valid`), so a `@valid` `single`→`stream` instantiation cannot be written
+in the first place. Under `@ready_valid` it works: the output-side tracker takes stage k+1's output only once
+stage k's has ended, and backpressure holds stage k+1 meanwhile — which is what separate input and output
+trackers are for. A first version allowing only `stream`→`single` was rejected as restricting the wrong thing.
+Still deferred: a `null` output stage (dropping a stage, i.e. decapsulation — a `null` port has no channel), and
+coercing a lower-protocol `f` (a lambda's body has nowhere to put a mark), so `f` has the caller's protocol.
+Nothing produces a `single`→`stream` stage yet: that is §10 item 22's unfold, or a narrow `range` built-in, when an
+application wants one.
+
 **3d.3 implemented (2026-11-25): the tracker primitive, and `seq` channels.**
 
 - *`seq` channels compile.* A `seq` port, `declare`, fork or `discard` is its base's wires plus its flags
