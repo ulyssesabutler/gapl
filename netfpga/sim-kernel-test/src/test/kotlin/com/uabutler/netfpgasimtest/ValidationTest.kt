@@ -32,6 +32,7 @@ class ValidationTest {
         "layer2-bloom-filter" to "bloom-filter",
         "layer2-md5" to "md5",
         "layer2-md5-stream-simple" to "md5-stream-simple",
+        "layer2-md5-stream" to "md5-stream",
     )
 
     private fun run(application: String, oneEngine: Boolean): Boolean {
@@ -76,9 +77,11 @@ class ValidationTest {
 
     @Test
     fun `the stateful originals depend on the wrapper's reset, which one engine removes`() {
-        // The control experiment: this is what the rewrites fix, and it shows the one-engine mode can tell.
-        for (application in listOf("cms", "regex", "bloom-filter", "md5-stream-simple")) {
-            assertTrue(!run(application, oneEngine = true), application)
+        // The control experiment: this is what the rewrites fix, and it shows the one-engine mode can tell. An original
+        // fails either with wrong outputs or by never finishing (md5-stream's leftover state hangs it), which the
+        // harness reports as a timeout.
+        for (application in listOf("cms", "regex", "bloom-filter", "md5-stream-simple", "md5-stream")) {
+            assertTrue(!runCatching { run(application, oneEngine = true) }.getOrDefault(false), application)
         }
     }
 }
