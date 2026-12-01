@@ -64,7 +64,8 @@ LineComment: '//' ~[\r\n]* -> channel(HIDDEN);
 BlockComment: '/*' .*? '*/' -> channel(HIDDEN);
 
 WhiteSpace: [ \t\r\n]+ -> skip;
-IntLiteral: [0-9]+;
+// Decimal, or hexadecimal with a 0x prefix; underscores may separate digits in either (0x2b7e_1516, 1_000).
+IntLiteral: [0-9] [0-9_]* | '0' [xX] [0-9a-fA-F] [0-9a-fA-F_]*;
 Id: [a-zA-Z_] [a-zA-Z0-9_]*;
 
 program: (interfaceDefinition | datatypeDefinition | functionDefinition)+;

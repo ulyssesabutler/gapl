@@ -80,6 +80,18 @@ class SemanticTokensTest {
     }
 
     @Test
+    fun `a hexadecimal literal is one number token`() {
+        val gapl = """
+            function top() null => o: wire[16] {
+                literal(16, 0xBE_EF) => o;
+            }
+        """.trimIndent()
+        val tokens = Analyzer.analyze(gapl, options).semanticTokens
+        val (line, col) = positionOf(gapl, "0xBE_EF", 0)
+        assertTrue(tokens.any { it.kind == SemanticTokenKind.NUMBER && it.span.startLine == line && it.span.startColumn == col && it.span.endColumn == col + 7 })
+    }
+
+    @Test
     fun `a generic parameter is classified as a type parameter at declaration and usage`() {
         val gapl = """
             function double(size: integer) i: wire[size] => o: wire[size] {

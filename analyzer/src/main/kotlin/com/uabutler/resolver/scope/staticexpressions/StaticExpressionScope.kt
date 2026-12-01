@@ -63,7 +63,7 @@ class StaticExpressionScope(
 
             is CSTParser.LiteralExpressionContext -> IntegerLiteralStaticExpressionNode(
                 span,
-                IntegerLiteralNode(span, staticExpression.value!!.text!!.toBigInteger()),
+                IntegerLiteralNode(span, integerLiteralValue(staticExpression.value!!.text!!)),
             )
 
             is CSTParser.ParenExpressionContext -> StaticExpressionScope(this, staticExpression.expression()!!).ast()
@@ -113,4 +113,10 @@ class StaticExpressionScope(
             else -> throw IllegalStateException("Unexpected static expression context $staticExpression")
         }
     }
+}
+
+/** An integer literal's value: decimal, or hexadecimal after `0x`, with `_` allowed between digits. */
+fun integerLiteralValue(text: String): java.math.BigInteger {
+    val digits = text.replace("_", "")
+    return if (digits.startsWith("0x") || digits.startsWith("0X")) digits.substring(2).toBigInteger(16) else digits.toBigInteger()
 }
