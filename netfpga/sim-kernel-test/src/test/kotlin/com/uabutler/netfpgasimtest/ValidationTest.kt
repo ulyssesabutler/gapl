@@ -29,6 +29,7 @@ class ValidationTest {
         "layer2-regex" to "regex",
         "layer2-crc32" to "crc32",
         "layer2-aes" to "aes",
+        "layer2-bloom-filter" to "bloom-filter",
     )
 
     private fun run(application: String, oneEngine: Boolean): Boolean {
@@ -74,7 +75,7 @@ class ValidationTest {
     @Test
     fun `the stateful originals depend on the wrapper's reset, which one engine removes`() {
         // The control experiment: this is what the rewrites fix, and it shows the one-engine mode can tell.
-        for (application in listOf("cms", "regex")) {
+        for (application in listOf("cms", "regex", "bloom-filter")) {
             assertTrue(!run(application, oneEngine = true), application)
         }
     }
