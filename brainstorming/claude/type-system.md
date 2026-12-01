@@ -1094,6 +1094,49 @@ contracts (`zip`'s 1:1, a lifecycle at least n lanes long for `drop_front` / `sp
 RAM-backed buffers. Next on the plan: the corpus applications in simulation, then 2d (retiming islands), then 2e
 (hardware).
 
+**Corpus applications in simulation (2026-12-01).** Every NetFPGA application now has a layer-2 rewrite beside it,
+under the common prefix **`layer2-`** (asked for by the author; 3c.4's `cms-scan` and `regex-fold` renamed
+`layer2-cms` and `layer2-regex`). Each keeps its original's functions verbatim except the kernel, carries the
+original's `test.properties` unchanged (checked), and must reproduce those vectors on a fresh engine per packet and
+with every packet back to back through one engine — the second is what only a kernel resetting its own per-packet
+state can pass. All are simulation-only until 2e, and all compile to Verilog.
+
+| application | the original | the rewrite |
+|---|---|---|
+| `layer2-crc32` | per-beat CRC, `@pure` over the wrapper's record | `map` over the packets' beats |
+| `layer2-aes` | per-beat ECB, zero key | `map` |
+| `layer2-md5` | per-beat MD5 of a 32-byte message | `map` |
+| `layer2-cms` (3c.4) | sketch in a raw register, wrapper reset | per-packet `scan`, empty-sketch seed |
+| `layer2-regex` (3c.4) | NFA in a raw register | per-packet `fold`, then a `map` to the result beat |
+| `layer2-bloom-filter` | filter in a raw register | per-packet `scan`, empty-filter seed, the original's `bloom_filter_process_item` as the step |
+| `layer2-md5-stream-simple` | 6 registers, a followup cycle when the last beat fills a block, a "registers must not move on an emitting cycle" invariant | per-packet `fold` (MD5 state, pending half, length) and a pure finish that pads the last block |
+| `layer2-md5-stream` | 7 registers, byte-granular padding of a partial last beat, the same followup and invariant | per-packet `scan` that records the last beat, `final` into a pure finish that is the original's terminal path |
+
+`ValidationTest` (`netfpga:sim-kernel-test`) holds the table of rewrites to originals and checks all of it, plus the
+control: the five stateful originals fail back to back — four with wrong outputs, `md5-stream` by hanging (its
+leftover state never lets the next packet finish; the harness times out, which the test counts as failing) — while
+their rewrites pass. The three stateless originals pass both modes, as they should. Its task now takes the
+applications' sources and vectors as inputs, as `sim-test`'s did in 3e.1.
+
+Findings:
+
+- *The streaming MD5s are where layer 2 pays.* Both register machines carried a followup cycle (the padding block
+  after a block-filling last beat) and an invariant against moving a register on an emitting cycle, written after a
+  double-counting bug. As a fold (or scan) plus a pure finish, both are gone: the combinator emits once, at the last
+  beat, and the finish computes the final block — or two, chained — combinationally. The price is that chain: two
+  MD5 compressions in one finish, on top of one in each step. Nothing for simulation; for 2d it is the per-block
+  Fmax floor (aspirational ISSUE 9) twice over, and the planned answer is the same multi-cycle `loop`.
+- *`fold`'s step cannot see `last`.* `md5-stream` must treat its last beat differently, so it uses a `scan` whose
+  per-beat output is discarded, taking `final`. A `fold` whose step takes `last(T)`, as `scan`'s does, would say
+  this directly; worth adding when it next comes up.
+- *What the migration does not cover.* The remaining `register` users are not NetFPGA applications:
+  `gapl-example/src/{count-min, email-regex, example}` (compile-only examples without vectors; the first two are
+  CMS and regex again), the `email-with-opt` fixtures, and the retiming fixtures, which need user-placed registers
+  by design. So `register` retirement still waits on those and on the escape-hatch question recorded with 3c.
+
+Next on the plan: 2d (retiming islands), then 2e (hardware) — which is also when the `layer2-` applications reach a
+board, since the wrapper drives `@pure` kernels today.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
