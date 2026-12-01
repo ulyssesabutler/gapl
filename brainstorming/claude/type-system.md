@@ -1075,6 +1075,25 @@ scattering that always sends the first slice. Regression byte-identical (the AES
 simulation: gathering under `@valid` (built and checked by the analyzer tests; its logic is the `@ready_valid` one
 with `ready` tied high).
 
+**3e.5 — the exit test passes (2026-12-01).** A `payload-xform` fixture (sim-test and Verilator): Ethernet + IPv4 +
+UDP frames of 3 to 6 beats, cut at byte 42 — `take_front` for the headers, `drop_front` for the payload, data (336
+bits) and keep (42 lanes) apart — the payload's data XORed with a running keystream from a `scan` seeded per frame,
+then `splice`d back behind the headers, zipped, rebuilt, and `trim_last`med; under random gaps and backpressure every
+frame comes back its own shape, bytes 42 on transformed. With 42 = 32 + 10, the splice always ends a frame in a beat
+of filler (its lanes lie past the frame's end by construction), so `trim_last` is load-bearing here: without it the
+fixture fails. It uses `fork_eager`, `map`, `take_front`, `drop_front`, a seeded `scan`, `discard`, `splice`, `zip`
+and `trim_last` together, and needed no buffer — every rejoin is in the order its split produced.
+
+**3e complete (2026-12-01).** Every sub-step ran every suite, every Verilator simulation and the byte-identical
+regression. Along the way: the invocation-boundary rule was reversed (a function may take several bounded inputs,
+§4); `split()` helpers in two fixtures were renamed; sim-test now reruns when only a `.gapl` changes. What 3e left
+for later, each recorded where it was decided: runtime offsets (§10 items 15 and 24); gluing two variable-length
+parts (needs `keep`); a true gearbox `regroup` (non-integer ratios); `map_lifecycles` over a function of several
+inputs (the "whichever ends first holds" meaning, aspirational ISSUE 21); checking `buffer` sizes and the rate
+contracts (`zip`'s 1:1, a lifecycle at least n lanes long for `drop_front` / `splice`), which want §10 item 25; and
+RAM-backed buffers. Next on the plan: the corpus applications in simulation, then 2d (retiming islands), then 2e
+(hardware).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

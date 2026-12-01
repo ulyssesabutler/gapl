@@ -1,0 +1,56 @@
+/*
+ * Layer 2's 3e exit test (type-system.md §1, 3e sub-steps): split -> transform -> recombine on Ethernet + IPv4 +
+ * UDP frames. Each frame is cut at byte 42 - the headers by take_front, the payload by drop_front, data and keep
+ * apart - the payload is XORed with a running keystream from a scan, and the two are spliced back together, zipped
+ * and rebuilt; the splice leaves an empty last beat, which trim_last removes. Frames come out the shape they came in.
+ */
+
+// One NetFPGA bus beat: 32 bytes, with their keep bits packed from lane 0.
+interface beat { data: wire[256]; keep: boolean[32]; }
+
+function data_of() b: beat => d: wire[256] { b.data => d; }
+function keep_of() b: beat => k: boolean[32] { b.keep => k; }
+function rebuild() p: pair(wire[256], boolean[32]) => b: beat {
+    p.first => b.data;
+    p.second => b.keep;
+}
+
+function no_bytes() b: beat => e: boolean {
+    b.keep => vector_any(32) => declare any: boolean;
+    any => not() => e;
+}
+
+// The keystream: a 32-bit state, repeated across the beat, stepping by the golden ratio each beat.
+function ks_step() b: last(wire[256]), s: wire[32] => o: wire[256], next: wire[32] {
+    s => replicate(wire[32], 8) => vector_flatten(wire, 32, 8) => declare ks: wire[256];
+    b.value, ks => bitwise_xor(256) => o;
+    s, literal(32, 2654435769) => add(32) => next;
+}
+
+function ks_seed() null => o: wire[32] { literal(32, 12345) => o; }
+
+// Bytes 0-41: Ethernet (14), IPv4 with no options (20), UDP (8). 42 bytes are 336 bits.
+@ready_valid function payload_xform() i: stream(beat) => o: stream(beat) {
+    i => fork_eager(stream(beat), 2) => declare a: stream(beat), declare b: stream(beat);
+    a => map(stream(beat), wire[256], data_of()) => fork_eager(stream(wire[256]), 2) => declare d1: stream(wire[256]), declare d2: stream(wire[256]);
+    b => map(stream(beat), boolean[32], keep_of()) => fork_eager(stream(boolean[32]), 2) => declare k1: stream(boolean[32]), declare k2: stream(boolean[32]);
+
+    // Split: the headers, and the payload realigned to start a beat.
+    d1 => take_front(wire[256], 336) => declare hd: stream(wire[256]);
+    d2 => drop_front(wire[256], 336) => declare pd: stream(wire[256]);
+    k1 => take_front(boolean[32], 42) => declare hk: stream(boolean[32]);
+    k2 => drop_front(boolean[32], 42) => declare pk: stream(boolean[32]);
+
+    // Transform: the payload's data through the keystream, from the same seed every frame.
+    pd, ks_seed()@ready_valid => scan(wire[256], wire[32], wire[256], ks_step()) => declare cd: stream(wire[256]), discard(wire[32]);
+
+    // Recombine: the payload spliced back behind its headers, the beat rebuilt, the empty last beat trimmed.
+    hd, cd => splice(stream(wire[256]), 336) => declare d: stream(wire[256]);
+    hk, pk => splice(stream(boolean[32]), 42) => declare k: stream(boolean[32]);
+    d, k => zip(stream(wire[256]), stream(boolean[32])) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
+        => trim_last(stream(beat), no_bytes()) => o;
+}
+
+@ready_valid function test() i: stream(beat) => o: stream(beat) {
+    i => payload_xform() => o;
+}

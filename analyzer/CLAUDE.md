@@ -247,7 +247,7 @@ state, so all-to-all would invent loops between connected islands. Anything else
 combinational graph from primitives (retiming's converters, from stage 2d) must honour it too. See
 `brainstorming/claude/type-system.md` §5 for why.
 
-**Layer-2 datatypes (stages 3a-3d).** A port or `declare` type is a datatype expression
+**Layer-2 datatypes (stages 3a-3e).** A port or `declare` type is a datatype expression
 (`ast/node/datatypes/`); the builder resolves each to a canonical `netlistir/builder/util/Datatype`, whose
 equality is the compatibility rule (see its doc comment). A channel is built as its base interface's wires,
 plus one `last` handshake port per `stream` level (`i$$last`, `i$$last1`, … by depth from the top) that
@@ -262,11 +262,16 @@ hand `scan_stages`' state between stages through `ChannelBufferFunction`s; a sta
 (a handshake primitive, expanded by `HandshakeLowering`), whose second input port is the seed — a channel taken
 once per lifecycle, gated by the accumulator's `in_lifecycle` output (stage 3d.1) — and `scan` has a second
 output, `final`; `discard` to a pass-through sink whose `ready` is 1; `map_lifecycles` invokes its function as any
-call and then shifts that call's channel flags down a depth. A `@valid` function that holds state gets an
+call and then shifts that call's channel flags down a depth. The output-structure combinators (3e) are lowered the
+same way: `split` / `concat` are `lowerStages`' two halves with no calls, `to_stream` and `zip` are plain wiring
+around a handshake, and `buffer`, `take_front`, `drop_front`, `splice`, `trim_last` and `regroup` are each a
+handshake primitive (`ChannelBufferFunction`, `TakeFrontFunction`, …) expanded by `HandshakeLowering`. The lane-level
+ones work on any vector `T[w]`, finding each lane's bits with `ViewLayout.selectedBits`, and read no field: `keep`
+is the user's to realign alongside `data`. A `@valid` function that holds state gets an
 `island$$enable` input (`ProgramContext.needsEnable`) — coercion C drives it with the island's `fire` to freeze
 the callee's state — and because that makes a C island's control and callee depend on each other at instance
 granularity, `simengine`'s `PlanBuilder` iterates such strongly connected groups to a fixpoint instead of
-assuming a DAG. See `brainstorming/claude/type-system.md`, "3a implemented" through "3d complete".
+assuming a DAG. See `brainstorming/claude/type-system.md`, "3a implemented" through "3e complete".
 
 ## Known gotchas
 
