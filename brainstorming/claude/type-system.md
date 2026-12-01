@@ -891,6 +891,23 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
   fix-up, never a barrel shifter. Runtime offsets (IHL > 5, VLAN-or-not) stay with §10 items 15 and 24, the
   "temporal choice and dynamic offsets" milestone. Stage-level and byte-packing concatenation stay two
   combinators for now, so the cheap one is never the expensive one by accident.
+- **Byte-level combinators know nothing about `keep` (decided 2026-12-01).** `drop_front` and `take_front` work
+  on a stream of plain vectors, `stream(T[w])`, shifting or cutting by `n` elements and filling lanes past the end
+  with zeros; they read no field and assume no byte-beat convention, so the planned stdlib `beat(n)` interface and
+  its packed-`keep` contract are not needed. A beat with several fields is handled by the user: fork, `map` each
+  field out, realign each, and rejoin with a **stream `zip`** (`zip(stream(A), stream(B)) => stream(pair(A, B))`,
+  beat k with beat k), which joins 3e's list — its 1:1 contract holds by construction, since a keep-agnostic
+  realignment gives every field the same beat count. Zero-filling makes `keep` come out right lane by lane, and a
+  `wire[256]` data field realigns with `n` counted in bits beside a `boolean[32]` keep counted in bytes, so the
+  apps' beat declarations need not change. Considered: one call shifting every equal-length vector field of a
+  record together (less plumbing per use, rejected for the smaller primitive); and a `keep`-aware `drop_front`.
+- **Beat counts are structural, and an empty trailing beat is the user's to remove (decided 2026-12-01).** A
+  keep-agnostic `drop_front(n)` emits the input's beat count less `n / w` (rounded down) whatever the data, so
+  when the real data ends within the first `n mod w` lanes of the last beat, the last output beat is all filler
+  with `last` set. A separate combinator removes it: **`trim_last(D, empty: T => boolean)`** drops a lifecycle's
+  last beat when the user's predicate holds and moves `last` back one beat. It holds one beat back and emits two
+  for one when the final beat is kept, so it is `@ready_valid` only, with room for two beats. In 3e, so its exit
+  tests produce clean frames.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
