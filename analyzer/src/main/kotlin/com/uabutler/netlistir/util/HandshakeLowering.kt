@@ -26,7 +26,7 @@ object HandshakeLowering {
     private val PredefinedFunction.isHandshake
         get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction ||
             this is AccumulatorFunction || this is StageTrackerFunction || this is ChannelBufferFunction ||
-            this is TakeFrontFunction || this is DropFrontFunction
+            this is TakeFrontFunction || this is DropFrontFunction || this is SpliceFunction || this is TrimLastFunction
 
     fun lower(modules: List<Module>, assertions: Boolean = false): List<Module> = modules.map { module ->
         val hasPrimitives = module.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isHandshake }
@@ -55,6 +55,8 @@ object HandshakeLowering {
                     is ChannelBufferFunction -> channelBuffer(gates, function, sources)
                     is TakeFrontFunction -> takeFront(gates, function, sources)
                     is DropFrontFunction -> dropFront(gates, function, sources)
+                    is SpliceFunction -> splice(gates, function, sources)
+                    is TrimLastFunction -> trimLast(gates, function, sources)
                     else -> error("not a handshake primitive: $function")
                 }
 
@@ -205,6 +207,107 @@ object HandshakeLowering {
         gates.drive(heldNext, gates.mux(flush, gates.mux(take, held, gates.or(listOf(held, gates.not(inLast)))), gates.and(listOf(held, gates.not(outReady)))))
         gates.drive(flushNext, gates.mux(flush, gates.and(listOf(take, held, inLast)), gates.not(outReady)))
         return listOf(inReady, outValid, outLast) + outData.map { it!! }
+    }
+
+    /*
+     * See SpliceFunction. Returns `a_ready`, `b_ready`, `out_valid`, `out_last`, then `out_data` bit by bit. Phase A
+     * (`inB` low) takes a lifecycle of a: its whole beats inside n pass, beat n / w leaves its first s lanes in
+     * `carry`, the rest are swallowed. Phase B takes a lifecycle of b: each beat leaves joined with the carry, its
+     * tail becoming the next carry, and after its last a `flush` cycle sends the final carry alone.
+     */
+    private fun splice(gates: Gates, function: SpliceFunction, sources: List<OutputWire>): List<OutputWire> {
+        val width = function.width
+        val lanes = function.lanes
+        val w = lanes.size
+        val aValid = sources[0]
+        val aLast = sources[1]
+        val aData = sources.subList(2, 2 + width)
+        val bValid = sources[2 + width]
+        val bLast = sources[3 + width]
+        val bData = sources.subList(4 + width, 4 + 2 * width)
+        val outReady = sources[4 + 2 * width]
+        val wholeBeats = function.count / w
+        val shift = function.count % w
+
+        val (inBNext, inB) = gates.register()
+        val notInB = gates.not(inB)
+        val counter = BeatCounter(gates, wholeBeats + 1)                 // wholeBeats: the cut beat; + 1: the rest
+        val passing = gates.or(counter.at.take(wholeBeats).ifEmpty { listOf(gates.constant(false)) })
+        val aReady = gates.and(listOf(notInB, gates.or(listOf(gates.not(passing), outReady))))
+        val aFire = gates.and(listOf(aValid, aReady))
+        counter.advance(gates, aFire, aLast)
+
+        if (shift == 0) {
+            val bReady = gates.and(listOf(inB, outReady))
+            val bFire = gates.and(listOf(bValid, bReady))
+            gates.drive(inBNext, gates.mux(inB, gates.and(listOf(aFire, aLast)), gates.not(gates.and(listOf(bFire, bLast)))))
+            val outValid = gates.mux(inB, gates.and(listOf(aValid, passing)), bValid)
+            val outLast = gates.and(listOf(inB, bLast))
+            return listOf(aReady, bReady, outValid, outLast) + aData.indices.map { gates.mux(inB, aData[it], bData[it]) }
+        }
+
+        val (flushNext, flush) = gates.register()
+        val bReady = gates.and(listOf(inB, gates.not(flush), outReady))
+        val bFire = gates.and(listOf(bValid, bReady))
+        val storeHeader = gates.and(listOf(aFire, counter.at[wholeBeats]))
+
+        // The carry: lane j < s of the output's next beat - from a's cut beat, then from each b beat's tail.
+        val carry = (0 until shift).map { j ->
+            lanes[j].indices.map { t ->
+                val (next, current) = gates.register()
+                val fromB = bData[lanes[w - shift + j][t]]
+                val fromA = aData[lanes[j][t]]
+                gates.drive(next, gates.mux(storeHeader, gates.mux(bFire, current, fromB), fromA))
+                current
+            }
+        }
+        gates.drive(flushNext, gates.mux(flush, gates.and(listOf(bFire, bLast)), gates.not(outReady)))
+        gates.drive(inBNext, gates.mux(inB, gates.and(listOf(aFire, aLast)), gates.not(gates.and(listOf(flush, outReady)))))
+
+        val outValid = gates.mux(inB, gates.and(listOf(aValid, passing)), gates.or(listOf(flush, bValid)))
+        val outLast = gates.and(listOf(inB, flush))
+        val bHead = gates.and(listOf(inB, gates.not(flush)))
+        val outData = arrayOfNulls<OutputWire>(width)
+        lanes.forEachIndexed { j, bits ->
+            bits.forEachIndexed { t, bit ->
+                val phaseB = if (j < shift) carry[j][t] else gates.and(listOf(bData[lanes[j - shift][t]], bHead))
+                outData[bit] = gates.mux(inB, aData[bit], phaseB)
+            }
+        }
+        return listOf(aReady, bReady, outValid, outLast) + outData.map { it!! }
+    }
+
+    /*
+     * See TrimLastFunction. Returns `in_ready`, `out_valid`, `out_last`, then `out_data` bit by bit. `pending` says a
+     * beat waits in `held` for the next to show whether it is the last kept; `flush` says the next was a kept last,
+     * now held, which leaves alone while the input waits.
+     */
+    private fun trimLast(gates: Gates, function: TrimLastFunction, sources: List<OutputWire>): List<OutputWire> {
+        val width = function.width
+        val inValid = sources[0]
+        val inLast = sources[1]
+        val inEmpty = sources[2]
+        val inData = sources.subList(3, 3 + width)
+        val outReady = sources[3 + width]
+
+        val (pendingNext, pending) = gates.register()
+        val (flushNext, flush) = gates.register()
+        val (heldNext, held) = gates.registers(width)
+        val notPending = gates.not(pending)
+        val inReady = gates.and(listOf(gates.not(flush), gates.or(listOf(outReady, gates.and(listOf(notPending, gates.not(inLast)))))))
+        val fire = gates.and(listOf(inValid, inReady))
+        val dropped = gates.and(listOf(pending, inLast, inEmpty))       // the held beat is the last kept
+
+        val outValid = gates.or(listOf(flush, gates.and(listOf(inValid, gates.or(listOf(pending, inLast))))))
+        val outLast = gates.or(listOf(flush, gates.and(listOf(notPending, inLast)), dropped))
+        val fromHeld = gates.or(listOf(flush, pending))
+        val outData = inData.indices.map { gates.mux(fromHeld, inData[it], held[it]) }
+
+        heldNext.indices.forEach { gates.drive(heldNext[it], gates.mux(fire, held[it], inData[it])) }
+        val pendingAfter = gates.mux(pending, gates.not(inLast), gates.not(dropped))
+        gates.drive(pendingNext, gates.mux(flush, gates.mux(fire, pending, pendingAfter), gates.not(outReady)))
+        gates.drive(flushNext, gates.mux(flush, gates.and(listOf(fire, pending, inLast, gates.not(inEmpty))), gates.not(outReady)))
+        return listOf(inReady, outValid, outLast) + outData
     }
 
     // See ChannelBufferFunction. Returns `in_ready`, `out_valid`, then `out_data` bit by bit.

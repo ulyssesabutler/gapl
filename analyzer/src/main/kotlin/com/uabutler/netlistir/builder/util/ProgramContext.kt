@@ -308,7 +308,8 @@ class ProgramContext(program: ProgramNode) {
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
             PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES,
             PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
-            PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT -> true
+            PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
+            PredefinedFunctionNames.TRIM_LAST -> true
             PredefinedFunctionNames.MAP_LIFECYCLES -> instantiation.genericParameters
                 .filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
                 .any { instantiationHoldsState(it.instantiation) }
@@ -689,6 +690,33 @@ class ProgramContext(program: ProgramNode) {
                 if (count < BigInteger.ONE) invalidCall("n must be at least 1")
                 val beat = Datatype.Beat(vector, null, describeInterface(node.genericInterfaces[0].value, vector))
                 return Module.Invocation(functionName, interfaces, listOf(IntegerParameterValue(count), DatatypeParameterValue(Datatype.Stream(beat))))
+            }
+            PredefinedFunctionNames.SPLICE -> {
+                // splice(D, n): D a stream of vectors, possibly inside infinite - the channel's whole datatype, since
+                // a function of two inputs cannot be lifted (type-system.md §1, 3e design).
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected splice(D, n): the channels' datatype, a stream of vectors (maybe inside infinite), and n"
+                if (interfaces.isNotEmpty() || parameterValues.size != 2) invalidCall(usage)
+                val datatype = (parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
+                val count = (parameterValues[1] as? IntegerParameterValue)?.value ?: invalidCall(usage)
+                if (count < BigInteger.ONE) invalidCall("n must be at least 1")
+                var inner = datatype
+                while (inner is Datatype.Infinite) inner = inner.inner
+                val vector = ((inner as? Datatype.Stream)?.inner as? Datatype.Beat)?.structure as? VectorInterfaceStructure
+                    ?: invalidCall("$usage, but it is ${datatype.describe()}")
+                return Module.Invocation(functionName, listOf(vector), listOf(DatatypeParameterValue(datatype), IntegerParameterValue(count)))
+            }
+            PredefinedFunctionNames.TRIM_LAST -> {
+                // trim_last(stream(T), empty): the predicate, `T => boolean`, is an ordinary @pure function argument.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected trim_last(stream(T), empty): the stream and a function T => boolean"
+                if (interfaces.isNotEmpty() || parameterValues.size != 2) invalidCall(usage)
+                val datatype = (parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
+                val empty = parameterValues[1] as? FunctionInstantiationParameterValue ?: invalidCall(usage)
+                val beat = ((datatype as? Datatype.Stream)?.inner as? Datatype.Beat) ?: invalidCall("$usage, but it is ${datatype.describe()}")
+                return Module.Invocation(functionName, listOf(beat.structure), listOf(DatatypeParameterValue(datatype), empty))
             }
             PredefinedFunctionNames.ZIP -> {
                 // zip(A, B): two channels of the same lifecycle structure, beat k with beat k, as pair(A, B) beats.

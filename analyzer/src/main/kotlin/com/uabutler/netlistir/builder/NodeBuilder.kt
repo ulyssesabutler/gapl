@@ -24,6 +24,8 @@ import com.uabutler.netlistir.util.BitwiseOrFunction
 import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.netlistir.util.ChannelBufferFunction
 import com.uabutler.netlistir.util.DropFrontFunction
+import com.uabutler.netlistir.util.SpliceFunction
+import com.uabutler.netlistir.util.TrimLastFunction
 import com.uabutler.netlistir.util.TakeFrontFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.util.AnonymousIdentifierGenerator
@@ -1180,6 +1182,8 @@ class NodeBuilder(
             PredefinedFunctionNames.BUFFER -> return lowerBuffer(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.ZIP -> return lowerZip(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT -> return lowerFront(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.SPLICE -> return lowerSplice(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.TRIM_LAST -> return lowerTrimLast(invocation, callSiteSpan, coercion)
             else -> {}
         }
         val isIsland = validateCallProtocol(invocation, callSiteSpan, coercion)
@@ -1935,6 +1939,108 @@ class NodeBuilder(
         channelSources[output] = ChannelSource(
             describe(output), callSiteSpan, outValid.wires().single() as OutputWire, readySink,
             listOf(outLast.wires().single() as OutputWire),
+        )
+        return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = listOf(output))
+    }
+
+    /*
+     * splice(D, n) (type-system.md §1, 3e design): the first n lanes of a lifecycle of the first input, then all of a
+     * lifecycle of the second - one handshake primitive over both channels. It joins two channels and can add a
+     * beat, so @ready_valid only. D is the channels' whole datatype, its flags those of its one stream level.
+     */
+    private fun lowerSplice(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("splice", reason), callSiteSpan)
+        if (coercion != null) invalid("splice takes its caller's protocol, so it is never marked with one")
+        if (protocol != Protocol.READY_VALID) invalid("'$functionName' is $protocol - splice joins two channels and can add a beat, which needs @ready_valid")
+
+        val datatype = (invocation.parameters[0] as DatatypeParameterValue).value
+        val count = (invocation.parameters[1] as IntegerParameterValue).value.intValueExact()
+        val vector = invocation.interfaces.single() as VectorInterfaceStructure
+        val lanes = (0 until vector.size).map { ViewLayout.selectedBits(vector, emptyList(), listOf(it), null) }
+
+        val passes = List(3) { conversionPassThrough(vector, callSiteSpan) }
+        loweredCallOutputs += passes[2]
+        val inputs = passes.take(2).map { it.inputWireVectorGroups.single() }
+        val output = passes[2].outputWireVectorGroups.single()
+        inputs.forEach { groupDatatypes[it] = datatype }
+        groupDatatypes[output] = datatype
+        val width = passes[0].outputWires().size
+
+        val node = createHandshakeNode(SpliceFunction(lanes, width, count), callSiteSpan)
+        val ports = node.inputWireVectorGroups
+        val valids = List(2) { bitRelay(callSiteSpan) }
+        val lasts = List(2) { bitRelay(callSiteSpan) }
+        val (outReadySink, outReady) = bitRelay(callSiteSpan)
+        listOf(0, 3).forEachIndexed { k, at ->
+            module.connect(ports[at].wires().single() as InputWire, valids[k].second)
+            module.connect(ports[at + 1].wires().single() as InputWire, lasts[k].second)
+            connectWires(ports[at + 2].wires(), passes[k].outputWires())
+        }
+        module.connect(ports[6].wires().single() as InputWire, outReady)
+        val (aReady, bReady, outValid, outLast, outData) = node.outputWireVectorGroups
+        connectWires(passes[2].inputWires(), outData.wires())
+
+        listOf(aReady, bReady).forEachIndexed { k, ready ->
+            channelSinks += ChannelSink(
+                listOf(inputs[k]), listOf(valids[k].first), ready.wires().single() as OutputWire, "input ${k + 1} of splice",
+                listOf(listOf(lasts[k].first)),
+            )
+        }
+        channelSources[output] = ChannelSource(
+            describe(output), callSiteSpan, outValid.wires().single() as OutputWire, outReadySink, listOf(outLast.wires().single() as OutputWire),
+        )
+        return IOGroups.fromWireVectorGroups(inputs = inputs, outputs = listOf(output))
+    }
+
+    /*
+     * trim_last(stream(T), empty) (type-system.md §1, 3e design): the user's @pure predicate is called on every beat,
+     * and a handshake primitive drops a lifecycle's last beat when it holds. It holds a beat back and can emit two
+     * for one, so @ready_valid only.
+     */
+    private fun lowerTrimLast(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("trim_last", reason), callSiteSpan)
+        if (coercion != null) invalid("trim_last takes its caller's protocol, so it is never marked with one")
+        if (protocol != Protocol.READY_VALID) invalid("'$functionName' is $protocol - trim_last can emit two beats for one, which needs @ready_valid")
+
+        val datatype = (invocation.parameters[0] as DatatypeParameterValue).value
+        val empty = (invocation.parameters[1] as FunctionInstantiationParameterValue).value
+        val structure = invocation.interfaces.single()
+
+        val inPass = conversionPassThrough(structure, callSiteSpan)
+        val outPass = conversionPassThrough(structure, callSiteSpan)
+        loweredCallOutputs += outPass
+        val input = inPass.inputWireVectorGroups.single()
+        val output = outPass.outputWireVectorGroups.single()
+        groupDatatypes[input] = datatype
+        groupDatatypes[output] = datatype
+
+        val test = createNodeFromFunctionInvocation(AnonymousIdentifierGenerator.genIdentifier(), empty, callSiteSpan)
+        if (test.inputWireVectorGroups.map { it.gaplStructure } != listOf(structure) ||
+            test.outputWireVectorGroups.map { it.gaplStructure } != listOf(WireInterfaceStructure)) {
+            invalid("'${empty.gaplFunctionName}' must take one beat and produce one boolean")
+        }
+        islands += empty to callSiteSpan                                   // the predicate must be register-free
+        connectWires(test.inputWireVectorGroups.single().wires(), inPass.outputWires())
+
+        val width = inPass.outputWires().size
+        val node = createHandshakeNode(TrimLastFunction(width), callSiteSpan)
+        val ports = node.inputWireVectorGroups
+        val (validSink, valid) = bitRelay(callSiteSpan)
+        val (lastSink, last) = bitRelay(callSiteSpan)
+        val (readySink, ready) = bitRelay(callSiteSpan)
+        module.connect(ports[0].wires().single() as InputWire, valid)
+        module.connect(ports[1].wires().single() as InputWire, last)
+        module.connect(ports[2].wires().single() as InputWire, test.outputWires().single())
+        connectWires(ports[3].wires(), inPass.outputWires())
+        module.connect(ports[4].wires().single() as InputWire, ready)
+        val (inReady, outValid, outLast, outData) = node.outputWireVectorGroups
+        connectWires(outPass.inputWires(), outData.wires())
+
+        channelSinks += ChannelSink(listOf(input), listOf(validSink), inReady.wires().single() as OutputWire, "the input of trim_last", listOf(listOf(lastSink)))
+        channelSources[output] = ChannelSource(
+            describe(output), callSiteSpan, outValid.wires().single() as OutputWire, readySink, listOf(outLast.wires().single() as OutputWire),
         )
         return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = listOf(output))
     }

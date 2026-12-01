@@ -1043,6 +1043,26 @@ Each with sim-test and Verilator fixtures, analyzer tests, a mutant or two, and 
   `take_front` not zeroing past n. `RealignDiagnosticsTest` covers shapes, protocols and rejections. Regression
   byte-identical (the AES variation aside).
 
+**3e.3 implemented (2026-12-01): `splice` and `trim_last`.**
+
+- *`splice(D, n)`* (`SpliceFunction`, two channels into one): phase A takes a lifecycle of the first input — its
+  whole beats inside n pass, the next leaves its first s = n mod w lanes in a carry, the rest are swallowed; phase
+  B takes a lifecycle of the second, each beat leaving joined with the carry, its tail becoming the next carry, and
+  after its last a flush cycle sends the final carry alone. Output beats: ⌈(n + w × b's beats) / w⌉, structural, so
+  it too can leave an empty last beat. D is the channels' whole datatype (a stream of vectors, possibly inside
+  `infinite`), as the 3e design's lifting rule says. `@ready_valid` only.
+- *`trim_last(stream(T), empty)`* (`TrimLastFunction`): the user's `@pure` predicate `T => boolean` is called on
+  every beat (and must be register-free, as an island is); the primitive holds one beat back until the next shows
+  whether it is the last kept — a last beat for which the predicate holds is dropped and `last` moves onto the held
+  one; a kept last leaves on a cycle of its own. A lifecycle's only beat is never trimmed. `@ready_valid` only.
+- *Verified.* An `encap` fixture (sim-test and Verilator): Ethernet encapsulation — a header frame's first 14 bytes
+  spliced before a payload frame, data (112 bits) and keep (14 lanes) separately, zipped, rebuilt, trimmed with
+  `not(vector_any(32)(keep))` — and decapsulation past byte 14, trimmed the same way, from three independent
+  channels with random gaps and backpressure; every last beat holds a random byte count, so roughly half the frames
+  end in a beat to trim. Frames come out clean. Mutants caught: `trim_last` never dropping; `splice` never storing
+  the header's partial beat. `RealignDiagnosticsTest` covers shapes, protocols and rejections. Regression
+  byte-identical (the AES variation aside).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

@@ -73,6 +73,40 @@ class RealignDiagnosticsTest {
         """.trimIndent())
     }
 
+    @Test
+    fun `splice takes the channels' whole datatype, and trim_last a predicate (3e_3)`() {
+        compiles("""
+            function zero_byte() b: byte => e: boolean { b, literal(8, 0) => equals(8) => e; }
+            @ready_valid function f() a: infinite(stream(byte[4])), b: infinite(stream(byte[4])) => o: infinite(stream(byte[4])) {
+                a, b => splice(infinite(stream(byte[4])), 6) => o;
+            }
+            @ready_valid function g() i: stream(byte) => o: stream(byte) {
+                i => trim_last(stream(byte), zero_byte()) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
+    fun `splice and trim_last need @ready_valid, a stream of vectors, and a predicate of the beat`() {
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            function zero_byte() b: byte => e: boolean { b, literal(8, 0) => equals(8) => e; }
+            @valid function f() i: stream(byte) => o: stream(byte) {
+                i => trim_last(stream(byte), zero_byte()) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @ready_valid function f() a: stream(wire), b: stream(wire) => o: stream(wire) {
+                a, b => splice(stream(wire), 1) => o;              // a wire is not a vector of lanes
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            function wide() b: wire[16] => e: boolean { b[0] => e; }
+            @ready_valid function f() i: stream(byte) => o: stream(byte) {
+                i => trim_last(stream(byte), wide()) => o;
+            }
+        """.trimIndent())
+    }
+
     // ---- rejected ----
 
     @Test

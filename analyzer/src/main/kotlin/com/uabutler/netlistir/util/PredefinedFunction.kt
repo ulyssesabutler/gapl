@@ -115,7 +115,8 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.DISCARD, PredefinedFunctionNames.MAP_STAGES,
                 PredefinedFunctionNames.SCAN_STAGES, PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
                 PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER, PredefinedFunctionNames.ZIP,
-                PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT ->
+                PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
+                PredefinedFunctionNames.TRIM_LAST ->
                     throw IllegalStateException(
                         "${invocation.gaplFunctionName} is lowered to wiring by NodeBuilder and should never reach PredefinedFunction.search - this is a compiler bug"
                     )
@@ -442,6 +443,45 @@ data class DropFrontFunction(
     outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_last", wire()), IO("out_data", wireVector(width))),
 ) {
     override val combinationalPaths get() = mapOf(0 to setOf(1), 1 to setOf(0, 1, 2), 2 to setOf(3), 3 to setOf(0))
+}
+
+/**
+ * splice(D, n) on one pair of channels (type-system.md §1, 3e design): the first `n` lanes of a lifecycle of `a`,
+ * then all of a lifecycle of `b` shifted to start at lane n. `lanes[l]` lists lane l's bits within a beat's `width`
+ * bits. Inputs: `a_valid`, `a_last`, `a_data`, `b_valid`, `b_last`, `b_data`, `out_ready`. Outputs: `a_ready`,
+ * `b_ready`, `out_valid`, `out_last`, `out_data`. It passes a's whole beats inside n, keeps the s = n mod w lanes of
+ * the next in a carry, and drops the rest of a's lifecycle; then each output beat joins the carry with the head of
+ * a beat of b, and b's last tail leaves on a cycle of its own - so @ready_valid only. Output beats: ⌈(n + b's
+ * lanes) / w⌉, whatever the data.
+ */
+data class SpliceFunction(
+    val lanes: List<List<Int>>,
+    val width: Int,
+    val count: Int,
+): PredefinedFunction(
+    inputs = listOf(
+        IO("a_valid", wire()), IO("a_last", wire()), IO("a_data", wireVector(width)),
+        IO("b_valid", wire()), IO("b_last", wire()), IO("b_data", wireVector(width)), IO("out_ready", wire()),
+    ),
+    outputs = listOf(IO("a_ready", wire()), IO("b_ready", wire()), IO("out_valid", wire()), IO("out_last", wire()), IO("out_data", wireVector(width))),
+) {
+    override val combinationalPaths get() = mapOf(0 to setOf(2), 2 to setOf(4), 3 to setOf(2), 4 to setOf(1, 2, 3), 5 to setOf(4), 6 to setOf(0, 1))
+}
+
+/**
+ * trim_last(D, empty) on one channel (type-system.md §1, 3e design): each lifecycle without its last beat when that
+ * beat is `empty` (the user's predicate, evaluated outside), `last` moved to the beat before. Inputs: `in_valid`,
+ * `in_last`, `in_empty`, `in_data`, `out_ready`. Outputs: `in_ready`, `out_valid`, `out_last`, `out_data`. It holds
+ * one beat back until the next shows whether the held one is the last kept; a kept last beat then leaves on a
+ * cycle of its own - so @ready_valid only. A lifecycle's only beat is never trimmed.
+ */
+data class TrimLastFunction(
+    val width: Int,
+): PredefinedFunction(
+    inputs = listOf(IO("in_valid", wire()), IO("in_last", wire()), IO("in_empty", wire()), IO("in_data", wireVector(width)), IO("out_ready", wire())),
+    outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_last", wire()), IO("out_data", wireVector(width))),
+) {
+    override val combinationalPaths get() = mapOf(0 to setOf(1), 1 to setOf(0, 1, 2), 2 to setOf(2), 3 to setOf(3), 4 to setOf(0))
 }
 
 /**
