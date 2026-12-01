@@ -38,6 +38,9 @@ You can then run that build using the `gapl` script in the `compiler/build/insta
 
 ## Standard Library
 
+The standard library is GAPL source prepended to every program, plus the built-in functions further down.
+Its names are reserved: a definition that reuses a standard-library or built-in name is an error, not an override.
+
 ### Predefined Interfaces
 ```
 interface boolean wire
@@ -124,9 +127,9 @@ function replicate(I: interface, factor: integer) i: I => o: I[factor] {
 ```
 
 ```
-function repeat(I: interface, factor: integer, operation: I => I) i: I => o: I {
+function iterate(I: interface, factor: integer, operation: I => I) i: I => o: I {
     if (factor > 1) {
-        i => operation => repeat(I, factor - 1, operation) => o;
+        i => operation => iterate(I, factor - 1, operation) => o;
     } else {
         i => operation => o;
     }
@@ -152,6 +155,15 @@ function unpair(
     operation: T, U => V
 ) i: pair(T, U) => o: V {
     i.first, i.second => operation => o;
+}
+```
+
+```
+// Called as a @ready_valid island (`a, b => make_pair(T, U)@ready_valid`), it waits for one item on each input
+// and emits them as a pair.
+function make_pair(T: interface, U: interface) a: T, b: U => o: pair(T, U) {
+    a => o.first;
+    b => o.second;
 }
 ```
 
@@ -254,6 +266,50 @@ function stream_any() i: boolean() => o: boolean() {
     declare current: register(boolean);
     i, current => or() => current => o;
 }
+```
+
+### Built-in Combinators
+
+These are compiler built-ins, not GAPL source. Type arguments come first, then constants, then functions; a
+datatype argument names the input's datatype. See `brainstorming/claude/type-system.md` for the full design.
+
+```
+// Views: convert between a base interface and a view of it
+project(T, V)                      i: T => o: V
+overlay(T, V)                      base: T, v: V => o: T
+zeros(T)                           null => o: T
+
+// Explicit forks of a channel into n copies (required in @ready_valid bodies)
+fork_eager(D, n)                   i: D => o1 ... on: D
+fork_lazy(D, n)                    i: D => o1 ... on: D
+
+// Per-beat and per-lifecycle transforms
+map(D, U, op: T => U)              i: D => o: D, with every T beat replaced by a U
+scan(T, S, U, step: last(T), S => U, S)
+                                   i: stream(T), seed: S => o: stream(U), final: S
+fold(T, A, step: T, A => A)        i: stream(T), seed: A => o: A
+standing_scan(T, S, U, step: T, S => U, S)
+                                   i: infinite(T), seed: S => o: infinite(U)
+map_lifecycles(D, F)               lifts a one-input F over each inner lifecycle of D
+discard(D)                         i: D => (nothing; accepts and drops every item)
+
+// Stage-generic functions over a seq
+map_stages(D, E, { I, O -> f(I, O) })        i: D => o: E
+scan_stages(D, E, S, { I, O -> f(I, O) })    i: D, seed: S => o: E, final: S   (@ready_valid only)
+
+// Output structure
+split(D)                           a seq into one channel per stage
+concat(D)                          one channel per stage back into a seq
+to_stream(T)                       single(T) => stream(T)
+buffer(D, n)                       an n-item FIFO
+
+// Lane-level realignment of vector streams (keep-agnostic, zero-filling)
+zip(A, B)                          two channels of the same lifecycle structure => one of pair(A, B)
+take_front(V, n)                   stream(V) => stream(V), the first n lanes
+drop_front(V, n)                   stream(V) => stream(V), all but the first n lanes
+splice(D, n)                       the first n lanes of a, then all of b
+trim_last(stream(T), is_empty)     drops an empty last beat
+regroup(Vin, Vout)                 stream(T[a]) => stream(T[b]), whole-number ratio
 ```
 
 ### Operators
