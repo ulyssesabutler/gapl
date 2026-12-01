@@ -28,6 +28,7 @@ class ValidationTest {
         "layer2-cms" to "cms",
         "layer2-regex" to "regex",
         "layer2-crc32" to "crc32",
+        "layer2-aes" to "aes",
     )
 
     private fun run(application: String, oneEngine: Boolean): Boolean {
