@@ -7,7 +7,7 @@
  * NFA itself - everything from "EMAIL REGEX" on - is the original, verbatim.
  *
  * Simulation only: the hardware wrapper drives a @pure kernel's record ports, so this is never selected for a
- * hardware build until 2e. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=regex-fold`, with and
+ * hardware build until 2e. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=layer2-regex`, with and
  * without -PsimKernelOneEngine=true, against the original's test.properties.
  */
 

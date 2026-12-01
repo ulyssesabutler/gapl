@@ -26,8 +26,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-    // The applications' sources and test.properties vectors, which ValidationTest runs.
+    // The applications' sources and test.properties vectors, which ValidationTest runs - read at run time, so they
+    // are inputs of the task: an edit to one must rerun the tests, not report the last run's results.
     systemProperty("netfpgaSrcRoot", rootProject.file("netfpga/src").absolutePath)
+    inputs.files(fileTree(rootProject.file("netfpga/src")) { include("*/processor.gapl", "*/test.properties") }).withPropertyName("applications")
 
     testLogging {
         showStandardStreams = true

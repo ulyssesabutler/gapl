@@ -8,11 +8,11 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * Layer 2's exit test (type-system.md §1, "3c's validation"): CMS and regex, rewritten with scan and fold, must
- * reproduce their originals' test.properties vectors - on a fresh Engine per packet (the hardware wrapper's
- * reset) and with every packet back to back through one Engine, which only a kernel that resets its own
- * per-packet state can pass. The originals are run per packet too, so a harness change cannot pass the
- * rewrites by breaking the comparison.
+ * The corpus migration (type-system.md §1, "3c's validation" and "Corpus applications in simulation"): each
+ * application rewritten with layer 2 - under the common prefix `layer2-` - must reproduce its original's
+ * test.properties vectors, on a fresh Engine per packet (the hardware wrapper's reset) and with every packet back to
+ * back through one Engine, which only a kernel that resets its own per-packet state can pass. The originals are run
+ * per packet too, so a harness change cannot pass the rewrites by breaking the comparison.
  */
 class ValidationTest {
 
@@ -22,6 +22,13 @@ class ValidationTest {
     }
 
     private val srcRoot = File(System.getProperty("netfpgaSrcRoot") ?: error("netfpgaSrcRoot system property not set"))
+
+    // Each layer-2 rewrite and the original whose vectors it must reproduce.
+    private val rewrites = mapOf(
+        "layer2-cms" to "cms",
+        "layer2-regex" to "regex",
+        "layer2-crc32" to "crc32",
+    )
 
     private fun run(application: String, oneEngine: Boolean): Boolean {
         val directory = File(srcRoot, application)
@@ -40,21 +47,31 @@ class ValidationTest {
 
     @Test
     fun `the rewrites match their originals' vectors, per packet and back to back`() {
-        for (application in listOf("cms-scan", "regex-fold")) {
+        for (application in rewrites.keys) {
             assertTrue(run(application, oneEngine = false), "$application, fresh engine per packet")
             assertTrue(run(application, oneEngine = true), "$application, one engine")
         }
     }
 
     @Test
+    fun `the rewrites carry their originals' vectors unchanged`() {
+        for ((rewrite, original) in rewrites) {
+            assertTrue(
+                File(srcRoot, "$rewrite/test.properties").readText() == File(srcRoot, "$original/test.properties").readText(),
+                "$rewrite's test.properties differs from $original's",
+            )
+        }
+    }
+
+    @Test
     fun `the originals still match their vectors per packet`() {
-        for (application in listOf("cms", "regex")) {
+        for (application in rewrites.values) {
             assertTrue(run(application, oneEngine = false), application)
         }
     }
 
     @Test
-    fun `the originals depend on the wrapper's reset, which one engine removes`() {
+    fun `the stateful originals depend on the wrapper's reset, which one engine removes`() {
         // The control experiment: this is what the rewrites fix, and it shows the one-engine mode can tell.
         for (application in listOf("cms", "regex")) {
             assertTrue(!run(application, oneEngine = true), application)
