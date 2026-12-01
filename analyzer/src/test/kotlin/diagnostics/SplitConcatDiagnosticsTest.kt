@@ -1,0 +1,120 @@
+package diagnostics
+
+import com.uabutler.Analyzer
+import com.uabutler.diagnostics.BuilderDiagnosticKind
+import com.uabutler.netlistir.netlist.MutableModule
+import com.uabutler.netlistir.netlist.PredefinedFunctionNode
+import com.uabutler.netlistir.util.ChannelBufferFunction
+import com.uabutler.util.Logger
+import diagnostics.AnalyzerDiagnosticsTestUtil.compileFullExpectingDiagnostics
+import diagnostics.AnalyzerDiagnosticsTestUtil.defaultOptions
+import org.junit.jupiter.api.BeforeEach
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+
+/**
+ * Stage 3e.1 (type-system.md §1, 3e design): split, concat, to_stream and buffer. Behaviour under traffic is
+ * covered by the `split-concat` fixtures; these cover the shapes, the protocols each allows, and what is rejected.
+ */
+class SplitConcatDiagnosticsTest {
+
+    @BeforeEach
+    fun `setup logger`() {
+        Logger.setLevel(Logger.Level.WARN)
+    }
+
+    private val types = """
+        interface beat { data: wire[16]; }
+        view hdr0 of beat { kind: .data[0:7]; len: .data[8:15]; }
+        datatype packet of beat seq { h0: hdr0; body: stream(beat); }
+    """.trimIndent()
+
+    private fun build(gapl: String, function: String): MutableModule {
+        val result = Analyzer.analyzeFull(gapl, defaultOptions)
+        assertEquals(emptyList(), result.diagnostics.map { it.message })
+        return result.modules!!.single { it.invocation.gaplFunctionName == function }
+    }
+
+    private inline fun <reified T> singleError(gapl: String): T {
+        val diagnostics = compileFullExpectingDiagnostics(gapl)
+        assertEquals(1, diagnostics.size, diagnostics.joinToString { it.message })
+        return assertIs<T>(diagnostics.single().kind)
+    }
+
+    // ---- accepted ----
+
+    @Test
+    fun `split works under both protocols, its outputs typed by their stages`() {
+        build("""
+            $types
+            @valid function f() i: infinite(packet) => h: hdr0, b: stream(beat) {
+                i => split(infinite(packet)) => h, b;
+            }
+        """.trimIndent(), "f")
+        build("""
+            $types
+            @ready_valid function f() i: packet => h: hdr0, b: stream(beat) {
+                i => split(packet) => h, b;
+            }
+        """.trimIndent(), "f")
+    }
+
+    @Test
+    fun `concat, to_stream and buffer under @ready_valid`() {
+        val module = build("""
+            $types
+            @ready_valid function f() h: hdr0, b: stream(beat), k: beat => o: infinite(packet), s: stream(beat) {
+                h => buffer(hdr0, 3) => declare held: hdr0;
+                held, b => concat(infinite(packet)) => o;
+                k => to_stream(beat) => s;
+            }
+        """.trimIndent(), "f")
+        val buffers = module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>().map { it.predefinedFunction }.filterIsInstance<ChannelBufferFunction>()
+        assertEquals(3, buffers.size)                                    // buffer(n) is n one-entry buffers
+    }
+
+    // ---- rejected ----
+
+    @Test
+    fun `concat and buffer need @ready_valid`() {
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() h: hdr0 => o: hdr0 {
+                h => buffer(hdr0, 1) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
+    fun `split and concat take a seq, or a seq inside infinite`() {
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() i: stream(packet) => h: hdr0, b: stream(beat) {
+                i => split(stream(packet)) => h, b;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() i: stream(beat) => o: stream(beat) {
+                i => split(stream(beat)) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
+    fun `a buffer holds at least one item, and nothing takes a mark`() {
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @ready_valid function f() h: hdr0 => o: hdr0 {
+                h => buffer(hdr0, 0) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() i: infinite(packet) => h: hdr0, b: stream(beat) {
+                i => split(infinite(packet))@valid => h, b;
+            }
+        """.trimIndent())
+    }
+}

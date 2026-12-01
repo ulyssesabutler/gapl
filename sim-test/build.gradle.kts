@@ -119,6 +119,10 @@ tasks.test {
     // Lets test.kt harnesses locate sim-test/tests/<name>/test.gapl reliably regardless of the test
     // task's own working directory.
     systemProperty("simTestRoot", project.projectDir.absolutePath)
+
+    // Harnesses read their test.gapl at run time, so it is an input of the tests themselves: an edit to a .gapl
+    // that leaves its generated wrapper unchanged must still rerun them, not report the last run's results.
+    inputs.files(fileTree(testsRoot) { include("*/test.gapl") }).withPropertyName("fixtureSources")
 }
 
 // Mirrors :verilator-test:runSimulation's naming convention: one named, discoverable entry point

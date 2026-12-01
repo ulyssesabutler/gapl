@@ -984,6 +984,33 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
 
 Each with sim-test and Verilator fixtures, analyzer tests, a mutant or two, and the byte-identical regression.
 
+**3e.1 implemented (2026-12-01): `split`, `concat`, `to_stream`, `buffer`.**
+
+- *`split(D)`* is `map_stages`' input side with no calls: one tracker, each beat projected onto its stage's beat
+  and sent to that stage's channel; under `@ready_valid` the input takes the active channel's `ready`. Works under
+  both protocols. *`concat(D)`* is the output side: each stage's lifecycle taken from its channel in turn, laid onto
+  the base and selected one-hot; the other channels wait, so `@ready_valid` only. Both take D as a `seq` or
+  `infinite(seq)` and hold a tracker (so a `@valid` caller of `split` gets `island$$enable`).
+- *A stage's channel carries the stage's own datatype* — `split(infinite(packet))` gives `hdr0`, `hdr1` and
+  `stream(beat)`, not `infinite(hdr0)` and so on: a port's datatype is one lifecycle, repetition implicit, as for a
+  top-level `stream(word)` or `scan`'s `final`. Typed `infinite(…)`, a header channel could not enter an island.
+- *`to_stream(T)`*: the same channel with `last` tied high, either protocol. *`buffer(D, n)`*: n
+  `ChannelBufferFunction`s in a chain, each item's data and flags together; `@ready_valid` only.
+- *Verified.* A `split-concat` fixture (sim-test and Verilator): one channel of packets forked three ways —
+  decapsulated (`split`, headers to `discard`), round-tripped (`split`, a header transformed, `concat`), keyed
+  (`key_of(h0, h1)`, h0 through `buffer(hdr0, 1)`, each key through `to_stream`) — plus a `concat` of headers and
+  bodies from three independent channels, all under random gaps and backpressure. Without the buffer the fixture
+  stalls, as the 3e design predicts. A mutant letting `concat` take from every stage's channel at once is invisible
+  when its inputs come from a `split` of the same packets (only the active one is ever valid) and is caught by the
+  independent-channel case, which is why that case is there. `SplitConcatDiagnosticsTest` covers the shapes and
+  rejections.
+- *Two fixes along the way.* The `valid-channels` fixtures and `ProtocolDiagnosticsTest` defined their own
+  `split()`, now `halves()` (the same rename applied to the baseline). And `sim-test`'s test task now lists the
+  fixtures' `.gapl` files as inputs: harnesses read them at run time, so an edit to a `.gapl` that left its
+  generated wrapper unchanged used to report the previous run's results — which first made the no-buffer check
+  look like a pass. Every earlier mutant changed compiler source, which always reruns the tests.
+- Regression byte-identical (the AES variation aside).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

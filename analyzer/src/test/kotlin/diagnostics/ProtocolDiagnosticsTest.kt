@@ -115,13 +115,13 @@ class ProtocolDiagnosticsTest {
     @Test
     fun `a multi-output island is allowed`() {
         compilesCleanly("""
-            function split() i: wire[8] => lo: wire[4], hi: wire[4] {
+            function halves() i: wire[8] => lo: wire[4], hi: wire[4] {
                 i[0:3] => lo;
                 i[4:7] => hi;
             }
 
             @ready_valid function rv() i: wire[8] => lo: wire[4], hi: wire[4] {
-                i => split()@ready_valid => lo, hi;
+                i => halves()@ready_valid => lo, hi;
             }
         """.trimIndent())
     }
@@ -299,13 +299,13 @@ class ProtocolDiagnosticsTest {
     @Test
     fun `outputs of one island share a valid, so recombining them is not a join`() {
         compilesCleanly("""
-            function split() i: wire[8] => lo: wire[4], hi: wire[4] {
+            function halves() i: wire[8] => lo: wire[4], hi: wire[4] {
                 i[0:3] => lo;
                 i[4:7] => hi;
             }
 
             @valid function v() i: wire[8] => o: wire[8] {
-                i => split()@valid => declare lo: wire[4], declare hi: wire[4];
+                i => halves()@valid => declare lo: wire[4], declare hi: wire[4];
                 lo => o[4:7];
                 hi => o[0:3];
             }
@@ -392,26 +392,26 @@ class ProtocolDiagnosticsTest {
     @Test
     fun `an unconsumed channel is an error in @ready_valid but not in @valid`() {
         val diagnostics = compileFullExpectingDiagnostics("""
-            function split() i: wire[8] => lo: wire[4], hi: wire[4] {
+            function halves() i: wire[8] => lo: wire[4], hi: wire[4] {
                 i[0:3] => lo;
                 i[4:7] => hi;
             }
 
             @ready_valid function rv() i: wire[8] => o: wire[4] {
-                i => split()@ready_valid => o, declare unused: wire[4];
+                i => halves()@ready_valid => o, declare unused: wire[4];
             }
         """.trimIndent())
         val kind = assertIs<BuilderDiagnosticKind.UnconsumedChannel>(diagnostics.single().kind)
         assertEquals("rv", kind.functionName)
 
         compilesCleanly("""
-            function split() i: wire[8] => lo: wire[4], hi: wire[4] {
+            function halves() i: wire[8] => lo: wire[4], hi: wire[4] {
                 i[0:3] => lo;
                 i[4:7] => hi;
             }
 
             @valid function v() i: wire[8] => o: wire[4] {
-                i => split()@valid => o, declare unused: wire[4];
+                i => halves()@valid => o, declare unused: wire[4];
             }
         """.trimIndent())
     }
@@ -433,13 +433,13 @@ class ProtocolDiagnosticsTest {
     @Test
     fun `under @ready_valid one island's outputs are separate channels, so recombining them is a join`() {
         val diagnostics = compileFullExpectingDiagnostics("""
-            function split() i: wire[8] => lo: wire[4], hi: wire[4] {
+            function halves() i: wire[8] => lo: wire[4], hi: wire[4] {
                 i[0:3] => lo;
                 i[4:7] => hi;
             }
 
             @ready_valid function rv() i: wire[8] => o: wire[8] {
-                i => split()@ready_valid => declare lo: wire[4], declare hi: wire[4];
+                i => halves()@ready_valid => declare lo: wire[4], declare hi: wire[4];
                 lo => o[4:7];
                 hi => o[0:3];
             }

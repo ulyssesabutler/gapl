@@ -304,9 +304,10 @@ class ProgramContext(program: ProgramNode) {
     private fun instantiationHoldsState(instantiation: InstantiationNode): Boolean {
         val name = instantiation.definitionIdentifier.value
         return when (PredefinedFunctionNames.from(name)) {
-            // map_stages and scan_stages hold their stage trackers.
+            // map_stages, scan_stages, split and concat hold their stage trackers.
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
-            PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES -> true
+            PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES,
+            PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT -> true
             PredefinedFunctionNames.MAP_LIFECYCLES -> instantiation.genericParameters
                 .filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
                 .any { instantiationHoldsState(it.instantiation) }
@@ -636,6 +637,45 @@ class ProgramContext(program: ProgramNode) {
                     FunctionInstantiationParameterValue(buildModuleInvocationDataWithContext(lambda.body, interfaceValuesContext, context))
                 }
                 return Module.Invocation(functionName, interfaces, listOf(DatatypeParameterValue(input), DatatypeParameterValue(output)) + instantiations)
+            }
+            PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT -> {
+                // split(D) / concat(D): a seq, or a seq inside infinite (type-system.md §1, 3e design). Not inside a
+                // stream, whose flags would have to be routed past every stage's channel.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected $functionName(D): a seq, or a seq inside infinite"
+                if (interfaces.isNotEmpty() || parameterValues.size != 1) invalidCall(usage)
+                val datatype = (parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
+                val (_, wrapping) = StageLayout.unwrap(datatype) ?: invalidCall("$usage, but it is ${datatype.describe()}")
+                if (wrapping != emptyList<Boolean>() && wrapping != listOf(false)) invalidCall("$usage, but it is ${datatype.describe()}")
+                return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(datatype)))
+            }
+            PredefinedFunctionNames.TO_STREAM -> {
+                // to_stream(T): a single beat of T as a one-beat stream.
+                if (interfaces.size != 1 || parameterValues.isNotEmpty()) {
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, "expected to_stream(T): the beat's interface"), node.span)
+                }
+                val layout = viewLayoutOf(node.genericInterfaces[0].value, interfaceValuesContext, parameterValuesContext)
+                val beat = Datatype.Beat(interfaces[0], layout?.base, describeInterface(node.genericInterfaces[0].value, interfaces[0]), layout?.baseBits)
+                return Module.Invocation(functionName, interfaces, listOf(DatatypeParameterValue(beat)))
+            }
+            PredefinedFunctionNames.BUFFER -> {
+                // buffer(D, n), or buffer(T, n) for single beats of T: an n-item FIFO.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected buffer(D, n): the channel's datatype and how many items it holds"
+                val (datatype, count) = when {
+                    interfaces.size == 1 && parameterValues.size == 1 -> Datatype.Beat(
+                        interfaces[0], viewLayoutOf(node.genericInterfaces[0].value, interfaceValuesContext, parameterValuesContext)?.base,
+                        describeInterface(node.genericInterfaces[0].value, interfaces[0]),
+                    ) to parameterValues[0]
+                    interfaces.isEmpty() && parameterValues.size == 2 -> ((parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)) to parameterValues[1]
+                    else -> invalidCall(usage)
+                }
+                val items = (count as? IntegerParameterValue)?.value ?: invalidCall(usage)
+                if (items < BigInteger.ONE) invalidCall("a buffer holds at least one item")
+                val structure = datatype.base ?: invalidCall("a null datatype has no channel to buffer")
+                return Module.Invocation(functionName, listOf(structure), listOf(DatatypeParameterValue(datatype), IntegerParameterValue(items)))
             }
             PredefinedFunctionNames.DISCARD -> {
                 // discard(D), or discard(T) for a single beat of T: normalized to the base's wires plus D.

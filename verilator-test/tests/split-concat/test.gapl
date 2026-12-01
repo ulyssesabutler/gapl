@@ -1,0 +1,45 @@
+interface beat { data: wire[16]; }
+view hdr0 of beat { kind: .data[0:7]; len: .data[8:15]; }
+view hdr1 of beat { a: .data[0:7]; b: .data[8:15]; }
+
+// Two header beats, then a body of one or more beats.
+datatype packet of beat seq { h0: hdr0; h1: hdr1; body: stream(beat); }
+
+function swap() i: hdr1 => o: hdr1 {
+    i.a => o.b;
+    i.b => o.a;
+}
+
+// A value from each header: h0's kind and h1's a, side by side.
+function key_of() x: hdr0, y: hdr1 => k: beat {
+    x.kind => k.data[0:7];
+    y.a => k.data[8:15];
+}
+
+// Stage 3e.1 (type-system.md §1, 3e design): split, concat and buffer, under @ready_valid.
+@ready_valid function test() i: infinite(packet), x: hdr0, y: hdr1, z: stream(beat)
+    => o: infinite(packet), bodies: stream(beat), keys: stream(beat), w: infinite(packet)
+{
+    i => fork_eager(infinite(packet), 3) => declare a: infinite(packet), declare b: infinite(packet), declare c: infinite(packet);
+
+    // Decapsulation: the headers dropped, the bodies kept.
+    a => split(infinite(packet)) => declare a0: hdr0, declare a1: hdr1, declare a2: stream(beat);
+    a0 => discard(hdr0);
+    a1 => discard(hdr1);
+    a2 => bodies;
+
+    // A round trip: split, transform one stage, concatenate again.
+    b => split(infinite(packet)) => declare b0: hdr0, declare b1: hdr1, declare b2: stream(beat);
+    b1 => swap()@ready_valid => declare swapped: hdr1;
+    b0, swapped, b2 => concat(infinite(packet)) => o;
+
+    // A join of two stages split apart: h0 waits in a buffer until h1 arrives.
+    c => split(infinite(packet)) => declare c0: hdr0, declare c1: hdr1, declare c2: stream(beat);
+    c2 => discard(stream(beat));
+    c0 => buffer(hdr0, 1) => declare held: hdr0;
+    held, c1 => key_of()@ready_valid => declare key: beat;
+    key => to_stream(beat) => keys;                            // each key as a one-beat stream
+
+    // Encapsulation from independent channels: concat takes a header, a header, then a body, in that order.
+    x, y, z => concat(infinite(packet)) => w;
+}

@@ -50,6 +50,13 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     // A sink that accepts and drops a channel of any datatype, under its caller's protocol (type-system.md §1,
     // 3d design). Lowered by NodeBuilder to a pass-through whose input is consumed and whose `ready` is 1.
     DISCARD("discard"),
+
+    // Output structure (type-system.md §1, 3e design): a seq into one channel per stage and back, a single as a
+    // one-beat stream, and an n-item FIFO.
+    SPLIT("split"),
+    CONCAT("concat"),
+    TO_STREAM("to_stream"),
+    BUFFER("buffer"),
     ;
 
     companion object {
