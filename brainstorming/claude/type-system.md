@@ -929,6 +929,16 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
   `regroup` takes whole-number ratios only, in either direction; a true gearbox (48 → 32) waits for a use. The
   `@valid` rows are the ones 2e's NetFPGA kernels will lean on most; the realigning ones need a `@ready_valid`
   region, which 2e's wrapper provides.
+- **The user writes the buffer a split → rejoin needs (decided 2026-12-01; aspirational ISSUE 26).** Only a join of
+  items `split` emits at different times needs one — `key_of(h0, h1)` joins h0 with h1 at one island, so h0 waits
+  for h1 while `split` cannot reach h1 until h0 is taken. A rejoin in the same order as the split (split →
+  transform → `concat`, or a header-derived seed taken at the body's first beat) needs none. The earlier channel must
+  hold as many items as `split` emits before the later one appears: a constant when only `single` stages lie
+  between, unbounded across a `stream` stage (restructure instead, with `scan_stages`). **`buffer(n)`** is an
+  n-item FIFO, a chain of 3d.5's one-entry `ChannelBufferFunction`s (a RAM-backed FIFO waits for a deep use); a
+  missing or short buffer shows as a stall in simulation, not a compile error — no deadlock guarantee, as for
+  seeds. Rejected for now: the compiler inserting buffers, or checking a written buffer's size — both need §10
+  item 25's clock analysis; checking a user-written size is the natural follow-up once that exists.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
