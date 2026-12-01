@@ -1137,6 +1137,29 @@ Findings:
 Next on the plan: 2d (retiming islands), then 2e (hardware) — which is also when the `layer2-` applications reach a
 board, since the wrapper drives `@pure` kernels today.
 
+**A stream cipher: `layer2-aes-ctr` (2026-12-01).** The first application written with layer 2 from the start, at
+the author's request: AES-128 in counter mode (NIST SP 800-38A) over a stream of packets, each a 16-byte IV in clear
+followed by the payload XORed with AES(K, IV), AES(K, IV + 1), … (a 128-bit big-endian counter, wrapping).
+
+- *Why CTR.* The keystream does not depend on the data, so encrypting and decrypting are one circuit, a beat's two
+  blocks are independent, and the only state from beat to beat is the counter: the one loop is a 128-bit add, with
+  both AES cores outside it — 2d can pipeline them freely. CBC or CFB would put an encryption inside the loop, the
+  Fmax cliff aspirational ISSUE 9 records for MD5. With 32-byte beats the IV is exactly beat 0's upper half, so the
+  keystream's blocks line up with beat halves and no realignment is needed.
+- *Why a scan, not `scan_stages`.* A per-packet `scan` from "no IV yet": the step reads the IV from the first beat
+  and counts from it, two AES cores per beat, under `@valid`. `scan_stages` over `seq { iv; body: stream }` would put
+  the packet's shape in its type, but it is `@ready_valid` only, gives each stage its own cores (three, not two), and
+  cannot take a one-beat packet. A first-beat flag in the state is the price — the "position as state" that
+  stage-generic functions exist to avoid, accepted here for the protocol and the area.
+- *The key* is a compile-time constant (SP 800-38A's example key), written in decimal for want of hex literals
+  (aspirational ISSUE 11); a run-time key is a configuration value (ISSUE 18).
+- *Verified* against reference vectors from the `cryptography` library, independent of GAPL
+  (`netfpga/src/layer2-aes-ctr/make_test_vectors.py` regenerates `test.properties` exactly): nine packets of one to
+  four whole beats, including an IV of 2^128 − 1 (the counter wraps) and a carry across the low 64 bits — all 21
+  output beats right per packet and back to back, first time; a mutant stepping the counter by one is caught.
+  `ValidationTest` checks it beside the rewrites. Whole beats only, because the sim harness splits a packet of
+  another length with the short beat *first*; a real partial last beat is XORed whole and its `keep` passed through.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

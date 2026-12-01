@@ -35,6 +35,9 @@ class ValidationTest {
         "layer2-md5-stream" to "md5-stream",
     )
 
+    // Applications written with layer 2 from the start, checked against reference vectors computed outside GAPL.
+    private val newApplications = listOf("layer2-aes-ctr")
+
     private fun run(application: String, oneEngine: Boolean): Boolean {
         val directory = File(srcRoot, application)
         val vectors = Properties().apply { File(directory, "test.properties").reader().use(::load) }
@@ -53,6 +56,14 @@ class ValidationTest {
     @Test
     fun `the rewrites match their originals' vectors, per packet and back to back`() {
         for (application in rewrites.keys) {
+            assertTrue(run(application, oneEngine = false), "$application, fresh engine per packet")
+            assertTrue(run(application, oneEngine = true), "$application, one engine")
+        }
+    }
+
+    @Test
+    fun `the new applications match their reference vectors, per packet and back to back`() {
+        for (application in newApplications) {
             assertTrue(run(application, oneEngine = false), "$application, fresh engine per packet")
             assertTrue(run(application, oneEngine = true), "$application, one engine")
         }
