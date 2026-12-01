@@ -939,6 +939,38 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
   missing or short buffer shows as a stall in simulation, not a compile error — no deadlock guarantee, as for
   seeds. Rejected for now: the compiler inserting buffers, or checking a written buffer's size — both need §10
   item 25's clock analysis; checking a user-written size is the natural follow-up once that exists.
+- **Packing is `splice`, with a constant first part (decided 2026-12-01).** Packing `b` behind `a` starts `b` where
+  `a`'s real data ends, which a keep-agnostic combinator cannot know — unless `a`'s length is a constant, which is
+  the realign-and-recombine case (the header was cut by `take_front(n)`). **`splice(D, n)`**: the first `n` lanes
+  of input `a`, then all of input `b` shifted to start at lane `n` — the inverse of `take_front(n)` with
+  `drop_front(n)`. Its beat count is structural, so it too can leave an empty last beat for `trim_last`. Gluing two
+  variable-length parts needs `keep`, and waits for a use. It replaces the general byte-packing `concat` above.
+- **Multi-input combinators take the whole channel's datatype (decided 2026-12-01).** `map_lifecycles` lifts a
+  function of one input channel only, so the single-input combinators (`take_front`, `drop_front`, `trim_last`,
+  `regroup`, `to_stream`) are written per lifecycle and lifted with it, as `scan` is; the two-input ones (`concat`,
+  `splice`, `zip`) cannot be, so they take the channel's datatype with its wrapping and work per innermost
+  lifecycle themselves, as `map_stages` does. The general answer — `map_lifecycles` over an `F` of several inputs,
+  one lifecycle from each per call — would also lift a seeded `scan` (the 3d.1 gap), but needs the join designed
+  (whose outer flags the output carries; whether the inputs' outer structure must match): aspirational ISSUE 21's
+  question, left for later.
+- **Signatures (decided 2026-12-01).** Type arguments first, then constants, then function arguments, as for
+  `map(D, U, op)`; a datatype argument names the input, as for `map_stages`; `V` is a vector interface (`byte[32]`)
+  whose length the combinator reads.
+
+  | combinator | call | ports |
+  |---|---|---|
+  | `split` | `i => split(infinite(packet)) => h0, h1, body;` | one output per stage, in order, each its stage's datatype |
+  | `concat` | `h0, h1, body => concat(infinite(packet)) => o;` | one input per stage, in order |
+  | `to_stream` | `x => to_stream(T) => s;` | `single(T)` → `stream(T)` |
+  | `take_front` | `s => take_front(byte[32], 42) => h;` | `stream(V)` → `stream(V)` |
+  | `drop_front` | `s => drop_front(byte[32], 42) => p;` | `stream(V)` → `stream(V)` |
+  | `splice` | `h, p => splice(infinite(stream(byte[32])), 42) => s;` | two channels of D → D |
+  | `trim_last` | `s => trim_last(stream(beat), is_empty()) => t;` | `stream(T)` → `stream(T)`, `is_empty: T => boolean` `@pure` |
+  | `zip` | `a, b => zip(infinite(stream(byte[32])), infinite(stream(boolean[32]))) => p;` | same lifecycle structure → that structure over `pair(A, B)` |
+  | `regroup` | `s => regroup(byte[32], byte[64]) => blocks;` | `stream(T[a])` → `stream(T[b])`, whole-number ratio, filler at the end |
+  | `buffer` | `h0 => buffer(hdr0, 1) => held;` | `D` → `D`, n items |
+
+  `split` and `concat` take a `seq`, or a `seq` inside `infinite`, as `map_stages` does.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
