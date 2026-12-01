@@ -23,6 +23,8 @@ import com.uabutler.netlistir.util.BitwiseAndFunction
 import com.uabutler.netlistir.util.BitwiseOrFunction
 import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.netlistir.util.ChannelBufferFunction
+import com.uabutler.netlistir.util.DropFrontFunction
+import com.uabutler.netlistir.util.TakeFrontFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.util.AnonymousIdentifierGenerator
 import com.uabutler.util.PredefinedFunctionNames
@@ -1183,6 +1185,8 @@ class NodeBuilder(
             PredefinedFunctionNames.CONCAT -> return lowerConcat(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TO_STREAM -> return lowerToStream(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.BUFFER -> return lowerBuffer(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.ZIP -> return lowerZip(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT -> return lowerFront(invocation, callSiteSpan, coercion)
             else -> {}
         }
         val isIsland = validateCallProtocol(invocation, callSiteSpan, coercion)
@@ -1842,6 +1846,103 @@ class NodeBuilder(
 
         channelSinks += ChannelSink(listOf(input), listOf(validSink), outputBit(buffers.first(), 0), "the input of buffer", lasts.map { listOf(it.first) })
         channelSources[output] = ChannelSource(describe(output), callSiteSpan, outValid, readySink, outItem.drop(inPass.outputWires().size))
+        return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = listOf(output))
+    }
+
+    /*
+     * zip(A, B): two channels joined beat by beat into pair(A, B) beats (type-system.md §1, 3e design) - an island
+     * over pure wiring, so @ready_valid only. The output's flags are A's; B's are taken and dropped, its beats being
+     * paired one for one (the rate contract |a| = |b|, unchecked).
+     */
+    private fun lowerZip(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("zip", reason), callSiteSpan)
+        if (coercion != null) invalid("zip takes its caller's protocol, so it is never marked with one")
+        if (protocol != Protocol.READY_VALID) invalid("'$functionName' is $protocol - zip joins two channels, which needs @ready_valid")
+
+        val (first, second, output) = invocation.parameters.map { (it as DatatypeParameterValue).value }
+        val inFirst = conversionPassThrough(first.base!!, callSiteSpan)
+        val inSecond = conversionPassThrough(second.base!!, callSiteSpan)
+        val paired = conversionPassThrough(invocation.interfaces.single(), callSiteSpan)
+        loweredCallOutputs += paired
+        connectWires(paired.inputWires(), inFirst.outputWires() + inSecond.outputWires())
+        val inputs = listOf(inFirst, inSecond).map { it.inputWireVectorGroups.single() }
+        val outputGroup = paired.outputWireVectorGroups.single()
+        groupDatatypes[inputs[0]] = first
+        groupDatatypes[inputs[1]] = second
+        groupDatatypes[outputGroup] = output
+
+        val function = IslandControlFunction(2, 1, producedByCallee = false)
+        val control = createHandshakeNode(function, callSiteSpan)
+        val flags = listOf(lastRelays(first.lastCount, callSiteSpan), lastRelays(second.lastCount, callSiteSpan))
+        inputs.forEachIndexed { k, group ->
+            channelSinks += ChannelSink(
+                listOf(group), listOf(inputBit(control, function.inValid(k))), outputBit(control, function.inReady(k)),
+                "input ${k + 1} of zip", flags[k].map { listOf(it.first) },
+            )
+        }
+        channelSources[outputGroup] = ChannelSource(
+            describe(outputGroup), callSiteSpan, outputBit(control, function.outValid(0)), inputBit(control, function.outReady(0)),
+            flags[0].map { it.second },
+        )
+        return IOGroups.fromWireVectorGroups(inputs = inputs, outputs = listOf(outputGroup))
+    }
+
+    /*
+     * take_front(V, n) / drop_front(V, n) (type-system.md §1, 3e design): one handshake primitive over the channel,
+     * told where each lane's bits are, so any element type works. take_front works under both protocols (it never
+     * emits more than it takes); drop_front can emit two beats for its last, so @ready_valid only.
+     */
+    private fun lowerFront(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        val name = invocation.gaplFunctionName
+        val drops = PredefinedFunctionNames.from(name) == PredefinedFunctionNames.DROP_FRONT
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(name, reason), callSiteSpan)
+        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - $name needs a @valid or @ready_valid caller")
+        if (coercion != null) invalid("$name takes its caller's protocol, so it is never marked with one")
+        if (drops && protocol != Protocol.READY_VALID) {
+            invalid("'$functionName' is $protocol - drop_front can emit two beats for its last, which needs @ready_valid")
+        }
+        val readyValid = protocol == Protocol.READY_VALID
+
+        val vector = invocation.interfaces.single() as VectorInterfaceStructure
+        val count = (invocation.parameters[0] as IntegerParameterValue).value.intValueExact()
+        val datatype = (invocation.parameters[1] as DatatypeParameterValue).value
+        val lanes = (0 until vector.size).map { ViewLayout.selectedBits(vector, emptyList(), listOf(it), null) }
+
+        val inPass = conversionPassThrough(vector, callSiteSpan)
+        val outPass = conversionPassThrough(vector, callSiteSpan)
+        loweredCallOutputs += outPass
+        val input = inPass.inputWireVectorGroups.single()
+        val output = outPass.outputWireVectorGroups.single()
+        groupDatatypes[input] = datatype
+        groupDatatypes[output] = datatype
+        val width = inPass.outputWires().size
+
+        val node = createHandshakeNode(
+            if (drops) DropFrontFunction(lanes, width, count) else TakeFrontFunction(lanes, width, count), callSiteSpan,
+        )
+        val (validSink, valid) = bitRelay(callSiteSpan)
+        val (lastSink, last) = bitRelay(callSiteSpan)
+        val (readySink, ready) = if (readyValid) bitRelay(callSiteSpan) else null to null
+        val one by lazy { createHandshakeNode(LiteralFunction(1, BigInteger.ONE), callSiteSpan).outputWires().single() }
+        val ports = node.inputWireVectorGroups
+        module.connect(ports[0].wires().single() as InputWire, valid)
+        module.connect(ports[1].wires().single() as InputWire, last)
+        connectWires(ports[2].wires(), inPass.outputWires())
+        module.connect(ports[3].wires().single() as InputWire, ready ?: one)
+        if (!drops) module.connect(ports[4].wires().single() as InputWire, enable ?: one)
+        val (inReady, outValid, outLast, outData) = node.outputWireVectorGroups
+        connectWires(outPass.inputWires(), outData.wires())
+
+        channelSinks += ChannelSink(
+            listOf(input), listOf(validSink), if (readyValid) inReady.wires().single() as OutputWire else null,
+            "the input of $name", listOf(listOf(lastSink)),
+        )
+        channelSources[output] = ChannelSource(
+            describe(output), callSiteSpan, outValid.wires().single() as OutputWire, readySink,
+            listOf(outLast.wires().single() as OutputWire),
+        )
         return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = listOf(output))
     }
 

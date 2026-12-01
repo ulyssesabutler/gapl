@@ -114,7 +114,8 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
                 PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.DISCARD, PredefinedFunctionNames.MAP_STAGES,
                 PredefinedFunctionNames.SCAN_STAGES, PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
-                PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER ->
+                PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER, PredefinedFunctionNames.ZIP,
+                PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT ->
                     throw IllegalStateException(
                         "${invocation.gaplFunctionName} is lowered to wiring by NodeBuilder and should never reach PredefinedFunction.search - this is a compiler bug"
                     )
@@ -404,6 +405,43 @@ data class ChannelBufferFunction(
     outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_data", wireVector(width))),
 ) {
     override val combinationalPaths get() = mapOf(2 to setOf(0))
+}
+
+/**
+ * take_front(V, n) on one channel (type-system.md §1, 3e design): the first `n` lanes of each lifecycle. `lanes[l]`
+ * lists lane l's bits within a beat's `width` bits. Inputs: `in_valid`, `in_last`, `in_data`, `out_ready`, `enable`
+ * (the freeze under coercion C; 1 otherwise). Outputs: `in_ready`, `out_valid`, `out_last`, `out_data`. The beats
+ * holding the first `n` lanes pass, the last of them with `last` set and its lanes past `n` zeroed; the rest of the
+ * lifecycle is taken and dropped. Under @valid `out_ready` is 1.
+ */
+data class TakeFrontFunction(
+    val lanes: List<List<Int>>,
+    val width: Int,
+    val count: Int,
+): PredefinedFunction(
+    inputs = listOf(IO("in_valid", wire()), IO("in_last", wire()), IO("in_data", wireVector(width)), IO("out_ready", wire()), IO("enable", wire())),
+    outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_last", wire()), IO("out_data", wireVector(width))),
+) {
+    override val combinationalPaths get() = mapOf(0 to setOf(1), 1 to setOf(2), 2 to setOf(3), 3 to setOf(0))
+}
+
+/**
+ * drop_front(V, n) on one channel (type-system.md §1, 3e design): each lifecycle without its first `n` lanes, the
+ * rest shifted down and the lanes past its end filled with zeros. `lanes[l]` lists lane l's bits within a beat's
+ * `width` bits. Inputs: `in_valid`, `in_last`, `in_data`, `out_ready`. Outputs: `in_ready`, `out_valid`,
+ * `out_last`, `out_data`. The output has the input's beat count less `n / lanes` (rounded down), whatever the data;
+ * when `n` is not a whole number of beats, each output beat joins the held tail of one beat with the head of the
+ * next, and the last input beat's tail leaves on a cycle of its own - so @ready_valid only.
+ */
+data class DropFrontFunction(
+    val lanes: List<List<Int>>,
+    val width: Int,
+    val count: Int,
+): PredefinedFunction(
+    inputs = listOf(IO("in_valid", wire()), IO("in_last", wire()), IO("in_data", wireVector(width)), IO("out_ready", wire())),
+    outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_last", wire()), IO("out_data", wireVector(width))),
+) {
+    override val combinationalPaths get() = mapOf(0 to setOf(1), 1 to setOf(0, 1, 2), 2 to setOf(3), 3 to setOf(0))
 }
 
 /**

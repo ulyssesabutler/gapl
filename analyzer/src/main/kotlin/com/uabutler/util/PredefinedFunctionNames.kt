@@ -57,6 +57,12 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     CONCAT("concat"),
     TO_STREAM("to_stream"),
     BUFFER("buffer"),
+
+    // Lane-level realignment (type-system.md §1, 3e design): keep-agnostic, zero-filling, and a beat-wise zip to
+    // rejoin a beat's fields after realigning each.
+    ZIP("zip"),
+    TAKE_FRONT("take_front"),
+    DROP_FRONT("drop_front"),
     ;
 
     companion object {

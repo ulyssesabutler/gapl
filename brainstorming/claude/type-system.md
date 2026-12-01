@@ -1011,6 +1011,37 @@ Each with sim-test and Verilator fixtures, analyzer tests, a mutant or two, and 
   look like a pass. Every earlier mutant changed compiler source, which always reruns the tests.
 - Regression byte-identical (the AES variation aside).
 
+**3e.2 implemented (2026-12-01): `zip`, `take_front`, `drop_front`.**
+
+- *Lanes.* `take_front(V, n)` / `drop_front(V, n)` take a vector interface `V = T[w]` and work on its elements
+  ("lanes") whatever `T` is: each lane's bits are found with `ViewLayout.selectedBits` (index l in every leading
+  dimension), since a vector of records flattens field by field and a lane's bits need not be contiguous. A
+  `wire[256]` has 256 one-bit lanes, a `byte[32]` 32 eight-bit ones.
+- *Primitives.* Both are handshake primitives lowered late (`TakeFrontFunction`, `DropFrontFunction`), over a
+  one-hot per-lifecycle beat counter. `take_front` passes the beats holding the first n lanes, the last of them
+  with `last` set and its later lanes zeroed, then takes and drops the rest; it emits at most one beat per beat,
+  so it also works under `@valid` (with `island$$enable` freezing its counter). `drop_front` swallows the whole
+  beats inside n, then — for a shift s = n mod w — holds each beat in a carry register and emits it joined with the
+  head of the next; the last beat's tail leaves on a flush cycle of its own while the input waits, so
+  `@ready_valid` only. Output beats: the input's less ⌊n / w⌋, whatever the data. A lifecycle no longer than n
+  lanes produces nothing, which breaks the one-lifecycle-out-per-lifecycle-in contract: unchecked, like the other
+  rate contracts.
+- *`zip(A, B)`*: an island (`IslandControlFunction`, two inputs, one output) over pure wiring into
+  `pair(A, B)` = `{ first; second }`, matching the stdlib `pair` structurally; A and B must have the same lifecycle
+  structure (any, single beats included), and the output takes A's flags — B's are dropped, the 1:1 contract
+  unchecked. `@ready_valid` only.
+- *A limit met on the way:* a function cannot take two bounded `stream` inputs (§4's invocation-boundary rule), so
+  two independent streams zipped at a top level must arrive as `infinite(stream(…))`; within a function, as in the
+  decapsulation fixture, the two streams come from one fork and the rule never arises.
+- *Verified.* A `realign` fixture (sim-test and Verilator): byte-level Ethernet decapsulation of 256-bit beats with
+  packed keep — fork, map out `data` and `keep`, `drop_front(wire[256], 112)` and `drop_front(boolean[32], 14)`,
+  `zip`, rebuild — and the 14-byte header by `take_front` the same way, plus lifecycles of `byte[4]` shifted one
+  element through `map_lifecycles` (so lanes wider than a bit, and lifting), under random gaps and backpressure.
+  The model works on lanes, so frames whose last beat holds 14 bytes or fewer end in a beat with no keep bits,
+  exactly as decided — 3e.3's `trim_last` removes them. Mutants caught: `drop_front` never flushing the last tail;
+  `take_front` not zeroing past n. `RealignDiagnosticsTest` covers shapes, protocols and rejections. Regression
+  byte-identical (the AES variation aside).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

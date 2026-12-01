@@ -307,7 +307,8 @@ class ProgramContext(program: ProgramNode) {
             // map_stages, scan_stages, split and concat hold their stage trackers.
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
             PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES,
-            PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT -> true
+            PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
+            PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT -> true
             PredefinedFunctionNames.MAP_LIFECYCLES -> instantiation.genericParameters
                 .filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
                 .any { instantiationHoldsState(it.instantiation) }
@@ -676,6 +677,49 @@ class ProgramContext(program: ProgramNode) {
                 if (items < BigInteger.ONE) invalidCall("a buffer holds at least one item")
                 val structure = datatype.base ?: invalidCall("a null datatype has no channel to buffer")
                 return Module.Invocation(functionName, listOf(structure), listOf(DatatypeParameterValue(datatype), IntegerParameterValue(items)))
+            }
+            PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT -> {
+                // take_front(V, n) / drop_front(V, n): a stream of vectors V, cut or shifted by n elements.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected $functionName(V, n): a vector interface and how many of its elements"
+                if (interfaces.size != 1 || parameterValues.size != 1) invalidCall(usage)
+                val vector = interfaces[0] as? VectorInterfaceStructure ?: invalidCall("$usage - V must be a vector, like byte[32]")
+                val count = (parameterValues[0] as? IntegerParameterValue)?.value ?: invalidCall(usage)
+                if (count < BigInteger.ONE) invalidCall("n must be at least 1")
+                val beat = Datatype.Beat(vector, null, describeInterface(node.genericInterfaces[0].value, vector))
+                return Module.Invocation(functionName, interfaces, listOf(IntegerParameterValue(count), DatatypeParameterValue(Datatype.Stream(beat))))
+            }
+            PredefinedFunctionNames.ZIP -> {
+                // zip(A, B): two channels of the same lifecycle structure, beat k with beat k, as pair(A, B) beats.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected zip(A, B): the two channels' datatypes"
+                val (first, second) = when {
+                    interfaces.size == 2 && parameterValues.isEmpty() -> interfaces.mapIndexed { k, structure ->
+                        Datatype.Beat(structure, null, describeInterface(node.genericInterfaces[k].value, structure))
+                    }.let { it[0] to it[1] }
+                    interfaces.isEmpty() && parameterValues.size == 2 ->
+                        ((parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)) to
+                            ((parameterValues[1] as? DatatypeParameterValue)?.value ?: invalidCall(usage))
+                    else -> invalidCall(usage)
+                }
+                fun sameShape(a: Datatype, b: Datatype): Boolean = when {
+                    a is Datatype.Beat && b is Datatype.Beat -> true
+                    a is Datatype.Stream && b is Datatype.Stream -> sameShape(a.inner, b.inner)
+                    a is Datatype.Infinite && b is Datatype.Infinite -> sameShape(a.inner, b.inner)
+                    a is Datatype.Repeat && b is Datatype.Repeat -> a.count == b.count && sameShape(a.inner, b.inner)
+                    else -> false
+                }
+                if (!sameShape(first, second)) {
+                    invalidCall("A and B must have the same lifecycle structure over their beats, but they are ${first.describe()} and ${second.describe()}")
+                }
+                val pairStructure = RecordInterfaceStructure(linkedMapOf("first" to first.base!!, "second" to second.base!!))
+                val output = first.withBeat(Datatype.Beat(pairStructure, null, "pair(${first.describe()}, ${second.describe()})"))
+                return Module.Invocation(
+                    functionName, listOf(pairStructure),
+                    listOf(DatatypeParameterValue(first), DatatypeParameterValue(second), DatatypeParameterValue(output)),
+                )
             }
             PredefinedFunctionNames.DISCARD -> {
                 // discard(D), or discard(T) for a single beat of T: normalized to the base's wires plus D.
