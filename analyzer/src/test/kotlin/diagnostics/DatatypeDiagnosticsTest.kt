@@ -204,8 +204,9 @@ class DatatypeDiagnosticsTest {
     }
 
     @Test
-    fun `two bounded inputs are ambiguous`() {
-        singleBuilderError<BuilderDiagnosticKind.MultipleBoundedInputs>("""
+    fun `a function may take several bounded inputs`() {
+        // Each combinator resets on its own input's last, so nothing needs one boundary per function (2026-12-01).
+        checksCleanly("""
             $types
             @ready_valid function f() a: words, b: packet => o: words, p: packet {
                 a => o;

@@ -653,13 +653,6 @@ class NodeBuilder(
                 )
             }
         }
-
-        val boundedInputs = portDatatypes.filter { it.isInput && it.datatype.isBoundedVariable }
-        if (boundedInputs.size > 1) {
-            diagnosticsCollector.reportError(
-                BuilderDiagnosticKind.MultipleBoundedInputs(functionName, boundedInputs.map { it.name }), boundedInputs[1].span,
-            )
-        }
     }
 
     private fun buildInputNodes() {

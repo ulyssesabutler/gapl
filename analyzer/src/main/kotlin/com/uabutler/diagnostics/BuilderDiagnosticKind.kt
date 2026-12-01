@@ -177,12 +177,6 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
             "is single; a multi-beat port needs @valid or @ready_valid"
     }
 
-    data class MultipleBoundedInputs(val functionName: String, val portNames: List<String>) : BuilderDiagnosticKind {
-        override val message get() =
-            "Function '$functionName' has more than one bounded multi-beat input (${portNames.joinToString(", ")}) - " +
-            "which one's end delimits an invocation is ambiguous"
-    }
-
     data class AccessorOnMultiBeatChannel(val nodeName: String, val datatype: String) : BuilderDiagnosticKind {
         override val message get() =
             "'$nodeName' has datatype $datatype, whose beats arrive over time - a multi-beat channel connects whole, " +

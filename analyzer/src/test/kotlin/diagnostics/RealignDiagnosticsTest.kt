@@ -56,6 +56,15 @@ class RealignDiagnosticsTest {
     }
 
     @Test
+    fun `zip takes two streams from a function's own ports`() {
+        compiles("""
+            @ready_valid function f() i: stream(byte[4]), j: stream(wire[8]) => o: stream(pair(byte[4], wire[8])) {
+                i, j => zip(stream(byte[4]), stream(wire[8])) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
     fun `zip pairs any lifecycle structure, including single beats`() {
         compiles("""
             @ready_valid function f() a: wire[4], b: byte => o: pair(wire[4], byte) {

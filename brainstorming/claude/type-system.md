@@ -1030,9 +1030,10 @@ Each with sim-test and Verilator fixtures, analyzer tests, a mutant or two, and 
   `pair(A, B)` = `{ first; second }`, matching the stdlib `pair` structurally; A and B must have the same lifecycle
   structure (any, single beats included), and the output takes A's flags — B's are dropped, the 1:1 contract
   unchecked. `@ready_valid` only.
-- *A limit met on the way:* a function cannot take two bounded `stream` inputs (§4's invocation-boundary rule), so
-  two independent streams zipped at a top level must arrive as `infinite(stream(…))`; within a function, as in the
-  decapsulation fixture, the two streams come from one fork and the rule never arises.
+- *A limit met on the way, since removed:* a function could not take two bounded `stream` inputs (§4's
+  invocation-boundary rule), so two independent streams zipped at a top level had to arrive as
+  `infinite(stream(…))`. The rule was obsolete and is reversed (2026-12-01, see §4); `zip` now takes two `stream`
+  ports directly.
 - *Verified.* A `realign` fixture (sim-test and Verilator): byte-level Ethernet decapsulation of 256-bit beats with
   packed keep — fork, map out `data` and `keep`, `drop_front(wire[256], 112)` and `drop_front(boolean[32], 14)`,
   `zip`, rebuild — and the 14-byte header by `take_front` the same way, plus lifecycles of `byte[4]` shifted one
@@ -1539,6 +1540,15 @@ Under an implicit outer stream there is nowhere to attach the longer scope. Cons
   process with no invocation boundary — the honest description of a hardware module. Where a bounded
   `stream` exists, its `last` is where per-lifecycle state resets. Two bounded `stream` inputs is
   genuinely ambiguous and should be a type error requiring an explicit declaration.
+  *Reversed (2026-12-01): a function may take any number of bounded inputs.* Per-lifecycle state no longer
+  resets at a function-wide boundary — since 3c each `scan` / `fold` resets on its own input's `last` — and
+  islands take single beats, so nothing in the hardware needed one `last` per function; the rule only refused
+  reasonable code (two `stream` ports feeding `zip`). Where a function *is* used as a unit, once per lifecycle —
+  lifted by `map_lifecycles`, or behind a coercion island — its meaning is: one lifecycle from each bounded
+  input, and whichever ends first holds its next lifecycle (ready low) until the rest have ended, a join at the
+  lifecycle level (`@ready_valid` only; `@valid` functions take one input anyway). That is the multi-input
+  `map_lifecycles` of the 3e design (aspirational ISSUE 21), built when it is; until then `map_lifecycles` still
+  requires an `F` of one input. `MultipleBoundedInputs` is gone.
 
 **`seq` stages may have different beat interfaces.** This subsumes the visibility idea from an earlier
 draft's state-machine sketch (`brainstorming/archive/protocols.md:110–140`, which frames a protocol as
@@ -2890,7 +2900,9 @@ combinator consumes, and *that* is its scope. A standing scan over `infinite(T)`
 whose `first` fires once, at hardware reset. Pipeline registers inside `@pure` islands get no
 lifecycle reset, correctly, since they hold in-flight data. The answer is always unambiguous because of
 §4's rule that two bounded `stream` inputs to one function is a type error — a combinator has at most
-one bounded-lifecycle input. Under nesting, an outer combinator's effective `fire` is "an inner
+one bounded-lifecycle input. *(2026-12-01: that §4 rule is reversed; what keeps the answer unambiguous is the
+second half alone — every stateful combinator has exactly one bounded input whose `last` resets it. `zip` has two,
+but holds no state.)* Under nesting, an outer combinator's effective `fire` is "an inner
 lifecycle completed," i.e. inner `fire && last`, and the same rule applies.
 
 **A scan over an infinite lifecycle should not share a name with a scan over a bounded one.** They
@@ -3416,7 +3428,8 @@ Ordered roughly by how much they block.
    synchronizes the coerced function's input ports, and for everything currently legal that assertion is
    already safe: all-`single` signatures satisfy 1:1 trivially, `single` + `stream` is handled by §4's
    sticky latch, and two bounded `stream` inputs are *already a type error* under §4's invocation-boundary
-   rule. What remains is two `infinite` ports, which is a deliberate authoring choice like writing `zip`
+   rule *(reversed 2026-12-01 — but a coerced function's ports are all `single`, since an island takes single
+   beats, so the conclusion stands)*. What remains is two `infinite` ports, which is a deliberate authoring choice like writing `zip`
    and gets the same treatment. The residual concern is therefore diagnostic rather than safety — a
    failure points at a generated join instead of at user code — which is item 9 below, not a separate
    problem.
