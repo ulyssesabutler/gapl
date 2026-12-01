@@ -972,6 +972,18 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
 
   `split` and `concat` take a `seq`, or a `seq` inside `infinite`, as `map_stages` does.
 
+**3e implementation sub-steps (agreed 2026-12-01).** No design checkpoints remain inside 3e.
+
+| step | what | done when |
+|---|---|---|
+| **3e.1** | `split`, stage-level `concat`, `to_stream`, `buffer(n)` | fixtures: stage-level decapsulation (`split` + `discard`); split → transform → concat on whole-beat stages; `key_of(h0, h1)` through `split` + `buffer(1)`, stalling without the buffer |
+| **3e.2** | `zip`, `take_front`, `drop_front` | fixture: byte-level Ethernet decapsulation — fork, map out `data` and `keep`, `drop_front(14)` each, `zip`, rebuild |
+| **3e.3** | `splice`, `trim_last` | fixture: encapsulation, a 14-byte header spliced before a payload, frames clean (no empty last beat) |
+| **3e.4** | `regroup`, gathering and scattering | fixture: 32 → 64-lane block assembly (MD5's shape) and back |
+| **3e.5** | exit test | split → transform → recombine on Ethernet + IPv4 frames: cut at byte 42, transform the payload (XOR with a running keystream), `splice` it back, `trim_last` |
+
+Each with sim-test and Verilator fixtures, analyzer tests, a mutant or two, and the byte-identical regression.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
