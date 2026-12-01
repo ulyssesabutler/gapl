@@ -19,11 +19,12 @@ object Resolver {
         val semanticTokens: List<SemanticToken>,
     )
 
-    fun analyze(program: CSTParser.ProgramContext): AnalysisResult {
+    // `stdLibLines`: how many leading lines of `program` are the prepended standard library (0 if none).
+    fun analyze(program: CSTParser.ProgramContext, stdLibLines: Int = 0): AnalysisResult {
         val diagnostics = DiagnosticsCollector()
         val definitions = DefinitionsCollector()
         val semanticTokens = SemanticTokensCollector()
-        val ast = ProgramScope(program, diagnostics, definitions, semanticTokens).ast()
+        val ast = ProgramScope(program, diagnostics, definitions, semanticTokens, stdLibLines).ast()
 
         return AnalysisResult(ast, diagnostics.diagnostics(), definitions.definitions(), semanticTokens.tokens())
     }

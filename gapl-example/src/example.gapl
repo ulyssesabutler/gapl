@@ -1,11 +1,8 @@
-// An alias interface
-interface byte wire[8]
-
 // An alias with a generic and a parameter
 interface array(T: interface, size: integer) T[size]
 
 // A record interface
-interface pair {
+interface wire_pair {
     first: wire;
     second: wire;
 }
@@ -14,7 +11,7 @@ interface pair {
 interface protocol {
     data1: wire;
     data2: wire[10];
-    data3: pair[8][10];
+    data3: wire_pair[8][10];
 }
 
 function accessors() i: protocol => o: protocol {

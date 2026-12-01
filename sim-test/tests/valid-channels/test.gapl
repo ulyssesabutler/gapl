@@ -1,10 +1,10 @@
-interface pair { a: wire[8]; b: wire[8]; }
+interface byte_pair { a: wire[8]; b: wire[8]; }
 
 function inc() i: wire[8] => o: wire[8] {
     i, literal(8, 1) => add(8) => o;
 }
 
-function halves() p: pair => a: wire[8], b: wire[8] {
+function halves() p: byte_pair => a: wire[8], b: wire[8] {
     p.a => a;
     p.b => b;
 }
@@ -16,7 +16,7 @@ function halves() p: pair => a: wire[8], b: wire[8] {
 // Exercises every way a @valid body routes `valid` in stage 2b: a multi-output island (its outputs
 // share one valid), an implicit fork (x feeds two consumers), a nested @valid call, and a constant
 // island (always valid).
-@valid function test() p: pair => a: wire[8], b: wire[8], c: wire[8], d: wire[8] {
+@valid function test() p: byte_pair => a: wire[8], b: wire[8], c: wire[8], d: wire[8] {
     p => halves()@valid => declare x: wire[8], declare y: wire[8];
     x => step() => a;
     x => inc()@valid => d;

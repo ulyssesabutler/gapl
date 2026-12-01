@@ -63,14 +63,23 @@ interface Scope {
 
     fun symbols(): List<DeclaredSymbol>
 
+    // Whether a declaration lies in the prepended standard library; only the program scope can tell.
+    fun isStandardLibrary(token: org.antlr.v4.kotlinruntime.Token): Boolean = false
+
     fun validateSymbols() {
-        val seen = mutableSetOf<String>()
+        val first = mutableMapOf<String, org.antlr.v4.kotlinruntime.Token>()
 
         symbols().forEach { symbol ->
-            if (symbol.name in seen || symbol.name in predefinedFunctionNames) {
-                diagnostics.reportError(ResolverDiagnosticKind.Redeclaration(symbol.name), SourceSpan.of(symbol.token))
-            } else {
-                seen.add(symbol.name)
+            val earlier = first[symbol.name]
+            when {
+                // A built-in would shadow it everywhere: resolve() looks predefined names up first.
+                symbol.name in predefinedFunctionNames ->
+                    diagnostics.reportError(ResolverDiagnosticKind.BuiltInNameClash(symbol.name), SourceSpan.of(symbol.token))
+                // Replacing a stdlib definition would replace it inside the stdlib's own functions too.
+                earlier != null && isStandardLibrary(earlier) ->
+                    diagnostics.reportError(ResolverDiagnosticKind.StandardLibraryNameClash(symbol.name), SourceSpan.of(symbol.token))
+                earlier != null -> diagnostics.reportError(ResolverDiagnosticKind.Redeclaration(symbol.name), SourceSpan.of(symbol.token))
+                else -> first[symbol.name] = symbol.token
             }
         }
     }

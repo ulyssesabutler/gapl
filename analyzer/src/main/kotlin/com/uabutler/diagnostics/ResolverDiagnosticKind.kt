@@ -10,6 +10,14 @@ sealed interface ResolverDiagnosticKind : DiagnosticKind {
         override val message get() = "Redeclaration of '$name'"
     }
 
+    data class StandardLibraryNameClash(val name: String) : ResolverDiagnosticKind {
+        override val message get() = "'$name' is already defined by the standard library; a definition cannot take its name"
+    }
+
+    data class BuiltInNameClash(val name: String) : ResolverDiagnosticKind {
+        override val message get() = "'$name' is the name of a built-in function; a definition cannot take it"
+    }
+
     data class CannotUseAsGenericParameterValue(val identifierText: String) : ResolverDiagnosticKind {
         override val message get() = "'$identifierText' cannot be used as a generic parameter value"
     }

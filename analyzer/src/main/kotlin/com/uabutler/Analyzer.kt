@@ -134,7 +134,7 @@ object Analyzer {
             throw DiagnosticsException(shiftToUserSource(e.diagnostics, options))
         }
 
-        val result = Logger.run("Resolver", Logger.Level.INFO) { Resolver.analyze(program) }
+        val result = Logger.run("Resolver", Logger.Level.INFO) { Resolver.analyze(program, stdLibLineOffset(options)) }
         val semanticTokens = result.semanticTokens + lexicalTokens(preprocessed)
 
         return result.copy(

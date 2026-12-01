@@ -16,6 +16,39 @@ class ResolverDiagnosticsTest {
     }
 
     @Test
+    fun `a definition named like a built-in is rejected as a clash, not a redeclaration`() {
+        val topLevel = compileExpectingDiagnostics("""
+            function split() i: wire => o: wire { i => o; }
+        """.trimIndent())
+        assertEquals("split", assertIs<ResolverDiagnosticKind.BuiltInNameClash>(topLevel.single().kind).name)
+
+        // Locals too: resolution looks built-ins up first, so a node named `zip` could never be used.
+        val local = compileExpectingDiagnostics("""
+            function f() i: wire => o: wire { i => declare zip: wire; zip => o; }
+        """.trimIndent())
+        assertIs<ResolverDiagnosticKind.BuiltInNameClash>(local.first().kind)
+
+        val duplicate = compileExpectingDiagnostics("""
+            function f() i: wire => o: wire { i => o; }
+            function f() i: wire => o: wire { i => o; }
+        """.trimIndent())
+        assertIs<ResolverDiagnosticKind.Redeclaration>(duplicate.single().kind)
+    }
+
+    @Test
+    fun `a definition named like a stdlib one is rejected, at the user's definition`() {
+        val diagnostics = compileExpectingDiagnostics("""
+            interface boolean wire
+            function vector_map() i: wire => o: wire { i => o; }
+        """.trimIndent(), AnalyzerDiagnosticsTestUtil.defaultOptions.copy(includeStdLib = true))
+
+        assertEquals(listOf("boolean", "vector_map"),
+            diagnostics.map { assertIs<ResolverDiagnosticKind.StandardLibraryNameClash>(it.kind).name })
+        // Reported against the user's source, not the prepended stdlib.
+        assertEquals(listOf(1, 2), diagnostics.map { it.span.startLine })
+    }
+
+    @Test
     fun `accessor on a function instantiation reports a diagnostic`() {
         val gapl = """
             function top() i: wire => o: wire {

@@ -14,6 +14,7 @@ class ProgramScope(
     override val diagnostics: DiagnosticsCollector,
     override val definitions: DefinitionsCollector,
     override val semanticTokens: SemanticTokensCollector,
+    private val stdLibLines: Int = 0,
 ): Scope {
 
     override val parentScope: Scope? = null
@@ -29,11 +30,17 @@ class ProgramScope(
         return null
     }
 
+    // From the definitions themselves, not the maps above, which keep one definition per name - so that a second
+    // definition of a name is reported rather than silently replacing the first - in source order, so the one
+    // reported is always the later (the user's, when the earlier is the prepended stdlib's).
     override fun symbols(): List<DeclaredSymbol> {
-        return interfaces.values.map { DeclaredSymbol(it.declaredIdentifierToken.text!!, it.declaredIdentifierToken) } +
-            functions.values.map { DeclaredSymbol(it.declaredIdentifier!!.text!!, it.declaredIdentifier!!) } +
-            datatypes.values.map { DeclaredSymbol(it.declaredIdentifier!!.text!!, it.declaredIdentifier!!) }
+        return (program.interfaceDefinition().map { DeclaredSymbol(it.declaredIdentifierToken.text!!, it.declaredIdentifierToken) } +
+            program.functionDefinition().map { DeclaredSymbol(it.declaredIdentifier!!.text!!, it.declaredIdentifier!!) } +
+            program.datatypeDefinition().map { DeclaredSymbol(it.declaredIdentifier!!.text!!, it.declaredIdentifier!!) })
+            .sortedWith(compareBy({ it.token.line }, { it.token.charPositionInLine }))
     }
+
+    override fun isStandardLibrary(token: org.antlr.v4.kotlinruntime.Token) = token.line <= stdLibLines
 
     fun ast(): ProgramNode {
         validateSymbols()
