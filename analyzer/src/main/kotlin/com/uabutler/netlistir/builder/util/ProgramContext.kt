@@ -309,7 +309,7 @@ class ProgramContext(program: ProgramNode) {
             PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES,
             PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
-            PredefinedFunctionNames.TRIM_LAST -> true
+            PredefinedFunctionNames.TRIM_LAST, PredefinedFunctionNames.REGROUP -> true
             PredefinedFunctionNames.MAP_LIFECYCLES -> instantiation.genericParameters
                 .filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
                 .any { instantiationHoldsState(it.instantiation) }
@@ -717,6 +717,21 @@ class ProgramContext(program: ProgramNode) {
                 val empty = parameterValues[1] as? FunctionInstantiationParameterValue ?: invalidCall(usage)
                 val beat = ((datatype as? Datatype.Stream)?.inner as? Datatype.Beat) ?: invalidCall("$usage, but it is ${datatype.describe()}")
                 return Module.Invocation(functionName, listOf(beat.structure), listOf(DatatypeParameterValue(datatype), empty))
+            }
+            PredefinedFunctionNames.REGROUP -> {
+                // regroup(V_in, V_out): vectors of one element type, one length a whole multiple of the other.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected regroup(V_in, V_out): two vectors of one element type"
+                if (interfaces.size != 2 || parameterValues.isNotEmpty()) invalidCall(usage)
+                val (from, to) = interfaces.map { it as? VectorInterfaceStructure ?: invalidCall("$usage - both must be vectors, like byte[32]") }
+                if (from.vectoredInterface != to.vectoredInterface) invalidCall("$usage, but their elements differ")
+                val (narrow, wide) = listOf(from.size, to.size).sorted()
+                if (narrow == wide || wide % narrow != 0) invalidCall("the lengths must differ by a whole-number ratio, but they are ${from.size} and ${to.size}")
+                val beats = interfaces.mapIndexed { k, structure ->
+                    Datatype.Stream(Datatype.Beat(structure, null, describeInterface(node.genericInterfaces[k].value, structure)))
+                }
+                return Module.Invocation(functionName, interfaces, beats.map { DatatypeParameterValue(it) })
             }
             PredefinedFunctionNames.ZIP -> {
                 // zip(A, B): two channels of the same lifecycle structure, beat k with beat k, as pair(A, B) beats.

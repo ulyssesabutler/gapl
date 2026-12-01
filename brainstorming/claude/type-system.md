@@ -1063,6 +1063,18 @@ Each with sim-test and Verilator fixtures, analyzer tests, a mutant or two, and 
   the header's partial beat. `RealignDiagnosticsTest` covers shapes, protocols and rejections. Regression
   byte-identical (the AES variation aside).
 
+**3e.4 implemented (2026-12-01): `regroup`.** `regroup(V_in, V_out)` takes two vectors of one element type whose
+lengths differ by a whole-number ratio, as one handshake primitive (`RegroupFunction`) told each side's lane bits.
+Gathering (k narrow beats to one wide) holds k − 1 beats in registers and emits on the k-th or on `last`, the slots
+after `last` zero, so never more than one beat per beat: `@valid` too. Scattering holds the wide beat with `ready`
+low while its k slices leave, with no data registers: `@ready_valid` only. Beat counts are structural both ways, so
+a gather then scatter pads a lifecycle to a multiple of k beats. Verified by a `regroup` fixture (sim-test and
+Verilator): two-byte beats gathered in threes and scattered back, and 256-bit beats gathered in pairs into 512-bit
+blocks (MD5's shape), under random gaps and backpressure; mutants caught — gathering that ignores `last`,
+scattering that always sends the first slice. Regression byte-identical (the AES variation aside). Not exercised in
+simulation: gathering under `@valid` (built and checked by the analyzer tests; its logic is the `@ready_valid` one
+with `ready` tied high).
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

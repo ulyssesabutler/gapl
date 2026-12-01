@@ -25,6 +25,7 @@ import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.netlistir.util.ChannelBufferFunction
 import com.uabutler.netlistir.util.DropFrontFunction
 import com.uabutler.netlistir.util.SpliceFunction
+import com.uabutler.netlistir.util.RegroupFunction
 import com.uabutler.netlistir.util.TrimLastFunction
 import com.uabutler.netlistir.util.TakeFrontFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
@@ -1184,6 +1185,7 @@ class NodeBuilder(
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT -> return lowerFront(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.SPLICE -> return lowerSplice(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TRIM_LAST -> return lowerTrimLast(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.REGROUP -> return lowerRegroup(invocation, callSiteSpan, coercion)
             else -> {}
         }
         val isIsland = validateCallProtocol(invocation, callSiteSpan, coercion)
@@ -2039,6 +2041,54 @@ class NodeBuilder(
         connectWires(outPass.inputWires(), outData.wires())
 
         channelSinks += ChannelSink(listOf(input), listOf(validSink), inReady.wires().single() as OutputWire, "the input of trim_last", listOf(listOf(lastSink)))
+        channelSources[output] = ChannelSource(
+            describe(output), callSiteSpan, outValid.wires().single() as OutputWire, readySink, listOf(outLast.wires().single() as OutputWire),
+        )
+        return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = listOf(output))
+    }
+
+    /*
+     * regroup(V_in, V_out) (type-system.md §1, 3e design): one handshake primitive, told where each lane's bits are on
+     * both sides. Gathering never emits more than it takes, so it works under @valid too; scattering is @ready_valid.
+     */
+    private fun lowerRegroup(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("regroup", reason), callSiteSpan)
+        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - regroup needs a @valid or @ready_valid caller")
+        if (coercion != null) invalid("regroup takes its caller's protocol, so it is never marked with one")
+        val (from, to) = invocation.interfaces.map { it as VectorInterfaceStructure }
+        if (to.size < from.size && protocol != Protocol.READY_VALID) {
+            invalid("'$functionName' is $protocol - scattering emits several beats for one, which needs @ready_valid")
+        }
+        val readyValid = protocol == Protocol.READY_VALID
+        fun lanes(vector: VectorInterfaceStructure) = (0 until vector.size).map { ViewLayout.selectedBits(vector, emptyList(), listOf(it), null) }
+
+        val inPass = conversionPassThrough(from, callSiteSpan)
+        val outPass = conversionPassThrough(to, callSiteSpan)
+        loweredCallOutputs += outPass
+        val input = inPass.inputWireVectorGroups.single()
+        val output = outPass.outputWireVectorGroups.single()
+        groupDatatypes[input] = (invocation.parameters[0] as DatatypeParameterValue).value
+        groupDatatypes[output] = (invocation.parameters[1] as DatatypeParameterValue).value
+
+        val node = createHandshakeNode(RegroupFunction(lanes(from), lanes(to), inPass.outputWires().size, outPass.inputWires().size), callSiteSpan)
+        val ports = node.inputWireVectorGroups
+        val (validSink, valid) = bitRelay(callSiteSpan)
+        val (lastSink, last) = bitRelay(callSiteSpan)
+        val (readySink, ready) = if (readyValid) bitRelay(callSiteSpan) else null to null
+        val one by lazy { createHandshakeNode(LiteralFunction(1, BigInteger.ONE), callSiteSpan).outputWires().single() }
+        module.connect(ports[0].wires().single() as InputWire, valid)
+        module.connect(ports[1].wires().single() as InputWire, last)
+        connectWires(ports[2].wires(), inPass.outputWires())
+        module.connect(ports[3].wires().single() as InputWire, ready ?: one)
+        module.connect(ports[4].wires().single() as InputWire, enable ?: one)
+        val (inReady, outValid, outLast, outData) = node.outputWireVectorGroups
+        connectWires(outPass.inputWires(), outData.wires())
+
+        channelSinks += ChannelSink(
+            listOf(input), listOf(validSink), if (readyValid) inReady.wires().single() as OutputWire else null,
+            "the input of regroup", listOf(listOf(lastSink)),
+        )
         channelSources[output] = ChannelSource(
             describe(output), callSiteSpan, outValid.wires().single() as OutputWire, readySink, listOf(outLast.wires().single() as OutputWire),
         )

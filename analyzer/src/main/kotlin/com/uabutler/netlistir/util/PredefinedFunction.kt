@@ -116,7 +116,7 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.SCAN_STAGES, PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
                 PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER, PredefinedFunctionNames.ZIP,
                 PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
-                PredefinedFunctionNames.TRIM_LAST ->
+                PredefinedFunctionNames.TRIM_LAST, PredefinedFunctionNames.REGROUP ->
                     throw IllegalStateException(
                         "${invocation.gaplFunctionName} is lowered to wiring by NodeBuilder and should never reach PredefinedFunction.search - this is a compiler bug"
                     )
@@ -482,6 +482,28 @@ data class TrimLastFunction(
     outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_last", wire()), IO("out_data", wireVector(width))),
 ) {
     override val combinationalPaths get() = mapOf(0 to setOf(1), 1 to setOf(0, 1, 2), 2 to setOf(2), 3 to setOf(3), 4 to setOf(0))
+}
+
+/**
+ * regroup(V_in, V_out) on one channel (type-system.md §1, 3e design): beats of `inLanes.size` lanes into beats of
+ * `outLanes.size`, a whole-number ratio either way, each list giving a lane's bits within its beat. Inputs:
+ * `in_valid`, `in_last`, `in_data`, `out_ready`, `enable` (the freeze under coercion C; 1 otherwise). Outputs:
+ * `in_ready`, `out_valid`, `out_last`, `out_data`. Gathering (k narrow beats to one wide) holds k - 1 beats and
+ * emits on the k-th or on `last`, the slots after `last` zero - never more than one beat per beat, so @valid too.
+ * Scattering (one wide beat to k narrow) holds the input with `ready` low while its k slices leave in turn - so
+ * @ready_valid only. Output beats are structural: ⌈beats × in / out⌉ gathering, beats × k scattering.
+ */
+data class RegroupFunction(
+    val inLanes: List<List<Int>>,
+    val outLanes: List<List<Int>>,
+    val inWidth: Int,
+    val outWidth: Int,
+): PredefinedFunction(
+    inputs = listOf(IO("in_valid", wire()), IO("in_last", wire()), IO("in_data", wireVector(inWidth)), IO("out_ready", wire()), IO("enable", wire())),
+    outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_last", wire()), IO("out_data", wireVector(outWidth))),
+) {
+    val gathers get() = outLanes.size > inLanes.size
+    override val combinationalPaths get() = mapOf(0 to setOf(1), 1 to setOf(0, 1, 2), 2 to setOf(3), 3 to setOf(0))
 }
 
 /**

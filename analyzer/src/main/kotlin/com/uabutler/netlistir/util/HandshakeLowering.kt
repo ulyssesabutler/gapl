@@ -26,7 +26,8 @@ object HandshakeLowering {
     private val PredefinedFunction.isHandshake
         get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction ||
             this is AccumulatorFunction || this is StageTrackerFunction || this is ChannelBufferFunction ||
-            this is TakeFrontFunction || this is DropFrontFunction || this is SpliceFunction || this is TrimLastFunction
+            this is TakeFrontFunction || this is DropFrontFunction || this is SpliceFunction || this is TrimLastFunction ||
+            this is RegroupFunction
 
     fun lower(modules: List<Module>, assertions: Boolean = false): List<Module> = modules.map { module ->
         val hasPrimitives = module.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isHandshake }
@@ -57,6 +58,7 @@ object HandshakeLowering {
                     is DropFrontFunction -> dropFront(gates, function, sources)
                     is SpliceFunction -> splice(gates, function, sources)
                     is TrimLastFunction -> trimLast(gates, function, sources)
+                    is RegroupFunction -> regroup(gates, function, sources)
                     else -> error("not a handshake primitive: $function")
                 }
 
@@ -308,6 +310,72 @@ object HandshakeLowering {
         gates.drive(pendingNext, gates.mux(flush, gates.mux(fire, pending, pendingAfter), gates.not(outReady)))
         gates.drive(flushNext, gates.mux(flush, gates.and(listOf(fire, pending, inLast, gates.not(inEmpty))), gates.not(outReady)))
         return listOf(inReady, outValid, outLast) + outData
+    }
+
+    // A slot count over 0..slots-1, one-hot over 1.., which steps on `fire` and goes back to 0 on `wrap`.
+    private class SlotCounter(gates: Gates, slots: Int) {
+        private val registers = (1 until slots).map { gates.register() }
+        val at: List<OutputWire> = registers.map { it.second }.let { later ->
+            listOf(if (later.isEmpty()) gates.constant(true) else gates.not(gates.or(later))) + later
+        }
+
+        fun advance(gates: Gates, fire: OutputWire, wrap: OutputWire) {
+            registers.forEachIndexed { r, (next, current) ->
+                gates.drive(next, gates.mux(fire, current, gates.and(listOf(at[r], gates.not(wrap)))))
+            }
+        }
+    }
+
+    // See RegroupFunction. Returns `in_ready`, `out_valid`, `out_last`, then `out_data` bit by bit.
+    private fun regroup(gates: Gates, function: RegroupFunction, sources: List<OutputWire>): List<OutputWire> {
+        val inValid = sources[0]
+        val inLast = sources[1]
+        val inData = sources.subList(2, 2 + function.inWidth)
+        val outReady = sources[2 + function.inWidth]
+        val enable = sources[3 + function.inWidth]
+        val inLanes = function.inLanes
+        val outLanes = function.outLanes
+        val outData = arrayOfNulls<OutputWire>(function.outWidth)
+
+        if (function.gathers) {
+            val slots = outLanes.size / inLanes.size
+            val counter = SlotCounter(gates, slots)
+            val emit = gates.or(listOf(counter.at[slots - 1], inLast))
+            val inReady = gates.or(listOf(gates.not(emit), outReady))
+            val fire = gates.and(listOf(inValid, inReady, enable))
+            counter.advance(gates, fire, emit)
+
+            // Slot j of the output: the beat stored there, or this beat if it is slot j's, or zero if it is later.
+            val stored = (0 until slots - 1).map { j ->
+                val (next, current) = gates.registers(function.inWidth)
+                val store = gates.and(listOf(fire, counter.at[j], gates.not(emit)))
+                next.indices.forEach { gates.drive(next[it], gates.mux(store, current[it], inData[it])) }
+                current
+            }
+            (0 until slots).forEach { j ->
+                val later = gates.or(counter.at.take(j).ifEmpty { listOf(gates.constant(false)) })
+                inLanes.forEachIndexed { l, bits ->
+                    bits.forEachIndexed { t, bit ->
+                        val value = if (j == slots - 1) gates.and(listOf(inData[bit], counter.at[j]))
+                            else gates.and(listOf(gates.mux(counter.at[j], stored[j][bit], inData[bit]), gates.not(later)))
+                        outData[outLanes[j * inLanes.size + l][t]] = value
+                    }
+                }
+            }
+            return listOf(inReady, gates.and(listOf(inValid, emit)), inLast) + outData.map { it!! }
+        }
+
+        // Scattering: the input waits while its slices leave, slice j while the count is j.
+        val slots = inLanes.size / outLanes.size
+        val counter = SlotCounter(gates, slots)
+        val lastSlice = counter.at[slots - 1]
+        counter.advance(gates, gates.and(listOf(inValid, outReady, enable)), lastSlice)
+        outLanes.forEachIndexed { m, bits ->
+            bits.forEachIndexed { t, bit ->
+                outData[bit] = gates.or((0 until slots).map { j -> gates.and(listOf(counter.at[j], inData[inLanes[j * outLanes.size + m][t]])) })
+            }
+        }
+        return listOf(gates.and(listOf(outReady, lastSlice)), inValid, gates.and(listOf(inLast, lastSlice))) + outData.map { it!! }
     }
 
     // See ChannelBufferFunction. Returns `in_ready`, `out_valid`, then `out_data` bit by bit.

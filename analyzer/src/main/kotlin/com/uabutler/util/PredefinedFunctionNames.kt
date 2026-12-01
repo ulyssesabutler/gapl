@@ -65,6 +65,7 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     DROP_FRONT("drop_front"),
     SPLICE("splice"),
     TRIM_LAST("trim_last"),
+    REGROUP("regroup"),
     ;
 
     companion object {

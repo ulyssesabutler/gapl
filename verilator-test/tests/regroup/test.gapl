@@ -1,0 +1,11 @@
+// Stage 3e.4 (type-system.md §1, 3e design): regroup. Two-byte beats gathered in threes and scattered back - so a
+// lifecycle whose length is not a multiple of three comes back with zero-filled beats at its end - and 256-bit bus
+// beats gathered in pairs into 512-bit blocks, MD5's shape.
+@ready_valid function test() i: stream(byte[2]), j: stream(wire[256])
+    => blocks: stream(byte[6]), back: stream(byte[2]), md5_blocks: stream(wire[512])
+{
+    i => fork_eager(stream(byte[2]), 2) => declare a: stream(byte[2]), declare b: stream(byte[2]);
+    a => regroup(byte[2], byte[6]) => blocks;
+    b => regroup(byte[2], byte[6]) => regroup(byte[6], byte[2]) => back;
+    j => regroup(wire[256], wire[512]) => md5_blocks;
+}

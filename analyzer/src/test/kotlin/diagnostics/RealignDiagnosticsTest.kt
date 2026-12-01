@@ -107,6 +107,37 @@ class RealignDiagnosticsTest {
         """.trimIndent())
     }
 
+    @Test
+    fun `regroup gathers under both protocols and scatters under @ready_valid (3e_4)`() {
+        compiles("""
+            @valid function f() i: stream(byte[4]) => o: stream(byte[8]) {
+                i => regroup(byte[4], byte[8]) => o;
+            }
+            @ready_valid function g() i: stream(byte[8]) => o: stream(byte[2]) {
+                i => regroup(byte[8], byte[2]) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
+    fun `regroup needs a whole-number ratio, one element type, and @ready_valid to scatter`() {
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @valid function f() i: stream(byte[8]) => o: stream(byte[4]) {
+                i => regroup(byte[8], byte[4]) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @ready_valid function f() i: stream(byte[6]) => o: stream(byte[4]) {
+                i => regroup(byte[6], byte[4]) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @ready_valid function f() i: stream(byte[4]) => o: stream(wire[8]) {
+                i => regroup(byte[4], wire[8]) => o;
+            }
+        """.trimIndent())
+    }
+
     // ---- rejected ----
 
     @Test
