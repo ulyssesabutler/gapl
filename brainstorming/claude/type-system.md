@@ -908,6 +908,27 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
   last beat when the user's predicate holds and moves `last` back one beat. It holds one beat back and emits two
   for one when the final beat is kept, so it is `@ready_valid` only, with room for two beats. In 3e, so its exit
   tests produce clean frames.
+- **Which protocols each combinator allows (decided 2026-12-01).** The rule, aspirational ISSUE 10 made general:
+  *a combinator that can emit more beats than it takes, or that waits on two independent inputs, needs
+  `@ready_valid`* — under `@valid` nothing can hold an input while extra beats leave, and nothing can wait.
+
+  | combinator | `@valid` too? | why |
+  |---|---|---|
+  | `split(D)` (a `seq` into one channel per stage) | yes | a positional fork: each beat to exactly one output |
+  | `to_stream` (a `single` as a one-beat `stream`) | yes | one beat in, one out |
+  | `take_front(T, w, n)` | yes | at most one output per input: cut, set `last`, swallow the rest |
+  | `regroup`, gathering (`w_out` a multiple of `w_in`) | yes | emits on every k-th beat or at `last` |
+  | `regroup`, scattering (`w_in` a multiple of `w_out`) | no | several outputs per input |
+  | `drop_front(T, w, n)` | no | its last input beat can complete two output beats |
+  | `trim_last` | no | can emit two beats for one at the end |
+  | stage-level `concat` | no | waits on each input's lifecycle in turn: a join |
+  | byte-packing `concat` | no | a join, and can add a beat |
+  | `zip` (streams) | no | a per-beat join |
+  | `buffer(n)` | no | holds items, so needs backpressure |
+
+  `regroup` takes whole-number ratios only, in either direction; a true gearbox (48 → 32) waits for a use. The
+  `@valid` rows are the ones 2e's NetFPGA kernels will lean on most; the realigning ones need a `@ready_valid`
+  region, which 2e's wrapper provides.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
