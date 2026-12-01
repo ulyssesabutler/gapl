@@ -879,6 +879,19 @@ the function; aspirational ISSUE 28's "state at the end of stage X"; §10 item 2
 item 20 (byte order); and runts handled rather than asserted (§10 item 19). Next on the plan: 3e (`concat` / `split`
 and byte-granular realignment, aspirational ISSUE 5), corpus applications in simulation, then 2d and 2e.
 
+**3e design (2026-12).**
+
+- **Scope: stage-level structure plus static byte offsets (decided 2026-12-01).** Stage-level `split` / `concat`
+  (whole beats, any interface: `map_stages`' two halves), `to_stream` (aspirational ISSUE 3) and an explicit
+  `buffer`; plus byte-granular `take_front(n)`, `drop_front(n)` and a byte-packing `concat`, with `n` a
+  compile-time constant, and `regroup`. Byte granularity is what makes 3e usable at all: on the 32-byte bus no
+  protocol boundary in the corpus falls on a beat (Ethernet ends at byte 14, Ethernet + IPv4 at 34, a UDP payload
+  starts at 42), so stage-level operations alone serve only the "the first beats are the header" approximation
+  (aspirational ISSUE 5). A constant shift is wiring plus one beat-wide carry register and `keep` / `last`
+  fix-up, never a barrel shifter. Runtime offsets (IHL > 5, VLAN-or-not) stay with §10 items 15 and 24, the
+  "temporal choice and dynamic offsets" milestone. Stage-level and byte-packing concatenation stay two
+  combinators for now, so the cheap one is never the expensive one by accident.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO
