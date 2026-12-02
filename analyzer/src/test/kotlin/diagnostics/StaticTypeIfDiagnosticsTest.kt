@@ -1,12 +1,15 @@
 package diagnostics
 
 import com.uabutler.Analyzer
+import com.uabutler.diagnostics.ResolverDiagnosticKind
 import com.uabutler.netlistir.netlist.ModuleInvocationNode
 import com.uabutler.util.Logger
+import diagnostics.AnalyzerDiagnosticsTestUtil.compileFullExpectingDiagnostics
 import diagnostics.AnalyzerDiagnosticsTestUtil.defaultOptions
 import org.junit.jupiter.api.BeforeEach
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 
 /**
  * Stage 3d.2 (type-system.md §1, 3d sub-steps): a static `if` may compare datatypes, so a function generic over a
@@ -97,5 +100,23 @@ class StaticTypeIfDiagnosticsTest {
             }
         """.trimIndent(), "pick")
         assertEquals(setOf(listOf("a"), listOf("b")), calls.values.toSet())
+    }
+
+    @Test
+    fun `an integer compared with a datatype is one clear error, either way round`() {
+        for ((predicate, integer, datatype) in listOf(
+            Triple("N == stream(word)", "N", "stream(word)"),
+            Triple("T != 3", "3", "T"),
+            Triple("word == N + 1", "N+1", "word"),
+        )) {
+            val diagnostics = compileFullExpectingDiagnostics("""
+                $types
+                function pick(N: integer, T: datatype) i: word => o: word {
+                    if ($predicate) { i => a() => o; } else { i => b() => o; }
+                }
+            """.trimIndent())
+            val kind = assertIs<ResolverDiagnosticKind.IntegerComparedWithDatatype>(diagnostics.single().kind, predicate)
+            assertEquals(integer to datatype, kind.integerText to kind.datatypeText, predicate)
+        }
     }
 }

@@ -1174,6 +1174,14 @@ applications".
 - *`fold_with_last(T, A, step)`*, whose step is `last(T), A => A` — `fold` with its step given `last`, as Kotlin
   pairs `forEach` with `forEachIndexed`. `layer2-md5-stream` now uses it instead of a `scan` whose per-beat output was
   discarded (the finding above); its vectors still pass per packet and back to back.
+- *Coverage errors name the stage.* An undriven output (or node input) in a function with `stage of` parameters
+  says which stage(s) the failing instantiation is for — "in its instantiation for I = packet's 'body', O =
+  summary's 'total'" — since a static `if` missing a stage is the usual cause and the function name alone did not
+  say which. Stages sharing a datatype share an instantiation, so all are named.
+- *An integer compared with a datatype in a static `if`* is now one error saying so
+  (`IntegerComparedWithDatatype`), either way round; it used to surface as "not an interface-typed generic
+  parameter" or "expected an interface expression" on the integer side. `<` and friends between datatypes remain a
+  syntax error, as the grammar only parses `==` / `!=` as a datatype comparison.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 

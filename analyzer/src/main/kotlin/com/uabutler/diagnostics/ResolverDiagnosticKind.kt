@@ -18,6 +18,12 @@ sealed interface ResolverDiagnosticKind : DiagnosticKind {
         override val message get() = "'$name' is the name of a built-in function; a definition cannot take it"
     }
 
+    data class IntegerComparedWithDatatype(val integerText: String, val datatypeText: String) : ResolverDiagnosticKind {
+        override val message get() =
+            "Cannot compare '$integerText', an integer, with '$datatypeText', a datatype: a static `if` compares " +
+                "integers with integers, or datatypes with datatypes"
+    }
+
     data class CannotUseAsGenericParameterValue(val identifierText: String) : ResolverDiagnosticKind {
         override val message get() = "'$identifierText' cannot be used as a generic parameter value"
     }

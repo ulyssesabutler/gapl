@@ -5,8 +5,10 @@ import com.uabutler.ast.node.functions.circuits.ConditionalCircuitStatementNode
 import com.uabutler.ast.node.functions.circuits.NonConditionalCircuitStatementNode
 import com.uabutler.ast.node.staticexpressions.DatatypeComparisonStaticExpressionNode
 import com.uabutler.ast.node.staticexpressions.EqualsStaticExpressionNode
+import com.uabutler.ast.node.staticexpressions.ErrorStaticExpressionNode
 import com.uabutler.ast.node.staticexpressions.NotEqualsStaticExpressionNode
 import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
+import com.uabutler.diagnostics.ResolverDiagnosticKind
 import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.parsers.generated.CSTLexer
 import com.uabutler.parsers.generated.CSTParser
@@ -55,6 +57,17 @@ class CircuitStatementScope(
                 val lhs = ctx.lhs!!
                 val rhs = ctx.rhs!!
                 val equal = ctx.op?.type == CSTLexer.Tokens.Equals
+                // One side a datatype and the other an integer: resolving either way would report a confusing error
+                // on the integer side ("not an interface-typed generic parameter", "expected an interface expression").
+                val integerSide = listOf(lhs, rhs).firstOrNull(::isInteger)
+                val datatypeSide = listOf(lhs, rhs).firstOrNull(::isDatatype)
+                if (integerSide != null && datatypeSide != null) {
+                    diagnostics.reportError(
+                        ResolverDiagnosticKind.IntegerComparedWithDatatype(integerSide.text, datatypeSide.text),
+                        span,
+                    )
+                    return ErrorStaticExpressionNode(span, "an integer compared with a datatype")
+                }
                 if (isDatatype(lhs) || isDatatype(rhs)) {
                     DatatypeComparisonStaticExpressionNode(span, DatatypeExpressionScope(this, lhs).ast(), DatatypeExpressionScope(this, rhs).ast(), equal)
                 } else {
@@ -66,6 +79,20 @@ class CircuitStatementScope(
             }
             else -> throw IllegalStateException("Unexpected predicate context $ctx")
         }
+    }
+
+    // Certainly an integer: a literal, arithmetic, or an integer parameter. A name of anything else is not.
+    private fun isInteger(ctx: CSTParser.DatatypeExpressionContext): Boolean {
+        fun integer(expression: CSTParser.ExpressionContext): Boolean = when (expression) {
+            is CSTParser.LiteralExpressionContext, is CSTParser.MultiplicaitonExpressionContext,
+            is CSTParser.AdditionExpressionContext -> true
+            is CSTParser.ParenExpressionContext -> integer(expression.expression()!!)
+            is CSTParser.AtomExpressionContext -> expression.atom()!!.identifier?.text?.let { name ->
+                (resolveGlobal(name) as? ResolvedSymbol.Parameter)?.ctx?.type is CSTParser.IntegerParameterDefinitionTypeContext
+            } ?: false
+            else -> false
+        }
+        return (ctx as? CSTParser.NamedDatatypeContext)?.expression()?.let(::integer) ?: false
     }
 
     private fun isDatatype(ctx: CSTParser.DatatypeExpressionContext): Boolean {
