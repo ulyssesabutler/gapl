@@ -1,0 +1,105 @@
+# To do
+
+Standing items from the `layer3` work that are not yet scheduled. Design decisions live in `type-system.md`; this is
+the backlog that points into it.
+
+## From the corpus applications (recorded 2026-12-02)
+
+What writing the `layer2-*` NetFPGA rewrites and `layer2-aes-ctr` turned up. The author picked five to do
+straight away — hex literals, rejecting built-in / stdlib name clashes, `fold_with_last`, naming the stage in coverage
+errors, and a clear integer-vs-datatype comparison error (all done; `type-system.md`, "Small changes from the corpus
+work"). The rest is here, roughly in the order suggested for doing it.
+
+### Language and compiler
+
+- **Mark-free constants in protocol'd code.** Allow `i, zero() => scan(…)` instead of `zero()@valid` /
+  `zeros(S)@ready_valid`: a zero-input function is always valid and has nothing to freeze, so the mark adds nothing —
+  and because it must match the caller's protocol, the same code cannot be shared between `@valid` and `@ready_valid`
+  versions (the `stages` and `stages-valid` fixtures differ only in marks). It loosens the explicit-coercion rule
+  (§5), so it needs the author's decision first. Implementation is a few lines in `validateCallProtocol`.
+- **Warn on chaining a multi-output call straight into a multi-input call** (`i, s => scan(…) => fold(…)`). It
+  compiles — `scan`'s `final` lands in `fold`'s seed — and deadlocks. One check where connections are built. Adding
+  an output to a combinator also silently changes every existing call that chains it (the 3d.1 migration). Longer
+  term: named outputs, which remove the whole class.
+- **Imports, with file-aware spans.** The cheap part: the CLI already concatenates input files, so an
+  `import "md5.gapl";` that inlines the file, as the stdlib is prepended, compiles almost immediately. The cost:
+  `SourceSpan` has no file, only line and column, and diagnostics, go-to-definition and semantic tokens all assume one
+  user file plus the stdlib mapped back by a line offset — making spans file-aware touches every span consumer in the
+  analyzer and LSP (a few days). Also: duplicate imports, cycles, and the build tasks passing one `processor.gapl` per
+  application. Imports fix the copied helpers (MD5 in four applications, AES in three) and would let the "realign a
+  data+keep beat" sequence be one library function; they do not fix per-call boilerplate, the unchecked contracts or
+  the chaining trap.
+- **Namespaces.** The largest of these: `Scope.resolve` uses bare names, `Module.Invocation` is keyed by the
+  function's name, Verilog module names and LSP definitions use the same names, and qualified names would be needed
+  in every grammar position a name can appear (calls, interface and datatype expressions, generic arguments). The
+  collision that prompted it (new built-ins vs user helpers) is now an error instead (`BuiltInNameClash`). Shadowing
+  the stdlib, rejected for now, would come with this.
+- **`discard()` without a type.** Needs local type inference: the datatype is not known when the call is built, only
+  once it is connected.
+- **`scan` and `fold` overlap** now that `scan` emits `final` and `fold_with_last` exists; they may want to be one
+  combinator. Not urgent.
+- **Lambdas cannot carry a coercion mark**, so a stage function must have exactly its caller's protocol.
+
+### Checking
+
+- **Rate contracts are unchecked, and a violation hangs or misaligns silently**: one seed per lifecycle, `zip`'s 1:1
+  pairing, a lifecycle longer than `n` for `drop_front` / `splice`, enough `buffer` depth for an out-of-order rejoin.
+  In simulation it is a stall; in hardware, wrong output. The strongest argument for §10 item 25 (clock analysis) as
+  a checker.
+- **Empty trailing beats are routine and easy to forget.** `splice` at any offset that is not a multiple of the beat
+  width always leaves one, `drop_front` often does, and forgetting `trim_last` gives a subtly malformed frame, not an
+  error. A lint, or a contract check once item 25 exists.
+- **Views zero what they do not name.** `map_stages` / `concat` rebuild beats through views, so a header view that
+  misses bits drops them; the header parser needed `rest:` and `keep:` fields just to pass frames through unchanged.
+  Perhaps a check that a stage's view covers its base, or a pass-through default.
+- **Runt and ill-formed-flag checks exist only in simengine** (`SimulationAssertFunction`). In hardware a runt does
+  whatever falls out — for example a stranded seed in `scan_stages`.
+- **Interfaces compare structurally**, so two same-shaped views are the same stage to `if (I == …)` and their stages
+  merge silently (§10 item 23).
+
+### Design questions the applications sharpened
+
+- **`scan_stages` did not serve the application it was designed around.** AES-CTR used a first-beat flag instead
+  ("position as state"): `scan_stages` is `@ready_valid` only while NetFPGA is `@valid`, per-stage instantiation
+  needs three AES cores instead of two, and a one-beat packet cannot be a `seq`. Worth revisiting before more
+  header-then-body applications.
+- **Boilerplate the combinators impose**: the same `per_packet` wrapper in every stateful application, because
+  `map_lifecycles` lifts only one-input functions and a seeded `scan` has two (aspirational ISSUE 21); `, discard(S)`
+  with the type spelled out after every `scan`; realigning a beat as fork, two `map`s, two ops, `zip`, rebuild.
+- **Two spellings of "many packets".** A port typed `stream(T)` repeats implicitly, but `map_lifecycles` wants
+  `infinite(stream(T))`, and `split`'s outputs are typed by the stage alone. When to write `infinite` is not obvious.
+- **Lane counts kept in sync by hand.** A `wire[256]` data field shifts by bits (112) while its `boolean[32]` keep
+  shifts by bytes (14): the same offset in two units.
+- **Byte order is re-derived per application.** MD5 has lane 31 as the first byte; AES is standard order in hex-string
+  form, upper half first; the header parser reads fields in lane order, which is wrong against real IPv4 constants.
+  Network byte order is §10 item 20.
+- **Multi-output islands couple their outputs**: an island consumes its input only once all its outputs are taken.
+  That deadlocked a direct `scan_stages` handoff and forced the buffers; any combinator with outputs at different
+  rates must allow for it.
+
+### Waiting on 2d (latency)
+
+- **Logic untestable until there is latency.** Gating each stage call's `ready` by its stage's `active` is
+  unobservable while everything is combinational (inactive calls see `valid` low), and so is `map_lifecycles` routing
+  flags as plain wires. Both are believed correct; test them once 2d adds latency.
+- **Combinational depth piles up unchecked.** A fold step holds a whole MD5 compression and `md5-stream`'s finish
+  chains two; only AES-CTR was designed with its loop kept cheap (aspirational ISSUE 9).
+
+### Tooling and testing
+
+- **simgen: tie `island$$enable` high by default.** A stateful `@valid` function gains the port, and every top-level
+  harness has to know to drive it. One line in simgen.
+- **simgen quirks** harnesses must know: `byte[4]` becomes 32 booleans, and a view-typed port becomes a record with
+  the view's field names.
+- **Put the harness's short beat last, not first.** The sim and Verilator harnesses split a packet whose length is not
+  a multiple of the beat with the short beat *first*, an artifact of their hex packing. Real AXI puts it last; it
+  forced whole-beat vectors for `layer2-aes-ctr` and `layer2-md5-stream-simple`, and explains `md5-stream`'s "an earlier
+  short beat is treated as full". Both harnesses mirror the behaviour and `md5-stream`'s vectors were computed around
+  it, so they need recomputing too.
+- **Any harness that reads sources at run time must declare them as Gradle inputs.** sim-test and sim-kernel-test both
+  reported stale passes before theirs did (now fixed); a new harness can repeat it.
+- **Equivalent mutants are common** when a fixture's inputs come from one `split` or fork; a mutated `concat` passed
+  every same-packet case. Prefer independent sources.
+- **`aes/register-minimization`'s output varies between runs**, so a byte-identical regression needs a
+  register-count side check for it.
+- **A full Verilator rerun takes over ten minutes.**
