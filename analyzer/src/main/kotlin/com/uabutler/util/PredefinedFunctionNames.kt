@@ -42,6 +42,7 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     MAP("map"),
     SCAN("scan"),
     FOLD("fold"),
+    FOLD_WITH_LAST("fold_with_last"),   // fold whose step also sees the beat's `last`, as scan's does
     STANDING_SCAN("standing_scan"),
     MAP_LIFECYCLES("map_lifecycles"),
     MAP_STAGES("map_stages"),

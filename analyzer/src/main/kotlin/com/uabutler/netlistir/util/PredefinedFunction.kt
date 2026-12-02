@@ -111,7 +111,8 @@ sealed class PredefinedFunction(
                 }
                 PredefinedFunctionNames.PROJECT, PredefinedFunctionNames.OVERLAY, PredefinedFunctionNames.ZEROS,
                 PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY, PredefinedFunctionNames.MAP,
-                PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
+                PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST,
+                PredefinedFunctionNames.STANDING_SCAN,
                 PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.DISCARD, PredefinedFunctionNames.MAP_STAGES,
                 PredefinedFunctionNames.SCAN_STAGES, PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
                 PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER, PredefinedFunctionNames.ZIP,

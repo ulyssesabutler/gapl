@@ -305,8 +305,8 @@ class ProgramContext(program: ProgramNode) {
         val name = instantiation.definitionIdentifier.value
         return when (PredefinedFunctionNames.from(name)) {
             // map_stages, scan_stages, split and concat hold their stage trackers.
-            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN,
-            PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES,
+            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST,
+            PredefinedFunctionNames.STANDING_SCAN, PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES,
             PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
             PredefinedFunctionNames.TRIM_LAST, PredefinedFunctionNames.REGROUP -> true
@@ -580,11 +580,13 @@ class ProgramContext(program: ProgramNode) {
                 }
                 return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(datatype), lifted))
             }
-            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN -> {
-                // scan(T, S, U, step), standing_scan(T, S, U, step), fold(T, A, step): the type arguments name the
-                // beats and the state; the lifecycle is the combinator's (§1, 3c design). The initial state is the
-                // second input port, the seed (§1, 3d design).
-                val isFold = functionName == PredefinedFunctionNames.FOLD.gaplName
+            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST,
+            PredefinedFunctionNames.STANDING_SCAN -> {
+                // scan(T, S, U, step), standing_scan(T, S, U, step), fold(T, A, step), fold_with_last(T, A, step): the
+                // type arguments name the beats and the state; the lifecycle is the combinator's (§1, 3c design). The
+                // initial state is the second input port, the seed (§1, 3d design).
+                val isFold = functionName == PredefinedFunctionNames.FOLD.gaplName ||
+                    functionName == PredefinedFunctionNames.FOLD_WITH_LAST.gaplName
                 val usage = if (isFold) "expected fold(T, A, step)" else "expected $functionName(T, S, U, step)"
                 fun invalidCall(reason: String): Nothing =
                     throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
@@ -597,7 +599,8 @@ class ProgramContext(program: ProgramNode) {
                     describeInterface(node.genericInterfaces[index].value, interfaces[index]),
                 )
                 val (input, output) = when (functionName) {
-                    PredefinedFunctionNames.FOLD.gaplName -> Datatype.Stream(beat(0)) to beat(1)
+                    PredefinedFunctionNames.FOLD.gaplName, PredefinedFunctionNames.FOLD_WITH_LAST.gaplName ->
+                        Datatype.Stream(beat(0)) to beat(1)
                     PredefinedFunctionNames.SCAN.gaplName -> Datatype.Stream(beat(0)) to Datatype.Stream(beat(2))
                     else -> Datatype.Infinite(beat(0)) to Datatype.Infinite(beat(2))
                 }

@@ -1,0 +1,17 @@
+interface word wire[16]
+
+// Rotate the accumulator left by one, then xor in the beat - inverted on the packet's last beat, so the step must
+// see `last`.
+function mix_last_step() b: last(word), a: word => o: word {
+    declare rotated: word;
+    a[0:14] => rotated[1:15];
+    a[15] => rotated[0];
+    b.value => bitwise_not(16) => declare inverted: word;
+    b.last, inverted, b.value => if_else(word) => declare mixed_in: word;
+    rotated, mixed_in => bitwise_xor(16) => o;
+}
+
+// fold_with_last: fold whose step also gets each beat's `last`. Each packet on `i` folds from its own seed on `t`.
+@ready_valid function test() i: stream(word), t: word => check: word {
+    i, t => fold_with_last(word, word, mix_last_step()) => check;
+}

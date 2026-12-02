@@ -1160,6 +1160,21 @@ followed by the payload XORed with AES(K, IV), AES(K, IV + 1), … (a 128-bit bi
   `ValidationTest` checks it beside the rewrites. Whole beats only, because the sim harness splits a packet of
   another length with the short beat *first*; a real partial last beat is XORed whole and its `keep` passed through.
 
+**Small changes from the corpus work (decided 2026-12-01, done 2026-12-02).** The author's pick from the list of
+problems the applications turned up; the rest is in `brainstorming/claude/todo.md` under "From the corpus
+applications".
+- *Hex literals.* `0x…`, with `_` allowed between digits in either base (`0x2b7e_1516`, `1_000`). The AES-CTR key
+  above is now written in hex.
+- *No definition may reuse a built-in or stdlib name.* Previously a second top-level definition of a name silently
+  replaced the first, which also replaced a stdlib definition inside the stdlib's own functions; a local named like a
+  built-in could never be referred to, since resolution looks built-ins up first. Now each is an error at the user's
+  definition (`BuiltInNameClash`, `StandardLibraryNameClash`, `Redeclaration`). Rejected: letting user definitions
+  shadow the stdlib — it would need the stdlib resolved in its own scope, which waits for imports and namespaces.
+  The corpus's redefinitions were deleted where identical to the stdlib's and renamed where not.
+- *`fold_with_last(T, A, step)`*, whose step is `last(T), A => A` — `fold` with its step given `last`, as Kotlin
+  pairs `forEach` with `forEachIndexed`. `layer2-md5-stream` now uses it instead of a `scan` whose per-beat output was
+  discarded (the finding above); its vectors still pass per packet and back to back.
+
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
 - *Facts it rests on.* Monolithic retiming retimes each module on its own, and the zero-weight virtual IO

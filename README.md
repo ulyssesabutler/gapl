@@ -288,6 +288,8 @@ map(D, U, op: T => U)              i: D => o: D, with every T beat replaced by a
 scan(T, S, U, step: last(T), S => U, S)
                                    i: stream(T), seed: S => o: stream(U), final: S
 fold(T, A, step: T, A => A)        i: stream(T), seed: A => o: A
+fold_with_last(T, A, step: last(T), A => A)
+                                   i: stream(T), seed: A => o: A, the step also seeing each beat's last
 standing_scan(T, S, U, step: T, S => U, S)
                                    i: infinite(T), seed: S => o: infinite(U)
 map_lifecycles(D, F)               lifts a one-input F over each inner lifecycle of D

@@ -116,6 +116,42 @@ class CombinatorDiagnosticsTest {
     }
 
     @Test
+    fun `fold_with_last is fold whose step also takes the beat's last`() {
+        val lastStep = """
+            function last_fold_step() b: last(word), a: word => o: word {
+                b.value, a => bitwise_xor(16) => declare t: word;
+                b.last, a, t => if_else(word) => o;
+            }
+        """.trimIndent()
+        for (protocol in listOf("@valid", "@ready_valid")) {
+            val module = build("""
+                $types
+                $lastStep
+                $protocol function f() i: stream(word) => o: word {
+                    i, zero()$protocol => fold_with_last(word, word, last_fold_step()) => o;
+                }
+            """.trimIndent(), "f")
+            assertEquals(1, accumulators(module).size, protocol)
+            assertEquals(listOf("o", "o$\$valid"), module.getOutputNodes().map { it.name() }.filterNot { it.endsWith("ready") }, protocol)
+        }
+
+        // Each rejects the other's step.
+        singleBuilderError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            @valid function f() i: stream(word) => o: word {
+                i, zero()@valid => fold_with_last(word, word, fold_step()) => o;
+            }
+        """.trimIndent())
+        singleBuilderError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            $types
+            $lastStep
+            @valid function f() i: stream(word) => o: word {
+                i, zero()@valid => fold(word, word, last_fold_step()) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
     fun `standing_scan runs over an infinite channel with no last`() {
         val module = build("""
             $types

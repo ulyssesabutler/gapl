@@ -1170,7 +1170,8 @@ class NodeBuilder(
     ): IOGroups {
         when (PredefinedFunctionNames.from(invocation.gaplFunctionName)) {
             PredefinedFunctionNames.MAP -> return lowerMap(invocationName, invocation, callSiteSpan, coercion)
-            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.STANDING_SCAN ->
+            PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST,
+            PredefinedFunctionNames.STANDING_SCAN ->
                 return lowerAccumulating(invocationName, invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.MAP_LIFECYCLES ->
                 return lowerMapLifecycles(invocationName, invocation, callSiteSpan, coercion, argumentCoercion)
@@ -1441,18 +1442,21 @@ class NodeBuilder(
         val step = (invocation.parameters[2] as FunctionInstantiationParameterValue).value
         val state = invocation.interfaces.single()
         val beat = input.base!!
-        val isFold = kind == PredefinedFunctionNames.FOLD
+        val isFold = kind == PredefinedFunctionNames.FOLD || kind == PredefinedFunctionNames.FOLD_WITH_LAST
         val isScan = kind == PredefinedFunctionNames.SCAN
+        val stepSeesLast = isScan || kind == PredefinedFunctionNames.FOLD_WITH_LAST
 
-        // The step: scan `last(T), S => U, S`; standing_scan `T, S => U, S`; fold `T, A => A`.
+        // The step: scan `last(T), S => U, S`; standing_scan `T, S => U, S`; fold `T, A => A`;
+        // fold_with_last `last(T), A => A`.
         val stepNode = createNodeFromFunctionInvocation(invocationName, step, callSiteSpan)
         val stepIn = stepNode.inputWireVectorGroups
         val stepOut = stepNode.outputWireVectorGroups
-        val beatPort = if (isScan) RecordInterfaceStructure(mapOf("value" to beat, "last" to WireInterfaceStructure)) else beat
+        val beatPort = if (stepSeesLast) RecordInterfaceStructure(mapOf("value" to beat, "last" to WireInterfaceStructure)) else beat
         val expectedOut = if (isFold) listOf(state) else listOf(output.base!!, state)
         val stepShape = when (kind) {
             PredefinedFunctionNames.SCAN -> "last(T), S => U, S"
             PredefinedFunctionNames.FOLD -> "T, A => A"
+            PredefinedFunctionNames.FOLD_WITH_LAST -> "last(T), A => A"
             else -> "T, S => U, S"
         }
         if (stepIn.map { it.gaplStructure } != listOf(beatPort, state) || stepOut.map { it.gaplStructure } != expectedOut) {
@@ -1469,10 +1473,11 @@ class NodeBuilder(
         connectWires(accNext.wires(), stepOut.last().wires())
         connectWires(stepIn[1].wires(), accCurrent.wires())
 
-        // The beat: a pass-through of T is the island's input; scan's step also gets the channel's `last`.
+        // The beat: a pass-through of T is the island's input; scan's and fold_with_last's step also gets the
+        // channel's `last`.
         val beatIn = conversionPassThrough(beat, callSiteSpan)
         val (lastSink, lastSource) = if (kind == PredefinedFunctionNames.STANDING_SCAN) null to null else bitRelay(callSiteSpan)
-        if (isScan) {
+        if (stepSeesLast) {
             connectWires(stepIn[0].projection(listOf("value"), emptyList(), null).wireVectors.flatMap { it.wires }, beatIn.outputWires())
             connectWires(stepIn[0].projection(listOf("last"), emptyList(), null).wireVectors.flatMap { it.wires }, listOf(lastSource!!))
         } else {
@@ -1504,7 +1509,7 @@ class NodeBuilder(
                 lastSources = if (isScan) listOf(lastSource!!) else emptyList(),
                 producedWhen = when (kind) {
                     PredefinedFunctionNames.SCAN -> listOf(null, lastSource)
-                    PredefinedFunctionNames.FOLD -> listOf(lastSource)
+                    PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST -> listOf(lastSource)
                     else -> listOf(null)
                 },
                 validSink = validSink,

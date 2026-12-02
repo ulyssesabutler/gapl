@@ -3,13 +3,12 @@
  * simulation"). The original, netfpga/src/md5-stream/processor.gapl, carries the running state, a pending half
  * block, the bit length and three control flags in raw registers, owes itself a followup cycle when the last block
  * cannot hold the length, keeps an invariant about which registers may move on a finishing cycle, and relies on the
- * hardware wrapper resetting the whole kernel between packets. Here each packet is a scan over its beats - the state
+ * hardware wrapper resetting the whole kernel between packets. Here each packet is a fold over its beats - the state
  * is the MD5 state, the pending half, the length and the last beat itself, seeded with MD5's initial constants; the
  * step treats every beat but the last as a full one, exactly as the original does, and only records the last - and
- * the scan's `final` is finished by a pure function that is the original's terminal path: realign a partial beat,
+ * the fold's result is finished by a pure function that is the original's terminal path: realign a partial beat,
  * pad the block byte by byte, absorb it, and, if the length did not fit, absorb the padding block the original
- * spent a followup cycle on. A scan rather than a fold because the step must see `last`; its per-beat output is
- * discarded. Only the section headed "NETFPGA PACKET BODY PROCESSOR" is new; every other function is the original,
+ * spent a followup cycle on. fold_with_last rather than fold because the step must see `last`. Only the section headed "NETFPGA PACKET BODY PROCESSOR" is new; every other function is the original,
  * verbatim, and so are the byte-lane conventions: a block's earlier 32 bytes in its upper half, and a partial
  * beat's real bytes in its low lanes until md5_stream_realign_partial_beat moves them up.
  *
@@ -37,9 +36,9 @@ interface axi_beat {
     keep: boolean[32];
 }
 
-// What a packet's scan carries: the running MD5 state, a beat waiting for its pair, whether one is, the length of
+// What a packet's fold carries: the running MD5 state, a beat waiting for its pair, whether one is, the length of
 // the beats before the last in bits, and the last beat.
-interface md5_scan_state {
+interface md5_fold_state {
     md5: md5_state;
     pending: wire[256];
     half: boolean;
@@ -47,7 +46,7 @@ interface md5_scan_state {
     last_beat: axi_beat;
 }
 
-function md5_scan_seed() null => o: md5_scan_state {
+function md5_fold_seed() null => o: md5_fold_state {
     md5_stream_initial_state() => o.md5;
     literal(256, 0) => o.pending;
     literal(1, 0) => vector_to_wire() => o.half;
@@ -56,9 +55,8 @@ function md5_scan_seed() null => o: md5_scan_state {
 }
 
 // One beat. Every beat but the last is a full 32 bytes: a first one waits, a second completes a block with it and the
-// block is absorbed. The last is only recorded, for md5_finish. The per-beat output is not used.
-function md5_scan_step() b: last(axi_beat), s: md5_scan_state => o: axi_beat, next: md5_scan_state {
-    b.value => o;
+// block is absorbed. The last is only recorded, for md5_finish.
+function md5_fold_step() b: last(axi_beat), s: md5_fold_state => next: md5_fold_state {
     b.value => next.last_beat;
 
     s.length, literal(64, 256) => add(64) => declare length_more: wire[64];
@@ -79,7 +77,7 @@ function md5_scan_step() b: last(axi_beat), s: md5_scan_state => o: axi_beat, ne
 // A packet's end: the original's terminal path. The last block is the pending half and the last beat, or the last
 // beat alone (realigned to the full-beat lane convention), padded byte by byte; when its byte count leaves no room
 // for the length, a block of padding alone follows - the marker in it if the first had none.
-function md5_finish() s: md5_scan_state => o: axi_beat {
+function md5_finish() s: md5_fold_state => o: axi_beat {
     literal(1, 1) => vector_to_wire() => declare true_b: boolean;
 
     s.last_beat.keep => popcount32() => declare this_beat_valid: wire[6];
@@ -118,16 +116,15 @@ function md5_finish() s: md5_scan_state => o: axi_beat {
     one => replicate(wire, 32) => o.keep;
 }
 
-// One packet: a scan over its beats from MD5's initial state, whose final state is the packet's.
-@valid function per_packet() i: stream(axi_beat) => o: md5_scan_state {
-    i, md5_scan_seed()@valid => scan(axi_beat, md5_scan_state, axi_beat, md5_scan_step()) => declare beats: stream(axi_beat), o;
-    beats => discard(stream(axi_beat));
+// One packet: a fold over its beats from MD5's initial state.
+@valid function per_packet() i: stream(axi_beat) => o: md5_fold_state {
+    i, md5_fold_seed()@valid => fold_with_last(axi_beat, md5_fold_state, md5_fold_step()) => o;
 }
 
-// Every packet's scan, then its digest beat.
+// Every packet's fold, then its digest beat.
 @valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(axi_beat) {
     i => map_lifecycles(infinite(stream(axi_beat)), per_packet())
-      => map(infinite(md5_scan_state), axi_beat, md5_finish())
+      => map(infinite(md5_fold_state), axi_beat, md5_finish())
       => o;
 }
 

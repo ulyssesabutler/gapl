@@ -258,7 +258,7 @@ hand `scan_stages`' state between stages through `ChannelBufferFunction`s; a sta
 (`DatatypeComparisonStaticExpressionNode`) to elaborate one branch per stage. `HandshakeLowering` adds
 `SimulationAssertFunction` checks (runts, ill-formed flags) only for `simengine`. Datatypes ride along per channel group in
 `NodeBuilder.groupDatatypes`; a group with none is a single beat. The combinators are lowered in `NodeBuilder`:
-`map` to an island over its step; `scan`/`fold`/`standing_scan` to an island plus an `AccumulatorFunction`
+`map` to an island over its step; `scan`/`fold`/`fold_with_last`/`standing_scan` to an island plus an `AccumulatorFunction`
 (a handshake primitive, expanded by `HandshakeLowering`), whose second input port is the seed — a channel taken
 once per lifecycle, gated by the accumulator's `in_lifecycle` output (stage 3d.1) — and `scan` has a second
 output, `final`; `discard` to a pass-through sink whose `ready` is 1; `map_lifecycles` invokes its function as any
