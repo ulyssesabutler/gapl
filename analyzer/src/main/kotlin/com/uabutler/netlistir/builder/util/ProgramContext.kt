@@ -453,6 +453,12 @@ class ProgramContext(program: ProgramNode) {
             ?: throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidStageBound(bound, datatype.describe()), span)
     }
 
+    /** The names of `bound`'s stages whose datatype is `datatype` - several when stages share one. */
+    fun stageNamesOf(bound: String, datatype: Datatype, span: SourceSpan): List<String> {
+        val seq = buildDefinedDatatype(datatypeDefinitions[bound] ?: return emptyList(), emptyList(), emptyList(), span)
+        return (seq as? Datatype.Seq)?.stages?.filter { it.second == datatype }?.map { it.first }.orEmpty()
+    }
+
     /** The wires a channel of this datatype is made of: its base. A `null` channel carries nothing. */
     fun channelStructure(datatype: Datatype, name: String, span: SourceSpan): InterfaceStructure =
         datatype.base ?: throw BuilderDiagnosticException(BuilderDiagnosticKind.NullChannel(name), span)

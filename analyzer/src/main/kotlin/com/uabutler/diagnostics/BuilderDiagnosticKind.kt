@@ -66,9 +66,12 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
         override val message get() = "Unable to find function reference '$identifierText'"
     }
 
-    data class UndrivenOutputPort(val portName: String, val functionName: String) : BuilderDiagnosticKind {
+    // `stage`: for a stage-generic function, which stage(s) the failing instantiation is for, e.g.
+    // "I = packet's 'body', O = summary's 'total'" - a static `if` can leave one stage's instantiation incomplete.
+    data class UndrivenOutputPort(val portName: String, val functionName: String, val stage: String? = null) : BuilderDiagnosticKind {
         override val message get() =
-            "Output '$portName' of function '$functionName' is never driven by anything inside the function"
+            "Output '$portName' of function '$functionName' is never driven by anything inside the function" +
+                (stage?.let { ", in its instantiation for $it" } ?: "")
     }
 
     data class UndrivenNodeInput(
@@ -76,11 +79,13 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
         val nodeType: String,
         val inputName: String?,
         val functionName: String,
+        val stage: String? = null,
     ) : BuilderDiagnosticKind {
         override val message get() = buildString {
             append("Input ")
             if (inputName != null) append("'$inputName' ")
             append("of $nodeType '$nodeName' in function '$functionName' is never connected to anything")
+            stage?.let { append(", in its instantiation for $it") }
         }
     }
 

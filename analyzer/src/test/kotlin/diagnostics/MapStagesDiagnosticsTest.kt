@@ -113,16 +113,30 @@ class MapStagesDiagnosticsTest {
     }
 
     @Test
-    fun `a stage no branch covers leaves its instantiation's output undriven`() {
-        singleError<BuilderDiagnosticKind.UndrivenOutputPort>("""
+    fun `a stage no branch covers leaves its instantiation's output undriven, and the error names the stage`() {
+        val error = singleError<BuilderDiagnosticKind.UndrivenOutputPort>("""
             $types
-            @valid function partial(I: datatype stage of packet, O: datatype stage of packet) i: I => o: O {
+            @valid function partial(I: datatype stage of packet, O: datatype stage of summary) i: I => o: O {
                 if (I != stream(beat)) { i => o; }
             }
-            @valid function f() i: infinite(packet) => o: infinite(packet) {
-                i => map_stages(infinite(packet), infinite(packet), { I, O -> partial(I, O) }) => o;
+            @valid function f() i: infinite(packet) => o: infinite(summary) {
+                i => map_stages(infinite(packet), infinite(summary), { I, O -> partial(I, O) }) => o;
             }
         """.trimIndent())
+        assertEquals("I = packet's 'body', O = summary's 'total'", error.stage)
+
+        // Stages sharing a datatype share an instantiation, so all of them are named.
+        val shared = singleError<BuilderDiagnosticKind.UndrivenOutputPort>("""
+            $types
+            datatype twin of beat seq { a: hdr0; b: hdr0; body: stream(beat); }
+            @valid function partial(I: datatype stage of twin) i: I => o: I {
+                if (I == stream(beat)) { i => o; }
+            }
+            @valid function f() i: infinite(twin) => o: infinite(twin) {
+                i => map_stages(infinite(twin), infinite(twin), { I, O -> partial(I) }) => o;
+            }
+        """.trimIndent())
+        assertEquals("I = twin's 'a' or 'b'", shared.stage)
     }
 
     // ---- rejected ----

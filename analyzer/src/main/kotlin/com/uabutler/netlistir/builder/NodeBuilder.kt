@@ -592,6 +592,7 @@ class NodeBuilder(
             node.inputWireVectorGroups.any { !isHandshakePort(node, it) && isUndriven(it) }
         }
 
+        val stage = stageDescription()
         module.getNodes().forEach { node ->
             val undrivenGroup = node.inputWireVectorGroups.firstOrNull { group ->
                 !(skipHandshakePorts && isHandshakePort(node, group)) &&
@@ -603,7 +604,7 @@ class NodeBuilder(
 
             when (node) {
                 is OutputNode -> diagnosticsCollector.reportError(
-                    BuilderDiagnosticKind.UndrivenOutputPort(node.name(), functionName),
+                    BuilderDiagnosticKind.UndrivenOutputPort(node.name(), functionName, stage),
                     span,
                 )
                 is BodyNode -> diagnosticsCollector.reportError(
@@ -612,6 +613,7 @@ class NodeBuilder(
                         nodeType = node.nodeType(),
                         inputName = undrivenGroup.identifier.takeIf { it != "only" },
                         functionName = functionName,
+                        stage = stage,
                     ),
                     span,
                 )
@@ -619,6 +621,16 @@ class NodeBuilder(
             }
         }
     }
+
+    // For a stage-generic function, which stage each `stage of`-bounded parameter is in this instantiation:
+    // "I = packet's 'body', O = summary's 'total'". Null for any other function.
+    private fun stageDescription(): String? = functionDefinitionAstNode.genericParameters.mapNotNull { definition ->
+        val bound = (definition.type as? com.uabutler.ast.node.DatatypeGenericParameterTypeNode)?.stageOf ?: return@mapNotNull null
+        val value = (parameterValuesContext[definition.identifier.value] as? DatatypeParameterValue)?.value ?: return@mapNotNull null
+        val names = programContext.stageNamesOf(bound.value, value, bound.span)
+        if (names.isEmpty()) return@mapNotNull null
+        "${definition.identifier.value} = ${bound.value}'s ${names.joinToString(" or ") { "'$it'" }}"
+    }.ifEmpty { null }?.joinToString(", ")
 
     // MutableModule.connect() throws if the input wire already has a connection - checking first
     // lets us report a diagnostic and keep processing (first connection wins, like the rest of the
