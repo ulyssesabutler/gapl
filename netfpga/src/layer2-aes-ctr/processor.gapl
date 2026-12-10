@@ -13,8 +13,9 @@
  *
  * Why a scan: per packet, from a counter of zero and "IV not yet seen"; the step reads the IV from the first beat and
  * counts from there. A scan_stages over seq { iv: …; body: stream(…) } would say the same with the packet's shape in
- * its type, but it is @ready_valid only, gives each stage its own AES cores (three, not two), and cannot take a
- * one-beat packet; this works under @valid, the NetFPGA pipeline's protocol.
+ * its type, but it cannot take a one-beat packet (a stream stage has at least one beat, and a packet with 16 bytes
+ * of payload or fewer is one beat), and it gives each stage its own AES cores - three, not two. The price is the
+ * `started` flag, position kept as state. Like every NetFPGA kernel it is @ready_valid: the pipeline is AXI-Stream.
  *
  * The key is a compile-time constant (SP 800-38A's example key): a key set at run time is a configuration value,
  * which GAPL does not have yet (aspirational ISSUE 18). A partial last beat is XORed whole, its keep passed through,

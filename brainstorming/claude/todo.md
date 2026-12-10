@@ -60,9 +60,10 @@ work"). The rest is here, roughly in the order suggested for doing it.
 ### Design questions the applications sharpened
 
 - **`scan_stages` did not serve the application it was designed around.** AES-CTR used a first-beat flag instead
-  ("position as state"): `scan_stages` is `@ready_valid` only while NetFPGA is `@valid`, per-stage instantiation
-  needs three AES cores instead of two, and a one-beat packet cannot be a `seq`. Worth revisiting before more
-  header-then-body applications.
+  ("position as state"): a one-beat packet cannot be a `seq` with a stream stage, and per-stage instantiation needs
+  three AES cores instead of two. (It being `@ready_valid` only was a third reason, withdrawn 2026-12-10: NetFPGA
+  kernels are `@ready_valid`.) Needs `choice` or an optional stage; worth revisiting before more header-then-body
+  applications.
 - **Boilerplate the combinators impose**: the same `per_packet` wrapper in every stateful application, because
   `map_lifecycles` lifts only one-input functions and a seeded `scan` has two (aspirational ISSUE 21); `, discard(S)`
   with the type spelled out after every `scan`; realigning a beat as fork, two `map`s, two ops, `zip`, rebuild.

@@ -144,7 +144,7 @@ Stages 1 and 2 are independent and could run in either order; this is the chosen
 | **2b — `@valid` end to end, unretimed** | `valid` wires on ports; coercion A at latency 0 (`valid` passes through); implicit forks; `valid` ports in Verilog and `simgen` | `sim-test` fixtures with gapped input; Verilator on unretimed output |
 | **2c — `@ready_valid` end to end, unretimed** | `ready` wires; coercions B and C (joins; freezing via a per-instance `enable`); multi-output islands with done bits; `fork_eager`/`fork_lazy`; `make_pair` | `sim-test` with randomised backpressure, checking nothing is lost or duplicated; Verilator |
 | **2d — retiming** | islands survive flattening as boundaries; post-retiming `valid` delay lines shifting on the island enable | Verilator on retimed variants of the 2b/2c fixtures |
-| **2e — NetFPGA integration** | a real kernel (AES-CTR or single-block MD5) as `@valid`; `processor_controller` removed from the wrapper | `netfpga:sim-kernel-test` and `kernel-test` vectors |
+| **2e — NetFPGA integration** | a real kernel (AES-CTR or single-block MD5) as `@ready_valid` (corrected 2026-12-10 from `@valid`: the pipeline is AXI-Stream, see "Correction: the NetFPGA pipeline is ready/valid"); `processor_controller` removed from the wrapper | `netfpga:sim-kernel-test` and `kernel-test` vectors |
 
 2a first because it changes no hardware and settles syntax before anything depends on it; 2b before 2c
 because `@valid` has no `ready` and no freezing, so it exercises the wire representation and port
@@ -928,7 +928,8 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
 
   `regroup` takes whole-number ratios only, in either direction; a true gearbox (48 → 32) waits for a use. The
   `@valid` rows are the ones 2e's NetFPGA kernels will lean on most; the realigning ones need a `@ready_valid`
-  region, which 2e's wrapper provides.
+  region, which 2e's wrapper provides. *(Corrected 2026-12-10: 2e's kernels are `@ready_valid` themselves, so every
+  row is available to them; see "Correction: the NetFPGA pipeline is ready/valid".)*
 - **The user writes the buffer a split → rejoin needs (decided 2026-12-01; aspirational ISSUE 26).** Only a join of
   items `split` emits at different times needs one — `key_of(h0, h1)` joins h0 with h1 at one island, so h0 waits
   for h1 while `split` cannot reach h1 until h0 is taken. A rejoin in the same order as the split (split →
@@ -1149,7 +1150,8 @@ followed by the payload XORed with AES(K, IV), AES(K, IV + 1), … (a 128-bit bi
 - *Why a scan, not `scan_stages`.* A per-packet `scan` from "no IV yet": the step reads the IV from the first beat
   and counts from it, two AES cores per beat, under `@valid`. `scan_stages` over `seq { iv; body: stream }` would put
   the packet's shape in its type, but it is `@ready_valid` only, gives each stage its own cores (three, not two), and
-  cannot take a one-beat packet. A first-beat flag in the state is the price — the "position as state" that
+  cannot take a one-beat packet. *(Revisited 2026-12-10: the first reason was wrong — the kernel is `@ready_valid`
+  now — but the other two stand, so it stays a `scan`.)* A first-beat flag in the state is the price — the "position as state" that
   stage-generic functions exist to avoid, accepted here for the protocol and the area.
 - *The key* is a compile-time constant (SP 800-38A's example key), written in decimal for want of hex literals
   (aspirational ISSUE 11); a run-time key is a configuration value (ISSUE 18).
@@ -1182,6 +1184,30 @@ applications".
   (`IntegerComparedWithDatatype`), either way round; it used to surface as "not an interface-typed generic
   parameter" or "expected an interface expression" on the integer side. `<` and friends between datatypes remain a
   syntax error, as the grammar only parses `==` / `!=` as a datatype comparison.
+
+**Correction: the NetFPGA pipeline is ready/valid (2026-12-10, raised by the author).** §5 said "`@valid` is what
+the NetFPGA pipeline actually speaks", and the `layer2-*` applications were all written with `@valid` tops on that
+basis. It is wrong: the pipeline is AXI-Stream, `tready` and `tvalid` both ways. `@valid` is only what the kernel
+sees *inside* the hand-written wrapper, where `processor_controller` turns back-pressure into one whole-kernel
+`enable` (raised only when the output queue can take a beat; input `tready` and output `tvalid` are gated by it).
+Removing that controller is 2e's point, and a `@valid` kernel cannot push back without it — under back-pressure it
+would drop beats.
+- *The applications.* All nine `layer2-*` tops, their `per_packet` wrappers and their seeds' coercion marks are now
+  `@ready_valid`. Nothing else changed: none relied on an implicit fork.
+- *The validation.* `netfpga:sim-kernel-test` gained `--backpressure <seed>`: the input offers a beat only some
+  cycles and holds it until taken, the output's `ready` is random, and a beat counts only on valid and ready; a
+  kernel with no `o$$ready` is refused in that mode. `ValidationTest` runs every `layer2-*` application under it, three
+  seeds, per packet and back to back: all pass, and a harness mutant capturing output while `ready` is low fails.
+- *What it changes.* 2e's kernels are `@ready_valid` (the stage table in §1 is corrected). The realigning 3e
+  combinators, which need `@ready_valid`, are available inside a kernel rather than only in a wrapper region. `@valid`
+  keeps its place *inside* kernels — a stateless or frozen region, called through coercion — and the no-join rule
+  for `@valid` bodies stands. §10 item 11, the pass recovering `@valid`-like cost from `@ready_valid`, matters more,
+  since every kernel now pays for `ready`; 2d should look at what the `ready` path costs on real kernels.
+- *AES-CTR revisited.* The protocol reason for not using `scan_stages` is gone, but the other two stand: a one-beat
+  packet (16 bytes of payload or fewer) cannot be `seq { iv; body: stream(…) }`, since a stream stage has at least
+  one beat, and per-stage instantiation needs three AES cores instead of two. It stays a `scan` with a `started`
+  flag. `scan_stages` needs either `choice` (deferred since layer 2's first implementation) or an optional stage
+  before it suits packets this short.
 
 **The 2d plan, as worked out before deferring it** (2026-10; revisit against layer 2's state first):
 
@@ -2144,14 +2170,18 @@ forking and recombining are ordinary wires and gates rather than a join in the h
 island's boundary has one input and no join.
 
 **Two consequences.** `@valid` is what the NetFPGA pipeline actually speaks, so this is the protocol
-that lets `processor_controller` disappear without forcing full `@ready_valid` into the kernel. And it
+that lets `processor_controller` disappear without forcing full `@ready_valid` into the kernel. *(Wrong —
+corrected 2026-12-10: the pipeline is AXI-Stream, ready/valid; `@valid` is only the kernel's view inside the
+wrapper, and a kernel without the wrapper's freeze must be `@ready_valid`. See "Correction: the NetFPGA pipeline
+is ready/valid".)* And it
 may substitute for §10 item 11, the downgrade pass, which exists specifically to recover `@valid`-like
 efficiency from `@ready_valid` automatically — less urgent once you can simply write it.
 
 ### The original rejection, preserved
 
 `@valid` (producer-only stalling) is the natural third cell and is what the NetFPGA pipeline actually
-speaks. It is excluded from the surface language because **every one of its correctness properties is an
+speaks *(wrong, corrected 2026-12-10: the pipeline is ready/valid; `@valid` is what the wrapper presents to the
+kernel)*. It is excluded from the surface language because **every one of its correctness properties is an
 unchecked obligation**: init before stream, equal-latency forks, at most one stream input, nothing
 downstream ever stalls. None is checkable without static latency analysis, and the failure mode is
 silently dropped data. `@pure` and `@ready_valid` are each safe by construction.
