@@ -12,7 +12,9 @@ import kotlin.test.assertTrue
  * application rewritten with layer 2 - under the common prefix `layer2-` - must reproduce its original's
  * test.properties vectors, on a fresh Engine per packet (the hardware wrapper's reset) and with every packet back to
  * back through one Engine, which only a kernel that resets its own per-packet state can pass. The originals are run
- * per packet too, so a harness change cannot pass the rewrites by breaking the comparison.
+ * per packet too, so a harness change cannot pass the rewrites by breaking the comparison. The NetFPGA pipeline is
+ * AXI-Stream, ready/valid both ways, so every layer-2 application is also run with random input gaps and random
+ * output back-pressure, which only a @ready_valid kernel can take.
  */
 class ValidationTest {
 
@@ -38,7 +40,9 @@ class ValidationTest {
     // Applications written with layer 2 from the start, checked against reference vectors computed outside GAPL.
     private val newApplications = listOf("layer2-aes-ctr")
 
-    private fun run(application: String, oneEngine: Boolean): Boolean {
+    private val backpressureSeeds = listOf(1, 2, 3)
+
+    private fun run(application: String, oneEngine: Boolean, backpressureSeed: Int? = null): Boolean {
         val directory = File(srcRoot, application)
         val vectors = Properties().apply { File(directory, "test.properties").reader().use(::load) }
         fun csv(key: String) = vectors.getProperty(key).split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -50,6 +54,7 @@ class ValidationTest {
             targetModuleName = null,
             maxIdleCycles = 1000,
             oneEngine = oneEngine,
+            backpressureSeed = backpressureSeed,
         )
     }
 
@@ -66,6 +71,16 @@ class ValidationTest {
         for (application in newApplications) {
             assertTrue(run(application, oneEngine = false), "$application, fresh engine per packet")
             assertTrue(run(application, oneEngine = true), "$application, one engine")
+        }
+    }
+
+    @Test
+    fun `every layer-2 application takes random gaps and back-pressure`() {
+        for (application in rewrites.keys + newApplications) {
+            for (seed in backpressureSeeds) {
+                assertTrue(run(application, oneEngine = false, backpressureSeed = seed), "$application, per packet, back-pressure seed $seed")
+                assertTrue(run(application, oneEngine = true, backpressureSeed = seed), "$application, one engine, back-pressure seed $seed")
+            }
         }
     }
 

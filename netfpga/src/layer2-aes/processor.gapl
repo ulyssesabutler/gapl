@@ -262,7 +262,7 @@ function aes_beat() b: axi_beat => o: axi_beat {
 }
 
 // Every beat of every packet.
-@valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
+@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
     i => map(infinite(stream(axi_beat)), axi_beat, aes_beat()) => o;
 }
 

@@ -37,12 +37,12 @@ function bloom_step() b: last(axi_beat), s: filter => o: axi_beat, next: filter 
 }
 
 // One packet: a scan over its beats from an empty filter. The filter at the packet's end is not needed.
-@valid function per_packet() i: stream(axi_beat) => o: stream(axi_beat) {
-    i, zeros(filter)@valid => scan(axi_beat, filter, axi_beat, bloom_step()) => o, discard(filter);
+@ready_valid function per_packet() i: stream(axi_beat) => o: stream(axi_beat) {
+    i, zeros(filter)@ready_valid => scan(axi_beat, filter, axi_beat, bloom_step()) => o, discard(filter);
 }
 
 // Every packet, each from an empty filter.
-@valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
+@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
     i => map_lifecycles(infinite(stream(axi_beat)), per_packet()) => o;
 }
 

@@ -24,6 +24,7 @@ import com.uabutler.vcd.VcdWriter
 import java.io.File
 import java.io.FileWriter
 import java.math.BigInteger
+import kotlin.random.Random
 import kotlin.system.exitProcess
 
 /**
@@ -82,16 +83,19 @@ fun beatKeepToHex(bits: List<Boolean>): String =
  * How the harness talks to a kernel. Today's kernels are @pure with one record port each way, carrying
  * data/keep/valid/last as fields (`netfpga_packet_body`). A protocol'd kernel (type-system.md §1, 3c.4) has
  * `i`/`o` carrying data/keep only, with `valid` and `last` on handshake ports (`i$$valid`, `i$$last`, ...): it
- * may also have `island$$enable` (a stateful @valid top, never frozen here: tied high), `o$$ready` (tied high:
- * this harness never back-pressures) and `i$$ready` (an input beat is taken only when it is high). An output
- * with no `o$$last` is a single beat per lifecycle, which this harness treats as a one-beat packet.
+ * may also have `island$$enable` (a stateful @valid top, never frozen here: tied high), `o$$ready` (high, unless
+ * the run applies back-pressure) and `i$$ready` (an input beat is taken only when it is high). An output with no
+ * `o$$last` is a single beat per lifecycle, which this harness treats as a one-beat packet. The NetFPGA pipeline is
+ * AXI-Stream, ready/valid both ways: only a kernel with `o$$ready` can sit in it without the wrapper's
+ * whole-kernel freeze (`processor_controller`).
  */
 private class KernelPorts(top: Module) {
     private val inputs = top.getInputNodes().map { it.name() }.toSet()
     private val outputs = top.getOutputNodes().map { it.name() }.toSet()
     val protocol = VALID_IN in inputs
+    val acceptsBackpressure = READY_OUT in inputs
 
-    fun drive(engine: Engine, beat: Beat?) {
+    fun drive(engine: Engine, beat: Beat?, outputReady: Boolean = true) {
         val data = PortValue.Bits(beat?.data ?: List(BEAT_BYTES * 8) { false })
         val keep = PortValue.Bits(beat?.keep ?: List(32) { false })
         val valid = PortValue.Bits(listOf(beat != null))
@@ -104,7 +108,7 @@ private class KernelPorts(top: Module) {
         engine.writeInputPort(VALID_IN, valid)
         if (LAST_IN in inputs) engine.writeInputPort(LAST_IN, last)
         if (ENABLE in inputs) engine.writeInputPort(ENABLE, listOf(true))
-        if (READY_OUT in inputs) engine.writeInputPort(READY_OUT, listOf(true))
+        if (READY_OUT in inputs) engine.writeInputPort(READY_OUT, listOf(outputReady))
     }
 
     /** Whether the beat driven this cycle is taken: always, unless the kernel has a ready to say otherwise. */
@@ -144,6 +148,10 @@ private class KernelPorts(top: Module) {
  * reset between packets, since the untransformed netlist has no reset port - or, with --one-engine, with every
  * packet on a single Engine. The second is what shows a kernel's state resets per lifecycle by itself, as
  * scan/fold do (3c); a kernel that relies on the wrapper's reset (every @pure kernel with registers) fails it.
+ *
+ * With `traffic`, the run is AXI-Stream-like instead: the input offers its next beat only some cycles (and, once
+ * offered, holds it until taken, as AXI requires), and the output's ready is random, a beat being captured only
+ * when valid and ready are both high.
  */
 private fun simulate(
     engine: Engine,
@@ -152,23 +160,27 @@ private fun simulate(
     packets: List<List<Beat>>,
     firstPacketIndex: Int,
     maxIdleCycles: Int,
+    traffic: Random? = null,
 ): List<List<Beat>> {
     val inputBeats = packets.flatMapIndexed { p, beats -> beats.mapIndexed { k, beat -> Triple(firstPacketIndex + p, k, beat) } }
     val outputs = mutableListOf<MutableList<Beat>>(mutableListOf())
     var inputIndex = 0
     var idleLeft = maxIdleCycles
     var cycle = 0
+    var offering = false
 
     while (outputs.size <= packets.size && idleLeft > 0) {
-        val driven = inputBeats.getOrNull(inputIndex)
-        ports.drive(engine, driven?.third)
+        if (!offering) offering = traffic == null || traffic.nextDouble() < 0.7
+        val driven = inputBeats.getOrNull(inputIndex)?.takeIf { offering }
+        val outputReady = traffic == null || traffic.nextDouble() < 0.6
+        ports.drive(engine, driven?.third, outputReady)
 
         // Read this cycle's output via settle() *before* tick()'s edge, not after: tick() latches
         // registers for next cycle, and a combinational output computed from a register (e.g. a
         // membership check against a filter state also being updated by this same beat) must see
         // that register's value as of the start of this cycle, not the value it's about to latch to.
         engine.settle()
-        val outBeat = ports.read(engine)
+        val outBeat = ports.read(engine)?.takeIf { outputReady }
         val taken = driven != null && ports.accepted(engine)
 
         tick()
@@ -184,6 +196,7 @@ private fun simulate(
                     "  Last:  ${beat.last}"
             )
             inputIndex++
+            offering = false
         }
         if (outBeat != null) {
             val packetIndex = firstPacketIndex + outputs.size - 1
@@ -296,6 +309,7 @@ fun runSimKernelTest(
     targetModuleName: String?,
     maxIdleCycles: Int,
     oneEngine: Boolean = false,
+    backpressureSeed: Int? = null,
 ): Boolean {
     if (inputs.size != expectedOutputs.size) {
         throw SimKernelTestException(
@@ -327,6 +341,7 @@ fun runSimKernelTest(
     println("  Module:    ${target.invocation.gaplFunctionName}")
     println("  Packets:   ${inputs.size}")
     println("  Engine:    ${if (oneEngine) "one, packets back to back" else "fresh per packet"}")
+    if (backpressureSeed != null) println("  Traffic:   random input gaps and output back-pressure, seed $backpressureSeed")
     if (waveformPath != null) println("  Waveform:  ${waveformPath.path}")
 
     val inputPackets = inputs.map { hexToBeats(it) }
@@ -334,6 +349,13 @@ fun runSimKernelTest(
 
     var allPassed = true
     val ports = KernelPorts(target)
+    if (backpressureSeed != null && !ports.acceptsBackpressure) {
+        throw SimKernelTestException(
+            "${target.invocation.gaplFunctionName} has no o\$\$ready, so it cannot take back-pressure - a kernel for the " +
+                "NetFPGA pipeline (AXI-Stream, ready/valid) must be @ready_valid"
+        )
+    }
+    val traffic = backpressureSeed?.let(::Random)
 
     fun engineWithTick(waveform: File?): Pair<Engine, () -> Unit> {
         val engine = Engine.build(modules, target.invocation)
@@ -346,11 +368,11 @@ fun runSimKernelTest(
 
     val outputPackets = if (oneEngine) {
         val (engine, tick) = engineWithTick(waveformPath)
-        simulate(engine, tick, ports, inputPackets, firstPacketIndex = 0, maxIdleCycles)
+        simulate(engine, tick, ports, inputPackets, firstPacketIndex = 0, maxIdleCycles, traffic)
     } else {
         inputPackets.mapIndexed { packetIndex, packetInputs ->
             val (engine, tick) = engineWithTick(waveformPath?.let { waveformPathForPacket(it, packetIndex, inputPackets.size) })
-            simulate(engine, tick, ports, listOf(packetInputs), firstPacketIndex = packetIndex, maxIdleCycles).single()
+            simulate(engine, tick, ports, listOf(packetInputs), firstPacketIndex = packetIndex, maxIdleCycles, traffic).single()
         }
     }
 
@@ -408,9 +430,14 @@ class SimKernelTest : CliktCommand(name = "sim-kernel-test") {
             "checks that the kernel resets its own per-packet state, rather than relying on the wrapper's reset.",
     ).flag()
 
+    private val backpressureSeed: Int? by option(
+        "--backpressure",
+        help = "Random input gaps and random output ready, from this seed. Needs a @ready_valid kernel (an o\$\$ready port).",
+    ).int()
+
     override fun run() {
         val passed = try {
-            runSimKernelTest(gaplFile, inputs, expectedOutputs, waveformPath, targetModule, maxIdleCycles, oneEngine)
+            runSimKernelTest(gaplFile, inputs, expectedOutputs, waveformPath, targetModule, maxIdleCycles, oneEngine, backpressureSeed)
         } catch (e: SimKernelTestException) {
             println("Error: ${e.message}")
             exitProcess(1)

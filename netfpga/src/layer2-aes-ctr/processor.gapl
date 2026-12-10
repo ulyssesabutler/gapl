@@ -312,12 +312,12 @@ function ctr_step() b: last(axi_beat), s: ctr_state => o: axi_beat, next: ctr_st
 }
 
 // One packet: a scan over its beats, from no IV. The state at the packet's end is not needed.
-@valid function per_packet() i: stream(axi_beat) => o: stream(axi_beat) {
-    i, ctr_seed()@valid => scan(axi_beat, ctr_state, axi_beat, ctr_step()) => o, discard(ctr_state);
+@ready_valid function per_packet() i: stream(axi_beat) => o: stream(axi_beat) {
+    i, ctr_seed()@ready_valid => scan(axi_beat, ctr_state, axi_beat, ctr_step()) => o, discard(ctr_state);
 }
 
 // Every packet, each with its own IV.
-@valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
+@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
     i => map_lifecycles(infinite(stream(axi_beat)), per_packet()) => o;
 }
 

@@ -52,12 +52,12 @@ function cms_step() b: last(axi_beat), s: sketch4(16) => o: axi_beat, next: sket
 }
 
 // One packet: a scan over its beats, seeded with an empty sketch. The sketch at the packet's end is not needed.
-@valid function per_packet() i: stream(axi_beat) => o: stream(axi_beat) {
-    i, zeros(sketch4(16))@valid => scan(axi_beat, sketch4(16), axi_beat, cms_step()) => o, discard(sketch4(16));
+@ready_valid function per_packet() i: stream(axi_beat) => o: stream(axi_beat) {
+    i, zeros(sketch4(16))@ready_valid => scan(axi_beat, sketch4(16), axi_beat, cms_step()) => o, discard(sketch4(16));
 }
 
 // Every packet, each from an empty sketch.
-@valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
+@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
     i => map_lifecycles(infinite(stream(axi_beat)), per_packet()) => o;
 }
 
