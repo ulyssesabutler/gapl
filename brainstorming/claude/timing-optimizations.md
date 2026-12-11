@@ -1,0 +1,203 @@
+# Meeting a target clock period
+
+Design notes on everything a designer — or GAPL's compiler — can do to meet a target clock period, which of it
+GAPL should do automatically, which it should let designers choose, and how to make the trade-offs visible.
+Started 2026-12-10/11, prompted by the question of whether retiming (2d, `type-system.md`) can close timing on
+applications like streaming MD5. Companion to `type-system.md` (stages 2d/2e, §10 items 10, 11 and 25) and
+`md5-lifecycle-sketch.md` (finding 3, the fold recurrence).
+
+## The bound retiming cannot cross
+
+Retiming moves registers but never changes how many lie on a cycle. A loop's **iteration bound** — its
+combinational delay divided by the registers on it, maximised over the design's cycles — is therefore a floor on
+the clock period no retiming can go below. Paths with no cycle have no such floor: any period is reachable by
+pipelining, at a cost in latency and registers.
+
+`md5-stream`'s fold is `state → 64 rounds → state`: one register, so the floor is the whole 64-round delay —
+dozens of times a ~5 ns NetFPGA period. Retiming still serves the feed-forward kernels (`layer2-aes`, `layer2-md5`,
+AES-CTR's two cores, which sit outside its only loop, a 128-bit add) and everything around a loop, but not a deep
+`scan` / `fold` step.
+
+**Work per chain is fixed.** One packet's MD5 needs 64 dependent rounds per 64-byte block, so one block takes at
+least 64·d/T cycles (d a round's delay, T the period) *however the hardware is built*. With one chain in flight,
+hardware choices only trade area against that time; more throughput needs more independent chains in flight. At
+NetFPGA line rate that is roughly one to two dozen packets in flight under any technique.
+
+**Rounds are a red herring.** If d < T, build T/d rounds and iterate; if d > T, a round spans ⌈d/T⌉ cycles and,
+with one item in flight, its pipeline stages idle most of the time — recoverable only by sharing hardware *within*
+a round or by interleaving contexts (C-slow). What is fixed is the chain's length in cycles; what is free is how
+much hardware is built and kept busy along it.
+
+## The techniques
+
+### A. Feed-forward paths
+
+1. **Pipelining / retiming** (2d). Registers on acyclic paths: latency up, throughput unchanged, registers spent.
+   Hand pipelining, Leiserson–Saxe (what GAPL has), the synthesis tool's own retiming. Flow control must follow the
+   latency (valid delay lines, freezing on stalls).
+2. **Shorter logic per operation.** Tree rebalancing (`((a+b)+c)+d` → `(a+b)+(c+d)`), faster adders
+   (carry-lookahead / select), good use of carry chains and of hard DSP / BRAM blocks with their internal
+   registers. Retiming does none of this.
+
+### B. Loops, accepting lower throughput
+
+3. **Iterative / time-multiplexed datapath** — "pause the input while busy". Build r rounds of hardware, run them
+   64/r times per block with a round counter, `ready` low meanwhile. Initiation interval (II) 64/r; area falls by
+   about the same factor. The planned `loop(S, n, round)` (`type-system.md` §10 item 10).
+4. **Multicycle path constraints.** Keep the 64 rounds combinational, sample every k cycles, and tell the timing
+   tool so. Item 3's throughput at full area with no counter/mux overhead; correctness rests on the enable
+   discipline matching the constraint — which a compiler that knows the II could emit consistently, unlike hand
+   Verilog.
+5. **A pipelined loop holding one item.** Retime the step to L stages and accept a beat every L cycles. Falls out of
+   the 2d design: an island of latency L in a `@ready_valid` scan drops `ready` for L cycles.
+6. **Don't run at line rate.** Process a subset (the first N bytes, some packets), or split a fast path from a slow
+   one. A rate-contract question more than a circuit one.
+
+### C. Loops, running independent chains at once
+
+7. **C-slow.** Replace each loop register with C, interleave C independent contexts round-robin, retime: period
+   ≈ loop delay / C, total throughput up to C×. Item 5 plus C = L contexts *is* C-slow, so 2d's island machinery
+   plus "the accumulator holds C states" gets there. State ×C. On one AXI stream packets arrive serially, so C in
+   flight needs input buffering and output reordering or tagging, and fewer than C contexts waste slots.
+8. **Replication.** N engines, a dispatcher, a reorder buffer or merge: throughput ×N, area ×N. Hashing flows to
+   engines keeps per-flow order with no reorder buffer.
+9. **The extreme:** fully unrolled and fully pipelined with ~64 contexts in flight — one block per cycle. How
+   miners and crackers build hashes; worth it only with abundant independent work.
+
+### D. Loops, behaviour-preserving rewrites of the step
+
+10. **Moving work off the cycle.** Only operations on the cycle count toward its delay, but the description fixes an
+    evaluation order: MD5's `((A + F) + K) + M` keeps K and M on the cycle; `A + (F + (K + M))` moves them off. So
+    this is *reassociation by arrival time* — a general pass, not loop-specific, and not free from the description.
+11. **Redundant (carry-save) arithmetic.** Within a cone, a compressor tree and one carry-propagate add. Across the
+    loop register — the state stored as sum and carry, resolved only where it leaves — a non-local change of what
+    the register holds. **Does not reach MD5**: its rotate-after-add forces the carries to resolve every round (a
+    rotated sum is not the sum of the rotated parts). Useful for rotate-free accumulators, counters, checksums.
+12. **Look-ahead for linear steps.** Compute state[n+k] from state[n] and k inputs; for steps linear over GF(2)
+    (CRC32, LFSRs) or adding constants (counters) the k-step form is cheap, puts k registers on the loop, and keeps
+    full rate with *one* chain — the only behaviour-preserving way past the iteration bound. Not MD5.
+13. **Associative folds as trees.** A fold whose step is `acc ⊕ g(beat)`, ⊕ associative and commutative, can keep k
+    interleaved partial accumulators and combine them at the end. GAPL can see this because `fold` is a combinator.
+    A `scan` needs every prefix (parallel prefix), which is harder.
+14. **Speculation.** Plain branch speculation is free in spatial hardware — `if_else` computes both sides. Going
+    further is *Shannon expansion*: duplicate a cone for both values of a late-arriving signal and select at the end
+    (carry-select is the adder case). Area for delay.
+15. **A parallel-friendly algorithm** — CTR rather than CBC (AES-CTR did), tree hashing. Changes results: the
+    designer's call only.
+
+### E. Control, handshakes, clocks
+
+16. **The `ready` path.** Combinational backwards through every stage and invisible to retiming: skid buffers (AXI
+    register slices), FIFOs, credit-based flow control. Every NetFPGA kernel is `@ready_valid` (corrected
+    2026-12-10), so every kernel has one.
+17. **Fan-out of control nets.** One enable or freeze driving every register of an island is a classic timing killer:
+    register duplication (`max_fanout`), pipelined enables (with a skid), local enables.
+18. **Control depth.** One-hot encoding, registered outputs, next-state a cycle early — for the compiler-generated
+    stage trackers, beat counters and island control.
+19. **Clocking.** Wider and slower (a 512-bit bus at half the clock: helps feed-forward kernels, not one chain); a
+    separate clock domain for a heavy unit, with CDC FIFOs; double-pumping a small shared unit.
+20. **Physical / tool level.** Floorplanning, placement, Vivado's retiming and physical optimisation, registers at
+    SLR crossings. Not expressible in GAPL, but GAPL can emit constraints.
+
+## Three kinds of technique
+
+The split that decides what goes where:
+
+- **(a) Timing-driven rewrites** that preserve behaviour and apply everywhere: reassociation by arrival time, tree
+  balancing, Shannon expansion, redundant arithmetic, adder choice, skid buffers, fan-out control. They pay most in
+  loops — the only way to lower the iteration bound — while off a loop retiming can stand in for them (at a cost
+  in registers and latency). **Automatic compiler passes.**
+- **(b) Loop-structure transforms** that change rate, area or ordering: iterative datapaths (folding), unfolding,
+  C-slow, replication, look-ahead and fold-splitting (these two preserve results but spend area). **Language
+  surface:** the designer states an II, a context count, a replication and ordering policy; the compiler reports
+  the iteration bound and each choice's cost. GAPL's state being `scan`/`fold` over explicit lifecycles is what makes
+  C-slow and replication safe to automate: successive lifecycles are visibly independent.
+- **(c) Algorithm changes** (CTR vs CBC, tree hashing): the designer's alone.
+
+## Resource sharing, in general
+
+The general problem — schedule one item's dataflow graph into cycles and bind operations to shared units, under a
+target rate — is high-level synthesis' core: NP-hard to solve optimally, with mature heuristics (list scheduling,
+force-directed, ILP, SDC-based scheduling as in Vivado HLS and LegUp), modulo scheduling for overlapped items
+(parameterised by II), and left-edge / clique-partitioning binding. "Everything is a pipeline" is the standard
+frame: II = 1 is fully pipelined, II = latency holds one item, anything between is modulo-scheduled. The rounds
+case is Parhi's **folding** (N operations onto one unit, closed-form register counts on folded edges), dual to
+**unfolding** (J iterations per cycle — packing rounds into a cycle); with retiming and look-ahead, the classic
+loop toolkit.
+
+**On FPGAs most of the value is in the easy case.** Sharing costs a mux on every input of the shared unit: a 32-bit
+adder (~32 LUTs) costs about what a 2:1 mux on its inputs does, so sharing small operations loses area and
+lengthens paths. It pays for big units — an AES or MD5 round, DSP multipliers, memories — which are what the
+regular, repeated-function case exposes. And **rate contracts** connect here: a compiler told a stage needs one item
+every k cycles could choose the II and fold automatically — the strongest argument for first-class rates
+(§10 item 25).
+
+## The (a) passes
+
+| # | pass | changes area? | difficulty |
+|---|---|---|---|
+| 1 | Timing analysis and report | no | small |
+| 2 | Partial constant propagation | shrinks it | small |
+| 3 | Reassociation by arrival time | no | medium |
+| 4 | Multi-operand addition | neutral or smaller | medium |
+| 5 | Splitting associative folds | yes (+k accumulators) | medium |
+| 6 | Look-ahead for linear steps | yes (can be large) | large |
+| 7 | Shannon expansion / carry-select | yes (cone ×2) | medium mechanics, hard heuristics |
+| 8 | Redundant (carry-save) state | yes (state ×2) | large, limited reach |
+| 9 | Skid buffers on `ready` paths | yes (+registers) | medium |
+| 10 | Fan-out control on enable / `ready` | yes (replication) | small |
+
+What the compiler builds on: a word-level netlist (`add(n)`, `bitwise_xor(n)`, `mux`, …), the right level for these
+rewrites; a measured per-operator delay model (`netfpga/delay.yaml`, used by retiming); flattening, so an island can
+be rewritten flat. What it lacked: any timing analysis saying where time goes, any reassociation, and constant
+propagation beyond whole-node folding (`ConstantSimplifier`, itself disabled).
+
+1. **Timing analysis and report.** Arrival times and slack from the delay model; for every loop, its iteration bound
+   and critical cycle. Everything else needs it, and the report is most of the visibility below.
+2. **Partial constant propagation.** `x & 0`, `x ^ 0`, `x + 0`, a mux with a constant select, … — so our own
+   analysis and later passes see what will be built; Shannon expansion depends on it.
+3. **Reassociation by arrival time.** Maximal trees of one associative, commutative operator at one width (`add`,
+   `multiply` — modular at fixed width — and the bitwise and logical and/or/xor), rebuilt by repeatedly combining
+   the two earliest operands, which minimises the latest arrival. Only same-width trees with no truncation between;
+   an intermediate used elsewhere ends the tree. MD5's biggest win for the least risk.
+4. **Multi-operand addition.** An add tree as compressor-style multi-input adds: on 7-series a three-input add maps
+   to one carry chain, so emitting `a + b + c` as one expression may be all it takes.
+5. **Splitting associative folds** (D13). 6. **Look-ahead** (D12). 7. **Shannon expansion** (D14) — the cloning is
+   moderate, the choice of signal and cone hard, and on FPGA carry chains a carry-select 32-bit add often loses.
+8. **Redundant state** (D11). 9. **Skid buffers** (E16): needs the analysis extended to handshake paths and a
+   full-throughput two-entry buffer. 10. **Fan-out control** (E17): `(* max_fanout = N *)` on enable and `ready`
+   nets so Vivado replicates their drivers; pipelining the enable would change behaviour and belongs with 9.
+
+Cross-cutting: every pass changes the emitted Verilog, so the byte-identical regression keeps them behind flags;
+validating a pass is a before/after simengine comparison on random inputs; and each pass's real payoff needs
+measuring in Vivado, which restructures some logic itself within a combinational cone — but not across registers
+or around loops, which is where GAPL can.
+
+## Making the trade-offs visible
+
+Passes 5–10 trade area for delay; whatever mechanism they get should be shared, not invented per pass.
+
+1. **A compiler flag** (`--shannon=off|auto`, an optimisation level). Simplest; global, blind to which loop is hot,
+   silent about cost.
+2. **A target period driving the choice.** `--target-period 5ns`: area-for-delay passes fire only on paths missing
+   it, cheapest first, optionally under an area budget. How synthesis tools work. Goal-oriented, still global.
+3. **The report.** Each critical path and loop with its source, each pass that fired, the delay saved and area
+   added — on the command line and as LSP hints on the function ("on critical loop: 213 ns; Shannon expansion here
+   +1.1k LUTs, −3 ns").
+4. **An explicit stdlib function** — exists in effect today: a generic `speculate(I, O, f)`, `f: I, boolean => O`
+   instantiated with the late input tied to 0 and to 1, then an `if_else`. Guaranteed structure, visible in source,
+   no new syntax; but the designer must isolate the late signal as an input.
+5. **A parameter**: a library function's integer `style`, chosen by a static `if` (carry-select or plain). Works
+   today, only where a library author planned for it.
+6. **An annotation** on a definition or call site, forcing or forbidding a pass. The most targeted; needs syntax.
+   `@…` means a protocol today, and protocols change meaning: hints should be syntactically distinct from
+   semantics, so a reader always knows whether an annotation can change behaviour.
+
+**Long-term plan (agreed 2026-12-11):** layered — the target period (2) as the main input, the report (3) as how cost
+becomes visible, annotations (6) as targeted overrides, the stdlib function (4) when the structure must be
+guaranteed. **For now: compiler flags (1).** Open: the annotation syntax.
+
+## Decision and status
+
+**2026-12-11: implement passes 1, 2, 3, 4 and 10, each behind a compiler flag.** The rest — 5–9, the (b) language
+surface, the layered visibility — later.
