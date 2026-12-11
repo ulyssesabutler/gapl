@@ -18,6 +18,7 @@ import com.uabutler.netlistir.util.LiteralFunction
 import com.uabutler.netlistir.util.LogicalAndFunction
 import com.uabutler.netlistir.util.LogicalNotFunction
 import com.uabutler.netlistir.util.LogicalOrFunction
+import com.uabutler.netlistir.util.MultiAdditionFunction
 import com.uabutler.netlistir.util.MultiplicationFunction
 import com.uabutler.netlistir.util.NotEqualsFunction
 import com.uabutler.netlistir.util.PredefinedFunction
@@ -131,6 +132,7 @@ class YamlDelayModel(file: File): PropagationDelay {
             "bitwiseXor" -> BitwiseXorFunction::class
             "bitwiseNot" -> BitwiseNotFunction::class
             "addition" -> AdditionFunction::class
+            "multiAddition" -> MultiAdditionFunction::class
             "subtraction" -> SubtractionFunction::class
             "multiplication" -> MultiplicationFunction::class
             "leftShift" -> LeftShiftFunction::class
@@ -141,6 +143,14 @@ class YamlDelayModel(file: File): PropagationDelay {
 
     override fun forNode(node: Node): Int {
         if (node !is PredefinedFunctionNode) return default
+
+        val function = node.predefinedFunction
+        // A model without a measured multi-operand add prices it as the tree of two-input adds it replaces, so
+        // the multi-operand-add pass never fuses on a claim the model cannot back.
+        if (function is MultiAdditionFunction && MultiAdditionFunction::class !in delayModel) {
+            val addition = delayModel[AdditionFunction::class]?.getDelay(function.size) ?: default
+            return addition * (32 - Integer.numberOfLeadingZeros(function.operandCount - 1))
+        }
 
         val operatorDelayModel = delayModel[node.predefinedFunction::class]
 

@@ -237,6 +237,19 @@ data class MultiplicationFunction(
     override val size: Int,
 ): BinaryArithmeticFunction(size)
 
+/**
+ * The sum of [operandCount] operands at width [size], modulo 2^size. Never written by users: the compiler's
+ * multi-operand-add pass (timing-optimizations.md, pass 4) fuses a chain of `add(n)` into one, emitted as a
+ * single Verilog expression so a 7-series part can map three operands onto one carry chain (a ternary adder).
+ */
+data class MultiAdditionFunction(
+    val size: Int,
+    val operandCount: Int,
+): PredefinedFunction(
+    inputs = List(operandCount) { IO("operand$it", wireVector(size)) },
+    outputs = listOf(IO("result", wireVector(size))),
+)
+
 data class RightShiftFunction(
     override val size: Int,
 ): BinaryArithmeticFunction(size)

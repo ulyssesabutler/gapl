@@ -24,6 +24,7 @@ import com.uabutler.netlistir.util.LiteralFunction
 import com.uabutler.netlistir.util.LogicalAndFunction
 import com.uabutler.netlistir.util.LogicalNotFunction
 import com.uabutler.netlistir.util.LogicalOrFunction
+import com.uabutler.netlistir.util.MultiAdditionFunction
 import com.uabutler.netlistir.util.MultiplicationFunction
 import com.uabutler.netlistir.util.MuxFunction
 import com.uabutler.netlistir.util.NotEqualsFunction
@@ -141,6 +142,10 @@ object ConstantSimplifier: Transformer {
                         is LogicalNotFunction -> createBitArray(if (input == BigInteger.ZERO) BigInteger.ONE else BigInteger.ZERO, size)
                     }
                 }
+                is MultiAdditionFunction -> return createBitArray(
+                    node.inputWireVectorGroups.fold(BigInteger.ZERO) { sum, group -> sum + createLiteral(inputWiresToBitArray(group.wires())) },
+                    node.outputWires().size,
+                )
                 is RegisterFunction -> return inputWiresToBitArray(node.inputWireVectorGroups[0].wires())
                 is IntegerRegisterFunction -> return inputWiresToBitArray(node.inputWireVectorGroups[0].wires())
                 is ValidDelayFunction -> return inputWiresToBitArray(node.inputWireVectorGroups[0].wires())

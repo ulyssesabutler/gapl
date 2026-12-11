@@ -3,6 +3,7 @@ package com.uabutler.simengine.eval
 import com.uabutler.netlistir.netlist.InputWire
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import com.uabutler.netlistir.util.AdditionFunction
+import com.uabutler.netlistir.util.MultiAdditionFunction
 import com.uabutler.netlistir.util.BitwiseAndFunction
 import com.uabutler.netlistir.util.BitwiseNotFunction
 import com.uabutler.netlistir.util.BitwiseOrFunction
@@ -71,6 +72,9 @@ object PredefinedFunctionEvaluator {
             is BitwiseNotFunction -> group("input").map { !it }
 
             is AdditionFunction -> unsignedBigIntegerToBits(groupBig("lhs") + groupBig("rhs"), fn.size)
+            is MultiAdditionFunction -> unsignedBigIntegerToBits(
+                (0 until fn.operandCount).fold(java.math.BigInteger.ZERO) { sum, i -> sum + groupBig("operand$i") }, fn.size,
+            )
             is SubtractionFunction -> unsignedBigIntegerToBits(groupBig("lhs") - groupBig("rhs"), fn.size)
             is MultiplicationFunction -> unsignedBigIntegerToBits(groupBig("lhs") * groupBig("rhs"), fn.size)
             is LeftShiftFunction -> unsignedBigIntegerToBits(groupBig("lhs").shiftLeft(groupBig("rhs").toInt()), fn.size)

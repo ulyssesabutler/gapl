@@ -20,6 +20,7 @@ import com.uabutler.netlistir.util.LogicalAndFunction
 import com.uabutler.netlistir.util.LogicalNotFunction
 import com.uabutler.netlistir.util.LogicalOrFunction
 import com.uabutler.netlistir.util.MultiplicationFunction
+import com.uabutler.netlistir.util.MultiAdditionFunction
 import com.uabutler.netlistir.util.MuxFunction
 import com.uabutler.netlistir.util.NotEqualsFunction
 import com.uabutler.netlistir.util.PriorityFunction
@@ -63,6 +64,14 @@ import com.uabutler.verilogir.util.DataType
 import java.math.BigInteger
 
 object PredefinedFunctionNodeCreator {
+    // One expression, a + b + c, so synthesis sees every operand of the sum at once.
+    private fun multiAdditionFunction(node: PredefinedFunctionNode): Statement = Assignment(
+        destReference = Reference(Identifier.wire(node.outputWireVectors().single())),
+        expression = node.inputWireVectors()
+            .map<_, com.uabutler.verilogir.module.statement.expression.Expression> { Reference(Identifier.wire(it)) }
+            .reduce { sum, operand -> BinaryOperation(lhs = sum, rhs = operand, operator = BinaryOperator.ADD) },
+    )
+
     private fun binaryFunction(node: PredefinedFunctionNode): Statement {
         fun create(node: PredefinedFunctionNode, operator: BinaryOperator): Statement {
             if (node.inputWireVectors().size != 2 || node.outputWireVectors().size != 1) {
@@ -543,6 +552,7 @@ object PredefinedFunctionNodeCreator {
 
         when (node.predefinedFunction) {
             is BinaryFunction -> add(binaryFunction(node))
+            is MultiAdditionFunction -> add(multiAdditionFunction(node))
             is LiteralFunction -> add(literalFunction(node))
             is RegisterFunction -> addAll(registerFunction(node))
             is IntegerRegisterFunction -> addAll(integerRegisterFunction(node))

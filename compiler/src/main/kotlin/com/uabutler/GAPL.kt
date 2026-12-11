@@ -163,6 +163,12 @@ class Gapl : CliktCommand(name = "gapl") {
             "operands are combined last, and a loop's own values after everything else. Needs a delay model.",
     ).flag(default = false)
 
+    private val multiOperandAdd: Boolean by option(
+        "--multi-operand-add",
+        help = "Fuse (a + b) + c into one three-operand add, emitted as a + b + c, wherever the delay model says " +
+            "it finishes earlier (its multiAddition entry; without one, nothing is fused). Needs a delay model.",
+    ).flag(default = false)
+
     private val logLevel: Logger.Level by option(
         "--log-level",
         help = "Logging verbosity.",
@@ -185,6 +191,7 @@ class Gapl : CliktCommand(name = "gapl") {
             timingReport = timingReport != null,
             propagateConstants = propagateConstants,
             reassociate = reassociate,
+            multiOperandAdd = multiOperandAdd,
         )
 
         compile(inputFiles, output, options, timingReport)

@@ -51,6 +51,17 @@ addition:
       delay: 5
   default: 5
 
+# multiAddition: a three-operand add, a + b + c in one expression (the compiler's --multi-operand-add pass).
+# NOT MEASURED - an estimate: on 7-series a ternary add is one LUT6 per bit compressing the third operand
+# into the same carry chain, so one add plus one LUT level. Replace with a real register-to-register
+# measurement (see the header's methodology) before trusting anything the pass decides with it.
+multiAddition:
+  widths:
+    - index: 1
+      until: 9
+      delay: 6
+  default: 6
+
 subtraction:
   widths:
     - index: 1
