@@ -273,6 +273,18 @@ the callee's state — and because that makes a C island's control and callee de
 granularity, `simengine`'s `PlanBuilder` iterates such strongly connected groups to a fixpoint instead of
 assuming a DAG. See `brainstorming/claude/type-system.md`, "3a implemented" through "3e complete".
 
+## Source locations after the builder: `Node.origin` and `nodeSpans`
+
+The IR carries no source spans, but the compiler's timing report needs them. `NodeBuilder` records a span per node
+it makes; `analyzeFull` returns them as `FullAnalysisResult.nodeSpans` (identity-keyed, shifted to user lines,
+stdlib-declared nodes left out). Every later copy points back with `Node.origin` — the builder's node, never an
+intermediate copy: `NodeCopier` sets it on every copy (inlining and `toMutableModule` alike) and `HandshakeLowering`
+on every gate it lowers a primitive to (`HandshakeLowering.isHandshakePrimitive` tells the compiler which nodes
+those are). A copy's span is `nodeSpans[node.origin ?: node]`. Neither field changes any output.
+
+`MultiAdditionFunction` is a `PredefinedFunction` with no `PredefinedFunctionNames` entry: only the compiler's
+multi-operand-add pass creates it, so the builder never sees one, but `simengine` evaluates it.
+
 ## Known gotchas
 
 - **Reference equality, not structural equality, for `Node`/`Wire` and anything keyed by them.**

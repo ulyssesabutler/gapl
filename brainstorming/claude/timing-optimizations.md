@@ -201,3 +201,34 @@ guaranteed. **For now: compiler flags (1).** Open: the annotation syntax.
 
 **2026-12-11: implement passes 1, 2, 3, 4 and 10, each behind a compiler flag.** The rest — 5–9, the (b) language
 surface, the layered visibility — later.
+
+### Built (2026-12-11)
+
+All five, each off by default so the byte-identical regression still holds; `compiler/CLAUDE.md`, "Timing passes",
+has the mechanics. The delay-using ones take `--delay-model FILE` (else `--retime`'s).
+
+| # | flag | what it does |
+|---|---|---|
+| 1 | `--timing-report FILE` | critical path and every loop's iteration bound, per operator and per source line |
+| 2 | `--propagate-constants` | removes an operator when every output bit is a constant or a copy of an input bit |
+| 3 | `--reassociate` | rebuilds same-operator trees, earliest operands first and a loop's own values last |
+| 4 | `--multi-operand-add` | fuses `(a + b) + c` into one three-operand add where the model says it is faster |
+| 10 | `--max-fanout N` | `(* max_fanout = N *)` on `enable`, the `ready` ports and wide lowered control nets |
+
+**On `layer2-md5-stream`** (`netfpga/delay.yaml`, units as measured): the fold's loop bound is **1545** — 193 adds,
+three per round, since K + M is already off the cycle — and the critical path **4627**, three blocks back to back
+(the step, then `md5_finish`'s two) into the output. `--reassociate` takes them to **1156 (−25%)** and **3460**: each
+round's `a + F + K + M` becomes `((K + M) + a) + F`, two adds on the cycle. `--multi-operand-add` then changes
+neither, correctly: every sum on those paths has one late operand, which a three-operand add only slows. The bound
+is still roughly 230× NetFPGA's 5 ns: only the loop-structure transforms (b) close that gap. The report also shows
+the handshake control's own loop (the fold's and `map`'s control, 49–53).
+
+**What the report made visible.** Without source locations it was unreadable — a flattened node's name spells its
+inlining chain — so the builder's spans now follow every copy (`Node.origin`). Inlining loses the call site, so
+all 64 rounds show the same line in `md5_iteration`; telling round 17 from round 18 needs the call chain.
+
+**Validation.** Every pass is checked by simulating the netlist with and without it on random inputs over the whole
+`sim-test` corpus (`PassEquivalence`); for each pass a deliberately broken version was caught. None of it has met
+Vivado: the delay model sums register-to-register measurements (so it over-counts long chains), the three-operand
+add's delay is an unmeasured estimate, and whether Vivado honours `max_fanout` on a port, or already reassociates
+what pass 3 does, is unknown. `todo.md`, "From the timing passes", lists what to measure.

@@ -3,6 +3,33 @@
 Standing items from the `layer3` work that are not yet scheduled. Design decisions live in `type-system.md`; this is
 the backlog that points into it.
 
+## From the timing passes (recorded 2026-12-11)
+
+Passes 1–4 and 10 of `timing-optimizations.md` are built, behind flags. What is left over from them:
+
+- **Measure in Vivado.** Synthesise `layer2-md5-stream` with and without `--reassociate`, `--multi-operand-add` and
+  `--max-fanout` and compare post-route slack. Nothing yet shows the passes help on the real tool, which reassociates
+  some logic itself within a combinational cone.
+- **Measure `multiAddition`** (a three-operand add) with the `netfpga/src/delaymodel` probe and replace the estimate
+  in `netfpga/delay.yaml`; until then, `--multi-operand-add`'s decisions rest on a guess.
+- **The delay model sums register-to-register measurements**, each including a clock-to-out and a setup, so a long
+  chain is over-counted. Fine for ranking, wrong for absolute bounds; a per-operator combinational delay plus one
+  register overhead would fix it.
+- **The report should name the call site.** Every copy of an inlined operation shows its function's line; the
+  64 MD5 rounds are indistinguishable. Keep the call chain alongside `Node.origin`.
+- **Report in the editor** (option 3 of "Making the trade-offs visible"): LSP hints on a function with its loop
+  bound and critical-path share — needs the analysis reachable from `lsp`, which does not depend on `compiler`.
+- **Pass 2 only removes whole operators.** Narrowing (an add whose low bits are known zero) is left to synthesis; it
+  matters only if our own analysis needs it.
+- **Pass 3 leaves subtraction alone.** `a - b + c` could become `a + (c - b)` or an add of a negation.
+- **Pass 3 re-runs the timing analysis after every rebuilt tree** — quadratic in the worst case; incremental arrival
+  updates if a design has thousands of trees.
+- **`--max-fanout` on a port** relies on Vivado carrying the attribute through hierarchy flattening to the driver
+  in the wrapper; check it does, or mark the driver in `gapl_wrapper.v` too.
+- **`PassEquivalence` skips flattened `aes`** (too big to simulate twice in the test JVM) and stops comparing a module
+  once random inputs break a stream contract, so stream designs get few cycles. A contract-respecting random driver
+  (valid/ready/last generated legally) would give the stream designs real coverage.
+
 ## From the corpus applications (recorded 2026-12-02)
 
 What writing the `layer2-*` NetFPGA rewrites and `layer2-aes-ctr` turned up. The author picked five to do

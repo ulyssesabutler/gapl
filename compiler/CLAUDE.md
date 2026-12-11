@@ -53,10 +53,13 @@ conditional list and folds over it, **in this order**:
    literal nodes to one canonical node per `(size, value)` signature.
 5. **`PassThroughRemover`** — always runs. Cleans up `PassThroughNode`s left behind as inlining shims
    by `Flattener`, rewiring sinks directly to sources.
-6. **`Retimer`** (only if `--retime` was passed) — see below.
-7. **`Renamer`** — always runs, last. Gives every body node a short synthetic name (`node0`, `node1`,
+6. **The timing passes**, each only with its flag — `PartialConstantPropagator` (`--propagate-constants`),
+   `Reassociator` (`--reassociate`), `MultiOperandAdder` (`--multi-operand-add`). See "Timing passes" below.
+7. **`Retimer`** (only if `--retime` was passed) — see below.
+8. **`Renamer`** — always runs, last. Gives every body node a short synthetic name (`node0`, `node1`,
    ...) per module — post-flattening names get extremely long (concatenated invocation chains), which
-   can be a problem for downstream synthesizers.
+   can be a problem for downstream synthesizers. `runNetlistTransformers`' optional `beforeRename` hook
+   sees the netlist just before it; `--timing-report` uses it.
 
 ### Retiming
 
@@ -139,6 +142,40 @@ analyzer-side combinational-loop diagnostic could reuse them without needing OR-
 `analyzer`). Only the *solving/orchestration* logic above — which needs OR-Tools and has real netlist-type
 coupling — stayed here. See `../analyzer/CLAUDE.md` for those.
 
+### Timing passes
+
+The automatic passes of `../brainstorming/claude/timing-optimizations.md` (its pass table numbers them), every
+one behind a flag so default output stays byte-identical. Those needing delays take `--delay-model FILE`, falling
+back to `--retime`'s (`Options.effectiveDelayModel`).
+
+- **Pass 1, `--timing-report FILE`** — `netlistir/analysis/TimingAnalysis.kt` (arrival times per node output group,
+  honouring handshake primitives' `combinationalPaths`; the critical path; loops found per strongly connected part,
+  reduced to register-to-register longest paths, critical cycle by Karp's maximum mean cycle) and `TimingReport.kt`
+  (the text). It runs on a **lowered copy** of the netlist just before `Renamer`, so handshake control is timed as
+  gates. Steps are placed by source line through `Node.origin` and `FullAnalysisResult.nodeSpans` (see
+  `../analyzer/CLAUDE.md`); inlining loses the call site, so every copy of an operation shows its function's line.
+- **Pass 2, `--propagate-constants`** — `PartialConstantPropagator`: removes an operator only when *every* output bit
+  is a constant or a copy of an input bit; never touches registers, handshake primitives or calls. It reuses
+  literals by `(size, value)` instead of rerunning `LiteralSimplifier`, whose canonical node names would collide
+  with the first run's.
+- **Pass 3, `--reassociate`** — `Reassociator`: rebuilds maximal same-operator, same-width trees (add, multiply,
+  bitwise and/or/xor, logical and/or; an inner node must feed one operand of its parent bit for bit and nothing
+  else) Huffman-style by arrival, ranking a loop's own operands after everything else. It re-creates
+  `TimingAnalysis` after each rebuild — fine on MD5-sized designs, worth revisiting if a design has thousands of trees.
+- **Pass 4, `--multi-operand-add`** — `MultiOperandAdder`: fuses `(a + b) + c` into `MultiAdditionFunction` (a
+  compiler-only primitive, emitted as `a + b + c`) only where the delay model says it arrives earlier.
+  `YamlDelayModel` prices a `multiAddition` it has no entry for as the add tree it replaces, so a model without one
+  never fuses; `netfpga/delay.yaml`'s entry is an **unmeasured estimate**.
+- **Pass 10, `--max-fanout N`** — at Verilog emission (`verilogir/builder/FanOut.kt`, `VerilogBuilder`): marks
+  `(* max_fanout = N *)` on the implicit `enable`, the `ready` / `island$$enable` ports, and one-bit nets lowered
+  from handshake control whose load exceeds N (a mux selector counts as its whole output).
+
+**Testing a pass**: `src/test/kotlin/PassEquivalence.kt` compiles a design with and without a pass and drives both
+netlists through `simengine` (a test dependency) with the same random inputs, comparing every output each cycle;
+when a simulation check rejects the random input (a runt `seq`, say) both must reject it alike and that module's
+comparison stops. `PassEquivalence.corpus()` is every `../sim-test/tests/*/test.gapl`; each pass's test runs it
+flattened (skipping `aes`, whose flattened netlist is too big to simulate twice) and module by module.
+
 ### Verilog output
 
 `compiler` has its **own**, completely separate Verilog IR and serializer under `verilogir/` — not
@@ -216,11 +253,10 @@ runnable `gapl` binary at `compiler/build/install/gapl/bin/gapl` without buildin
 
 ## Testing
 
-`src/test/kotlin/` contains only a `graph/` package (six files: `TestUtil.kt`/`HierarchicalTestUtil.kt`
+`src/test/kotlin/graph/` holds the retiming-math tests (six files: `TestUtil.kt`/`HierarchicalTestUtil.kt`
 DSL helpers for building small string-keyed test graphs by edge list, plus tests for
 `LeisersonCircuitGraph`, clock-period minimization, register minimization, and the hierarchical
-solver). These are pure algorithm tests against synthetic hand-built graphs — no test coverage exists
-for `Compiler.kt`/`GAPL.kt`/`Flattener`/`Renamer`/`PassThroughRemover`/the Verilog builder themselves.
-Worth knowing if you're touching the pipeline orchestration or Verilog emission and looking for
-existing test patterns to extend — there currently aren't any at that level, only at the retiming-math
-level.
+solver) — pure algorithm tests against synthetic hand-built graphs. At the top level are
+`RetimeGuardTest`, one test class per timing pass (`TimingAnalysisTest`, `PartialConstantPropagatorTest`,
+`ReassociatorTest`, `MultiOperandAdderTest`, `FanOutTest`) and their shared `PassEquivalence` harness (see "Timing
+passes"). There is still no coverage of `Flattener`/`Renamer`/`PassThroughRemover` on their own.
