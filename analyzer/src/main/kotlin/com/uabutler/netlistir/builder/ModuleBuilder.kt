@@ -52,6 +52,8 @@ class ModuleBuilder(
     data class Result(
         val modules: List<MutableModule>,
         val diagnostics: List<Diagnostic>,
+        /** Where each node was declared, in preprocessed (stdlib-prepended) coordinates. */
+        val nodeSpans: Map<Node, SourceSpan> = emptyMap(),
     )
 
     fun buildAllModules(): Result {
@@ -149,6 +151,7 @@ class ModuleBuilder(
         return Result(
             modules = modules,
             diagnostics = diagnosticsCollector.diagnostics(),
+            nodeSpans = nodeSpans,
         )
     }
 

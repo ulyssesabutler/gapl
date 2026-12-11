@@ -23,11 +23,11 @@ import com.uabutler.util.YamlDelayModel
 import java.io.File
 import kotlin.system.exitProcess
 
-fun compile(inputFiles: List<File>, outputFile: File, options: Compiler.Options) {
+fun compile(inputFiles: List<File>, outputFile: File, options: Compiler.Options, timingReportFile: File? = null) {
     val gapl = inputFiles.joinToString("\n") { it.readText() }
 
-    val verilog = try {
-        Compiler.compile(gapl, options)
+    val output = try {
+        Compiler.compileWithReport(gapl, options)
     } catch (e: DiagnosticsException) {
         e.diagnostics.forEach { println(DiagnosticFormatter.format(it, gapl)) }
         exitProcess(1)
@@ -48,7 +48,8 @@ fun compile(inputFiles: List<File>, outputFile: File, options: Compiler.Options)
         exitProcess(1)
     }
 
-    outputFile.writeText(verilog)
+    outputFile.writeText(output.verilog)
+    if (timingReportFile != null) output.timingReport?.let { timingReportFile.writeText(it) }
 }
 
 fun createDelayModelFromFile(yaml: File): PropagationDelay {
@@ -139,6 +140,17 @@ class Gapl : CliktCommand(name = "gapl") {
         help = "Should the retiming algorithm maintain the timing characteristics of the original circuit?",
     ).flag(default = false)
 
+    private val delayModel: File? by option(
+        "--delay-model",
+        help = "YAML delay-model file for the timing report and the timing passes. Defaults to --retime's.",
+    ).file(mustExist = true, canBeDir = false, mustBeReadable = true)
+
+    private val timingReport: File? by option(
+        "--timing-report",
+        help = "Write a timing report here: the critical path, and every loop's iteration bound (the " +
+            "clock period no retiming can go below). Needs a delay model.",
+    ).file(canBeDir = false)
+
     private val logLevel: Logger.Level by option(
         "--log-level",
         help = "Logging verbosity.",
@@ -157,9 +169,11 @@ class Gapl : CliktCommand(name = "gapl") {
             retimingSolverId = retimingSolver,
             retimingMinClockPeriodSolverId = retimingMinClockPeriodSolver,
             retimingMaintainTiming = retimingMaintainsTiming,
+            delayModel = delayModel?.let { createDelayModelFromFile(it) },
+            timingReport = timingReport != null,
         )
 
-        compile(inputFiles, output, options)
+        compile(inputFiles, output, options, timingReport)
     }
 }
 

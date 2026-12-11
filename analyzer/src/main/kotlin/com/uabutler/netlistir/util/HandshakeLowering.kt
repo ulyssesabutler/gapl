@@ -5,6 +5,7 @@ import com.uabutler.netlistir.builder.util.WireInterfaceStructure
 import com.uabutler.netlistir.netlist.InputWire
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.netlist.MutableModule
+import com.uabutler.netlistir.netlist.Node
 import com.uabutler.netlistir.netlist.OutputWire
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import java.math.BigInteger
@@ -46,7 +47,7 @@ object HandshakeLowering {
                 sinks.flatten().forEach { module.disconnect(it) }
                 module.removeNode(node)
 
-                val gates = Gates(module, node.name())
+                val gates = Gates(module, node.name(), node.origin ?: node)
                 val outputs = when (val function = node.predefinedFunction) {
                     is ValidDelayFunction -> listOf(gates.delay(sources.single(), function.depth))
                     is IslandControlFunction -> islandControl(gates, function, sources)
@@ -449,7 +450,7 @@ object HandshakeLowering {
     }
 
     /** Builds one-bit logic into a module, naming each new node after the primitive it replaces. */
-    private class Gates(private val module: MutableModule, private val prefix: String) {
+    private class Gates(private val module: MutableModule, private val prefix: String, private val origin: Node? = null) {
         private var count = 0
 
         private fun node(function: PredefinedFunction, inputs: List<OutputWire>): PredefinedFunctionNode {
@@ -460,6 +461,7 @@ object HandshakeLowering {
                 outputWireVectorGroupsBuilder = { n -> function.outputs.map { it.toOutputWireVectorGroup(n) } },
                 predefinedFunction = function,
             )
+            node.origin = origin
             module.addBodyNode(node)
             node.inputWires().zip(inputs).forEach { (wire, source) -> module.connect(wire, source) }
             return node

@@ -2,6 +2,7 @@ package com.uabutler
 
 import com.uabutler.diagnostics.DiagnosticsException
 import com.uabutler.netlistir.builder.util.HandshakePorts
+import com.uabutler.netlistir.analysis.TimingReport
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.transformer.ConstantSimplifier
 import com.uabutler.netlistir.transformer.Flattener
@@ -12,6 +13,7 @@ import com.uabutler.netlistir.transformer.Retimer
 import com.uabutler.netlistir.transformer.RetimingSolverId
 import com.uabutler.netlistir.transformer.RetimingSolverKind
 import com.uabutler.netlistir.transformer.StandardLibraryFilter
+import com.uabutler.netlistir.transformer.Transformer
 import com.uabutler.netlistir.util.HandshakeLowering
 import com.uabutler.util.PropagationDelay
 import com.uabutler.util.Logger
@@ -46,7 +48,12 @@ object Compiler {
         val retimingSolverId: RetimingSolverId?,
         val retimingMinClockPeriodSolverId: RetimingSolverId?,
         val retimingMaintainTiming: Boolean,
+        /** The delay model for the timing passes and report (timing-optimizations.md); `--retime`'s if not given. */
+        val delayModel: PropagationDelay? = null,
+        /** Produce a timing report (pass 1) - see [compileWithReport]. */
+        val timingReport: Boolean = false,
     ) {
+        val effectiveDelayModel get() = delayModel ?: retime
         val analyzerOptions get() = Analyzer.Options(includeStdLib)
     }
 
@@ -110,7 +117,18 @@ object Compiler {
         return explicit
     }
 
-    fun runNetlistTransformers(inputNetlist: List<Module>, options: Options): List<Module> {
+    /** What [compileWithReport] produces: the Verilog, and the timing report if one was asked for. */
+    data class Output(val verilog: String, val timingReport: String?)
+
+    /**
+     * [beforeRename] sees the netlist after every transformer but [Renamer], while node names still say
+     * where each node came from.
+     */
+    fun runNetlistTransformers(
+        inputNetlist: List<Module>,
+        options: Options,
+        beforeRename: ((List<Module>) -> Unit)? = null,
+    ): List<Module> {
         val effectiveRetimingSolverId = resolveRetimingSolverId(options)
         val effectiveFlattenMode = resolveFlattenMode(options, effectiveRetimingSolverId)
 
@@ -156,6 +174,12 @@ object Compiler {
                     ))
                 }
 
+                if (beforeRename != null) {
+                    add(object : Transformer {
+                        override fun transform(original: List<Module>) = original.also(beforeRename)
+                    })
+                }
+
                 Logger.debug { "Renamer" }
                 add(Renamer)
             }
@@ -179,7 +203,13 @@ object Compiler {
         }
     }
 
-    fun compile(gapl: String, options: Options): String {
+    fun compile(gapl: String, options: Options): String = compileWithReport(gapl, options).verilog
+
+    fun compileWithReport(gapl: String, options: Options): Output {
+        val delayModel = options.effectiveDelayModel
+        if (options.timingReport && delayModel == null) {
+            throw InvalidCompilerOptionsException("--timing-report needs a delay model (--delay-model or --retime)")
+        }
         val analysis = Logger.run("Analyzer", Logger.Level.INFO) { Analyzer.analyzeFull(gapl, options.analyzerOptions) }
 
         if (analysis.diagnostics.isNotEmpty()) {
@@ -205,13 +235,22 @@ object Compiler {
             }
         }
 
-        val transformedModules = Logger.run("Transformers", Logger.Level.INFO) { runNetlistTransformers(initialNetlistModules, options) }
+        // Timed on a lowered copy, so the handshake control is gates and registers like everything else.
+        var timingReport: String? = null
+        val reportHook: ((List<Module>) -> Unit)? = if (options.timingReport) { modules ->
+            timingReport = Logger.run("Timing Report", Logger.Level.INFO) {
+                TimingReport(delayModel!!, analysis.nodeSpans, gapl).render(HandshakeLowering.lower(modules))
+            }
+        } else null
+
+        val transformedModules = Logger.run("Transformers", Logger.Level.INFO) { runNetlistTransformers(initialNetlistModules, options, reportHook) }
 
         // Last, so handshake primitives stay first-class through every transformer, retiming included.
         val loweredModules = Logger.run("Handshake Lowering", Logger.Level.INFO) { HandshakeLowering.lower(transformedModules) }
 
         val verilogIrModules = Logger.run("Verilog IR Builder", Logger.Level.INFO) { loweredModules.map { VerilogBuilder.verilogModuleFromGAPLModule(it) } }
-        return Logger.run("Verilog Serializer", Logger.Level.INFO) { verilogIrModules.joinToString("\n") { it.verilogSerialize() } }
+        val verilog = Logger.run("Verilog Serializer", Logger.Level.INFO) { verilogIrModules.joinToString("\n") { it.verilogSerialize() } }
+        return Output(verilog, timingReport)
     }
 
 }

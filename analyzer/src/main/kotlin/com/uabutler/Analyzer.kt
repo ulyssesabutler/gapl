@@ -6,6 +6,7 @@ import com.uabutler.diagnostics.DiagnosticsException
 import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.netlistir.builder.ModuleBuilder
 import com.uabutler.netlistir.netlist.MutableModule
+import com.uabutler.netlistir.netlist.Node
 import com.uabutler.parsers.generated.CSTLexer
 import com.uabutler.resolver.Resolver
 import com.uabutler.resolver.scope.DefinitionLink
@@ -152,6 +153,11 @@ object Analyzer {
         // Null whenever an error was reported - by the resolver, which blocks netlist-building, or by the
         // builder, whose modules may then be incomplete or (a multi-beat design, refused) wrong.
         val modules: List<MutableModule>?,
+        /**
+         * Where each node the builder made was declared, in the user's coordinates; nodes declared inside the
+         * standard library are left out. Copies reach theirs through [com.uabutler.netlistir.netlist.Node.origin].
+         */
+        val nodeSpans: Map<Node, SourceSpan> = emptyMap(),
     )
 
     // Parses, resolves, and builds the netlist IR, so diagnostics from ModuleBuilder (undriven
@@ -170,7 +176,12 @@ object Analyzer {
 
         val modules = netlistResult.modules.takeIf { diagnostics.none { it.severity == Diagnostic.Severity.ERROR } }
 
-        return FullAnalysisResult(analysis.ast, diagnostics, analysis.definitions, analysis.semanticTokens, modules)
+        val offset = stdLibLineOffset(options)
+        val nodeSpans = java.util.IdentityHashMap<Node, SourceSpan>().apply {
+            netlistResult.nodeSpans.forEach { (node, span) -> if (span.startLine - offset > 0) put(node, span.shiftedLines(-offset)) }
+        }
+
+        return FullAnalysisResult(analysis.ast, diagnostics, analysis.definitions, analysis.semanticTokens, modules, nodeSpans)
     }
 
 }

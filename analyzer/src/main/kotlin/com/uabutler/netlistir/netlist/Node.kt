@@ -12,6 +12,13 @@ sealed class Node(
     fun name() = identifier
     fun rename(newName: String) { identifier = newName }
 
+    /**
+     * The node the netlist builder made that this one descends from - set on every copy (inlining, a module
+     * copy) and on the gates a handshake primitive is lowered to - or null for the builder's own nodes. The IR
+     * carries no source locations; this is what lets a report find one (`FullAnalysisResult.nodeSpans`).
+     */
+    var origin: Node? = null
+
     fun nodeType(): String {
         if (this is PredefinedFunctionNode) {
             return this.predefinedFunction::class.simpleName!!

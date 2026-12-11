@@ -38,6 +38,8 @@ object NodeCopier {
     private fun copiedIdentifier(invocationIdentifier: String, nodeName: String) = "COPY$$invocationIdentifier$$nodeName"
 
     private fun createWirePairs(current: Node, inlining: Node): WirePairs {
+        current.origin = inlining.origin ?: inlining
+
         val inputWirePairs = current.inputWires().zip(inlining.inputWires()).map { (currentWire, inliningWire) ->
             WirePair(current = currentWire, inlining = inliningWire)
         }
