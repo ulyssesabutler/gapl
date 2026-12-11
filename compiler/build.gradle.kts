@@ -19,6 +19,7 @@ repositories {
 dependencies {
     implementation(project(":analyzer"))
     testImplementation(kotlin("test"))
+    testImplementation(project(":simengine"))
     implementation("org.yaml:snakeyaml:2.0")
     implementation("com.google.ortools:ortools-java:9.14.6206")
     implementation("com.google.protobuf:protobuf-java-util:4.34.0")

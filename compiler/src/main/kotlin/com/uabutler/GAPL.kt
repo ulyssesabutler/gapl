@@ -151,6 +151,12 @@ class Gapl : CliktCommand(name = "gapl") {
             "clock period no retiming can go below). Needs a delay model.",
     ).file(canBeDir = false)
 
+    private val propagateConstants: Boolean by option(
+        "--propagate-constants",
+        help = "Remove operators that constants reduce to a constant or a copy of an input (x & 0, x + 0, " +
+            "a mux with a constant selector, ...).",
+    ).flag(default = false)
+
     private val logLevel: Logger.Level by option(
         "--log-level",
         help = "Logging verbosity.",
@@ -171,6 +177,7 @@ class Gapl : CliktCommand(name = "gapl") {
             retimingMaintainTiming = retimingMaintainsTiming,
             delayModel = delayModel?.let { createDelayModelFromFile(it) },
             timingReport = timingReport != null,
+            propagateConstants = propagateConstants,
         )
 
         compile(inputFiles, output, options, timingReport)

@@ -7,6 +7,7 @@ import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.transformer.ConstantSimplifier
 import com.uabutler.netlistir.transformer.Flattener
 import com.uabutler.netlistir.transformer.LiteralSimplifier
+import com.uabutler.netlistir.transformer.PartialConstantPropagator
 import com.uabutler.netlistir.transformer.PassThroughRemover
 import com.uabutler.netlistir.transformer.Renamer
 import com.uabutler.netlistir.transformer.Retimer
@@ -52,6 +53,8 @@ object Compiler {
         val delayModel: PropagationDelay? = null,
         /** Produce a timing report (pass 1) - see [compileWithReport]. */
         val timingReport: Boolean = false,
+        /** Partial constant propagation (pass 2). */
+        val propagateConstants: Boolean = false,
     ) {
         val effectiveDelayModel get() = delayModel ?: retime
         val analyzerOptions get() = Analyzer.Options(includeStdLib)
@@ -157,6 +160,11 @@ object Compiler {
 
                 Logger.debug { "PassThrough Remover" }
                 add(PassThroughRemover)
+
+                if (options.propagateConstants) {
+                    Logger.debug { "Partial Constant Propagator" }
+                    add(PartialConstantPropagator)
+                }
 
                 if (options.retime != null) {
                     val retimeMode = when (effectiveRetimingSolverId.kind) {
