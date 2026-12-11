@@ -21,8 +21,19 @@ gapl [ARGUMENTS]
 To compile a list of files (into a single verilog file), use
 
 ```text
-gapl -i INPUT_FILE [...] -o OUTPUT_FILE
+gapl INPUT_FILE [...] -o OUTPUT_FILE
 ```
+
+`gapl --help` lists every option. The timing options (see `brainstorming/claude/timing-optimizations.md`) are all
+off by default; those that need delays read a YAML delay model (`--delay-model FILE`, e.g. `netfpga/delay.yaml`):
+
+| option | effect |
+|---|---|
+| `--timing-report FILE` | write the critical path and every loop's iteration bound (the clock period no retiming can go below), with source lines |
+| `--propagate-constants` | remove operators that constants reduce to a constant or a copy (`x & 0`, `x + 0`, a mux with a constant selector, ...) |
+| `--reassociate` | regroup chains of one associative operator so late operands, and a loop's own values, are combined last |
+| `--multi-operand-add` | fuse `(a + b) + c` into one three-operand add where the delay model says it is faster |
+| `--max-fanout N` | mark `enable`, `ready` and wide handshake-control nets `(* max_fanout = N *)` |
 ## Building
 
 If you just want to build the executable gapl compiler (which, is the main output of this project)
