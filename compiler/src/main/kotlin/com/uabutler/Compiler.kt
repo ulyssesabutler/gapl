@@ -8,6 +8,7 @@ import com.uabutler.netlistir.transformer.ConstantSimplifier
 import com.uabutler.netlistir.transformer.Flattener
 import com.uabutler.netlistir.transformer.LiteralSimplifier
 import com.uabutler.netlistir.transformer.PartialConstantPropagator
+import com.uabutler.netlistir.transformer.Reassociator
 import com.uabutler.netlistir.transformer.PassThroughRemover
 import com.uabutler.netlistir.transformer.Renamer
 import com.uabutler.netlistir.transformer.Retimer
@@ -55,6 +56,8 @@ object Compiler {
         val timingReport: Boolean = false,
         /** Partial constant propagation (pass 2). */
         val propagateConstants: Boolean = false,
+        /** Reassociation by arrival time (pass 3); needs a delay model. */
+        val reassociate: Boolean = false,
     ) {
         val effectiveDelayModel get() = delayModel ?: retime
         val analyzerOptions get() = Analyzer.Options(includeStdLib)
@@ -166,6 +169,11 @@ object Compiler {
                     add(PartialConstantPropagator)
                 }
 
+                if (options.reassociate) {
+                    Logger.debug { "Reassociator" }
+                    add(Reassociator(options.effectiveDelayModel!!))
+                }
+
                 if (options.retime != null) {
                     val retimeMode = when (effectiveRetimingSolverId.kind) {
                         RetimingSolverKind.MONOLITHIC -> Retimer.Mode.MONOLITH
@@ -217,6 +225,9 @@ object Compiler {
         val delayModel = options.effectiveDelayModel
         if (options.timingReport && delayModel == null) {
             throw InvalidCompilerOptionsException("--timing-report needs a delay model (--delay-model or --retime)")
+        }
+        if (options.reassociate && delayModel == null) {
+            throw InvalidCompilerOptionsException("--reassociate needs a delay model (--delay-model or --retime)")
         }
         val analysis = Logger.run("Analyzer", Logger.Level.INFO) { Analyzer.analyzeFull(gapl, options.analyzerOptions) }
 

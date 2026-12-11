@@ -157,6 +157,12 @@ class Gapl : CliktCommand(name = "gapl") {
             "a mux with a constant selector, ...).",
     ).flag(default = false)
 
+    private val reassociate: Boolean by option(
+        "--reassociate",
+        help = "Regroup chains of one associative operator (add, multiply, and/or/xor) so the latest-arriving " +
+            "operands are combined last, and a loop's own values after everything else. Needs a delay model.",
+    ).flag(default = false)
+
     private val logLevel: Logger.Level by option(
         "--log-level",
         help = "Logging verbosity.",
@@ -178,6 +184,7 @@ class Gapl : CliktCommand(name = "gapl") {
             delayModel = delayModel?.let { createDelayModelFromFile(it) },
             timingReport = timingReport != null,
             propagateConstants = propagateConstants,
+            reassociate = reassociate,
         )
 
         compile(inputFiles, output, options, timingReport)
