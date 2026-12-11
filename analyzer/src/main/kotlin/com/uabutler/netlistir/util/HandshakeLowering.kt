@@ -30,6 +30,9 @@ object HandshakeLowering {
             this is TakeFrontFunction || this is DropFrontFunction || this is SpliceFunction || this is TrimLastFunction ||
             this is RegroupFunction
 
+    /** Whether [function] is a handshake primitive - one this lowers. */
+    fun isHandshakePrimitive(function: PredefinedFunction) = function.isHandshake
+
     fun lower(modules: List<Module>, assertions: Boolean = false): List<Module> = modules.map { module ->
         val hasPrimitives = module.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isHandshake }
         if (hasPrimitives) module.toMutableModule().also { lowerModule(it, assertions) } else module

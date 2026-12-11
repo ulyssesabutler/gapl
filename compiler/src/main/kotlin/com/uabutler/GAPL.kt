@@ -169,6 +169,13 @@ class Gapl : CliktCommand(name = "gapl") {
             "it finishes earlier (its multiAddition entry; without one, nothing is fused). Needs a delay model.",
     ).flag(default = false)
 
+    private val maxFanout: Int? by option(
+        "--max-fanout",
+        help = "Mark the control nets that fan out widest - the enable every register uses, each ready and " +
+            "island enable port, and lowered handshake nets driving more than N bits - (* max_fanout = N *), " +
+            "so synthesis replicates their drivers.",
+    ).convert { raw -> raw.toIntOrNull()?.takeIf { it > 0 } ?: fail("must be a positive integer") }
+
     private val logLevel: Logger.Level by option(
         "--log-level",
         help = "Logging verbosity.",
@@ -192,6 +199,7 @@ class Gapl : CliktCommand(name = "gapl") {
             propagateConstants = propagateConstants,
             reassociate = reassociate,
             multiOperandAdd = multiOperandAdd,
+            maxFanout = maxFanout,
         )
 
         compile(inputFiles, output, options, timingReport)

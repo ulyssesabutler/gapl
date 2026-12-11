@@ -61,6 +61,8 @@ object Compiler {
         val reassociate: Boolean = false,
         /** Multi-operand addition (pass 4); needs a delay model. */
         val multiOperandAdd: Boolean = false,
+        /** Mark the widest control nets `(* max_fanout = N *)` (pass 10). */
+        val maxFanout: Int? = null,
     ) {
         val effectiveDelayModel get() = delayModel ?: retime
         val analyzerOptions get() = Analyzer.Options(includeStdLib)
@@ -278,7 +280,9 @@ object Compiler {
         // Last, so handshake primitives stay first-class through every transformer, retiming included.
         val loweredModules = Logger.run("Handshake Lowering", Logger.Level.INFO) { HandshakeLowering.lower(transformedModules) }
 
-        val verilogIrModules = Logger.run("Verilog IR Builder", Logger.Level.INFO) { loweredModules.map { VerilogBuilder.verilogModuleFromGAPLModule(it) } }
+        val verilogIrModules = Logger.run("Verilog IR Builder", Logger.Level.INFO) {
+            loweredModules.map { VerilogBuilder.verilogModuleFromGAPLModule(it, options.maxFanout) }
+        }
         val verilog = Logger.run("Verilog Serializer", Logger.Level.INFO) { verilogIrModules.joinToString("\n") { it.verilogSerialize() } }
         return Output(verilog, timingReport)
     }

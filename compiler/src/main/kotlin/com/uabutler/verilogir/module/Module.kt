@@ -10,6 +10,8 @@ data class Module(
     val inputs: List<ModuleIO>,
     val outputs: List<ModuleIO>,
     val statements: List<Statement>,
+    /** A Verilog attribute, like `max_fanout = 64`, for the implicit `enable` port. */
+    val enableAttribute: String? = null,
 ): VerilogSerialize {
     override fun verilogSerialize() = buildString {
         appendLine("module $name")
@@ -37,6 +39,7 @@ data class Module(
             type = DataType.WIRE,
             startIndex = null,
             endIndex = null,
+            attribute = enableAttribute,
         )
 
         // Module Ports
@@ -64,8 +67,11 @@ data class ModuleIO(
     val type: DataType,
     val startIndex: Int?,
     val endIndex: Int?,
+    /** A Verilog attribute, like `max_fanout = 64`, emitted as `(* ... *)` before the port. */
+    val attribute: String? = null,
 ): VerilogSerialize {
     override fun verilogSerialize() = buildString {
+        attribute?.let { append("(* $it *) ") }
         append(direction.verilog)
         append(" ")
         append(type.verilog)

@@ -15,8 +15,11 @@ data class Declaration(
     val type: DataType,
     val startIndex: Int,
     val endIndex: Int,
+    /** A Verilog attribute, like `max_fanout = 64`, emitted as `(* ... *)` before the declaration. */
+    val attribute: String? = null,
 ): Statement() {
     override fun verilogSerialize() = buildString {
+        attribute?.let { append("(* $it *) ") }
         append(type.verilog)
         append(" [$startIndex:$endIndex] ")
         append(name)
