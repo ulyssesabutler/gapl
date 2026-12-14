@@ -1288,9 +1288,31 @@ cycles between items an implementation can accept.
 - *Open: a performance ceiling for `@ready_valid`.* There no contract is needed for correctness, but the two
   readings do differ: a ceiling ("reach II ≤ k or fail", stricter than HLS, which only warns) and a target ("use
   II = k to save area"). Undecided whether `@ready_valid` gets either.
-- *Syntax still open:* `@valid(4)`, `@valid(1 per 4)` (preferred so far, since it reads as a rate and extends to
-  windows), or a separate annotation; an unwritten spacing means 1. Not on the datatype: datatypes are layer 2
-  and compared by equality.
+
+**Decided 2026-12-14: `@valid(k)`, `@valid(*)`, and how a chosen spacing propagates.**
+
+- *Syntax.* `@valid(k)`: the compiler may cut the function's throughput to one item per k cycles and no further.
+  `@valid` alone means `@valid(1)`, which is also what "no promise from the producer" means: items may come every
+  cycle. Writing `@valid(1)` is allowed. Rejected: `@valid(1 per 4)` (a keyword for windows we have deferred), a
+  separate annotation, and the datatype (layer 2, compared by equality).
+- *`@valid(*)`: no limit.* The compiler picks the smallest k that meets the clock, and that k becomes the function's
+  requirement on its callers. A function without a loop picks 1, so `*` costs nothing where it is not needed.
+- *How a chosen k propagates*, like an inferred type:
+
+  | caller | what happens |
+  |---|---|
+  | `@ready_valid` | nothing to write: the island holds `ready` low for k − 1 cycles after each item |
+  | `@valid(k′)` | checked: k′ ≥ k, else an error naming the callee and its k |
+  | `@valid(*)` | its own k is the largest of what it needs and what its callees chose, and passes upward |
+  | the top level | the chosen k is a requirement on the environment |
+
+- *The top-level k is printed on every compile*, not only in the timing report, and `simengine` asserts it: with
+  `@valid(*)` at the top, a new clock or delay model silently changes what the environment must guarantee. A fixed
+  `@valid(k)` there is the safer habit.
+- *No whole-design mode.* A flag making every `@valid` mean `@valid(*)` was rejected: every function's requirement
+  would then be the compiler's choice, landing on the environment with nothing in the source to show it.
+- *Spending spare cycles on area applies only to an explicit k.* Under `@valid(*)` there are none, and the compiler
+  could otherwise slow a function down without limit; `*` always takes the smallest k that meets the clock.
 
 ---
 
