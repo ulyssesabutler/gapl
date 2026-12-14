@@ -1319,6 +1319,36 @@ cycles between items an implementation can accept.
 - *Spending spare cycles on area applies only to an explicit k.* Under `@valid(*)` there are none, and the compiler
   could otherwise slow a function down without limit; `*` always takes the smallest k that meets the clock.
 
+**Decided 2026-12-14: running independent streams at once is a multi-stream `map`, not an interleaved datatype.**
+Settled before 2d's loop path because C-slow shapes it: contexts are what the accumulator, `valid` delay lines and
+done bits must hold, and slowing a loop to one item per k cycles is C-slow with one context used.
+
+- *The need.* C-slow by c makes a stateful loop (a `fold`) serve c independent streams, one beat from each in turn.
+  Independence is already visible (`scan`, `fold` and `fold_with_last` restart every lifecycle; `standing_scan` does
+  not), but nothing grants permission to share one implementation among several streams, and nothing describes
+  input that arrives interleaved.
+- *Chosen: a combinator taking c channels and returning c, applying F to each independently* (name open). It
+  **means c independent copies of F**; C-slow is only how the compiler builds it, so there is no new semantics, the
+  type checks are F's own, and `simengine` simulates c instances (C-slow exists only after retiming). The compiler
+  picks C-slow, replication or a mix. Its implementation is 2d's context machinery plus a round-robin scheduler and a
+  per-lane output demux. Each lane gets a turn every c cycles, so under `@valid` its inputs need `@valid(c)` (by
+  the propagation rules above); under `@ready_valid` the scheduler holds a lane's `ready` low between its turns.
+- *It composes to cover the other cases.* Packets arriving one after another: a combinator handing lifecycles out
+  round-robin to c channels, the multi-stream `map`, an in-order collector (the split / merge duals under "Rate
+  contracts"). Input already interleaved: `deinterleave` into c channels, the map, `interleave`; these two are
+  cycle-based, so `@valid`-only, and next to a C-slowed F the compiler can fuse all three into one pipeline with no
+  buffers.
+- *Limitation.* GAPL has no vectors of channels, so c is fixed at the call site (`a, b, c, d => …(F) => w, x, y,
+  z`, as `zip` and generated joins already are); a function generic over c cannot declare c channel ports. Channel
+  vectors would be the fix, much smaller than an interleaved datatype.
+- *Rejected for now: `interleaved(c, D)`*, a datatype for c channels taking turns beat by beat. Roughly a 3c-sized
+  stage: every position-tracking combinator (stage trackers, `in_lifecycle`, coverage, runt checks) made lane-aware
+  or made to reject it, plus `simengine`, `simgen` and the harnesses. Worse, "beat j belongs to lane j mod c" is a
+  property of cycles: it survives retiming under `@valid`'s fixed latency, but under `@ready_valid` a `buffer`
+  holding a beat one cycle longer would move it to another lane. Fixing that needs a lane tag on every beat, which
+  is keyed state (CMS's per-flow counters), a separate and harder problem. Revisit if a real source of interleaved
+  data appears and `deinterleave` is not enough.
+
 ---
 
 ## 2. The three layers
