@@ -1243,6 +1243,32 @@ would drop beats.
 - *Still to settle:* how retiming's graph converters honour declared combinational paths, if anything
   protocol'd ever does get retimed.
 
+**Decided 2026-12-14: loops slower than the clock, and minimum spacing for `@valid`.**
+
+- *The problem.* Retiming keeps every cycle's register count, so a loop (a `scan`, `fold`, any state) cannot meet
+  a period below its iteration bound (`--timing-report` prints it; `timing-optimizations.md`). Meeting the period
+  means adding k − 1 registers to the loop and retiming them in, so one item per k cycles, and that changes
+  behaviour unless items are at least k cycles apart. Feed-forward islands are unaffected: retiming gives them
+  latency and they stay at an item per cycle.
+- *`@ready_valid`: no contract.* The island holds `ready` low for k − 1 cycles after each item, so the rate is
+  something the compiler produces and reports, as HLS reports an achieved II.
+- *`@valid`: minimum spacing, nothing more.* `@valid` cannot refuse an item, so a `@valid` loop with II k needs its
+  input to promise **at most one item per k cycles** (Filament's event delay). It is an assumption on a `@valid`
+  input, checked against the producer's guarantee at each connection and asserted by `simengine` at the top
+  level. Without one, a `@valid` loop whose iteration bound exceeds the target period is a **compile error**,
+  naming the loop, its bound and the ways out (make it `@ready_valid`, restructure the step, lower the clock,
+  declare a spacing). Syntax not settled.
+- *Why spacing is enough.* No combinator allowed under `@valid` emits more items than it takes: `drop_front`,
+  `splice`, `trim_last`, `concat` and scattering `regroup` already require `@ready_valid` (`NodeBuilder`), and
+  `fold` and gathering `regroup` only widen the spacing. **That stays a rule**: an item-creating combinator is
+  `@ready_valid`-only, since under `@valid` it would turn a spaced input into a burst.
+- *Rejected for now:* windows, token buckets and general arrival curves (bounds that allow bursts), and separate
+  per-beat and per-lifecycle bounds. They earn their keep only with bursts under `@valid`; network calculus would
+  then size a buffer that provably never overflows. Not to be confused with "Rate contracts" (§6), which relate
+  item *counts* per lifecycle, not time.
+- *Proposed order, not decided:* the `@ready_valid` path first (it is what the NetFPGA applications need), spacing
+  as a follow-on.
+
 ---
 
 ## 2. The three layers
