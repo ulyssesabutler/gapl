@@ -1285,9 +1285,14 @@ cycles between items an implementation can accept.
   the smallest II that meets the clock**, the closest to today's behaviour.
 - *The bound says nothing about latency.* Retiming adds pipeline depth freely; a latency bound, if a design ever
   needs one, is a separate thing.
-- *Open: a performance ceiling for `@ready_valid`.* There no contract is needed for correctness, but the two
-  readings do differ: a ceiling ("reach II ≤ k or fail", stricter than HLS, which only warns) and a target ("use
-  II = k to save area"). Undecided whether `@ready_valid` gets either.
+- *`@ready_valid` takes no number (decided 2026-12-14; revisit if needed).* No contract is needed for correctness,
+  and the compiler chooses the rate freely, as HLS does. A ceiling ("reach II ≤ k or fail") would be a performance
+  assertion, useful exactly where `@valid(k)` is unavailable: functions with joins, buffers, item-creating
+  combinators or several inputs, such as `md5-stream`, which at 5 ns would silently compile to about one beat in
+  230. Not added, because line rate is a whole-kernel requirement (the top-level rate printed on every compile, or
+  later a flag such as `--max-interval k`, covers it), and below the top level a `@ready_valid` function's
+  throughput is data-dependent, so only per-loop II is checkable. The area-target reading ("use II = k") has no
+  use yet.
 
 **Decided 2026-12-14: `@valid(k)`, `@valid(*)`, and how a chosen spacing propagates.**
 
