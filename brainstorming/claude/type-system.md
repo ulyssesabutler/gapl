@@ -1327,12 +1327,20 @@ done bits must hold, and slowing a loop to one item per k cycles is C-slow with 
   Independence is already visible (`scan`, `fold` and `fold_with_last` restart every lifecycle; `standing_scan` does
   not), but nothing grants permission to share one implementation among several streams, and nothing describes
   input that arrives interleaved.
-- *Chosen: a combinator taking c channels and returning c, applying F to each independently* (name open). It
+- *Chosen: `map_channels`, taking c channels and returning c, applying F to each independently.* The `map` family
+  by what it maps over (`map` beats, `map_lifecycles` lifecycles, `map_stages` stages); `share`, `parallel` and
+  `replicate` (a stdlib name) rejected. It
   **means c independent copies of F**; C-slow is only how the compiler builds it, so there is no new semantics, the
   type checks are F's own, and `simengine` simulates c instances (C-slow exists only after retiming). The compiler
   picks C-slow, replication or a mix. Its implementation is 2d's context machinery plus a round-robin scheduler and a
-  per-lane output demux. Each lane gets a turn every c cycles, so under `@valid` its inputs need `@valid(c)` (by
-  the propagation rules above); under `@ready_valid` the scheduler holds a lane's `ready` low between its turns.
+  per-lane output demux.
+- *Lanes and slots.* If F's loop needs k registers to meet the clock, the loop gets max(c, k) slots. With c < k,
+  k − c slots per round are idle (correct, since an empty slot is a lane with nothing on its turn); with c ≥ k every
+  slot is used and the loop carries more registers than timing needs. So each lane's turn comes every **max(c, k)**
+  cycles: under `@valid` its inputs need `@valid(max(c, k))`, which `@valid(*)` infers and an explicit smaller k′
+  fails; under `@ready_valid` the scheduler holds a lane's `ready` low between its turns. Idle slots are nearly free
+  throughput (the loop's registers exist either way; raising c costs only per-lane state), so the compiler reports
+  them ("3 lanes leave 2 of 5 slots idle"), without an error.
 - *It composes to cover the other cases.* Packets arriving one after another: a combinator handing lifecycles out
   round-robin to c channels, the multi-stream `map`, an in-order collector (the split / merge duals under "Rate
   contracts"). Input already interleaved: `deinterleave` into c channels, the map, `interleave`; these two are
