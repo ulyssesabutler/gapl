@@ -1269,6 +1269,29 @@ would drop beats.
 - *Proposed order, not decided:* the `@ready_valid` path first (it is what the NetFPGA applications need), spacing
   as a follow-on.
 
+**Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
+built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the
+cycles between items an implementation can accept.
+
+- *One contract, two sides.* A spacing of k means the implementation may take **up to** k cycles per item
+  (II ≤ k), and the caller must keep items at least k cycles apart. They are one statement: a slower
+  implementation is legal only because the producer promises not to send faster, and `@valid` cannot refuse.
+- *"Exactly k" was considered and is not a separate meaning.* Under `@valid` it is unobservable: inputs never
+  come faster than k, and each output follows its input by a fixed latency, so output timing depends on input
+  timing, not on II. An II-2 and an II-4 implementation fed every 4 cycles produce identical outputs.
+- *Using the slack is a separate setting.* When the clock needs II 2 and the bound allows 4, the compiler may
+  take II 2 (margin) or spend the spare cycles on area (folding, sharing, narrower datapaths). That is an
+  optimisation goal, not a contract: a compiler flag for now, perhaps a per-function annotation later. **Default:
+  the smallest II that meets the clock**, the closest to today's behaviour.
+- *The bound says nothing about latency.* Retiming adds pipeline depth freely; a latency bound, if a design ever
+  needs one, is a separate thing.
+- *Open: a performance ceiling for `@ready_valid`.* There no contract is needed for correctness, but the two
+  readings do differ: a ceiling ("reach II ≤ k or fail", stricter than HLS, which only warns) and a target ("use
+  II = k to save area"). Undecided whether `@ready_valid` gets either.
+- *Syntax still open:* `@valid(4)`, `@valid(1 per 4)` (preferred so far, since it reads as a rate and extends to
+  windows), or a separate annotation; an unwritten spacing means 1. Not on the datatype: datatypes are layer 2
+  and compared by equality.
+
 ---
 
 ## 2. The three layers
