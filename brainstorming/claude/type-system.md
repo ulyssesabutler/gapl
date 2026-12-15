@@ -1427,6 +1427,53 @@ netlist port (as 3c.3's), so `simengine` needs nothing new. Findings:
   simulation tests; coercion C unspaced fails the Verilator harness.
 - *Not built:* spending spare cycles on area, a generic k, stage combinators, `map_channels` (step 4).
 
+**2d measured on the netfpga apps (2026-12-15).** Steps 1-3 on the nine protocol'd `netfpga/src/layer2-*` apps,
+`--retime netfpga/delay.yaml` at 10 ns (and 5 ns), before step 4. Model numbers and `simengine` only - no Vivado.
+
+| app | kind | latency / II at 10 ns | register bits, unretimed → retimed |
+|---|---|---|---|
+| layer2-md5 | feed-forward | latency 168 | 0 → 255,664 |
+| layer2-aes | feed-forward | latency 28 | 0 → 83,384 |
+| layer2-crc32 | feed-forward | latency 144 | 0 → 67,607 |
+| layer2-aes-ctr | loop (scan) | II 30 | 132 → 101,202 |
+| layer2-regex | loop | II 52 | 7 → 8,749 |
+| layer2-bloom-filter / -cms | loop (scan) | II 165 | 259 → 732,213 / 907,904 |
+| layer2-md5-stream-simple | loop (fold) | II 169 | 450 → 534,299 |
+| layer2-md5-stream | loop (fold_with_last) | II 169 | not simulated |
+
+- *Behaviour holds.* Every app compiles (no spacing error, no warning). Eight were run retimed against unretimed in
+  `simengine` on their `test.properties` packets plus random ones, with random input gaps and output back-pressure:
+  identical output beats. `layer2-md5-stream` was stopped after hours; its one new feature, a pipelined
+  `fold_with_last`, is now in `IslandRetimingTest`'s step-2 and step-3 designs instead.
+- *A bug, fixed.* The pipelined accumulator control tested "pipeline empty" as an OR over all L stage valids, built
+  as a chain: 661 model-ns in front of `ready` for bloom's L = 164, around a step pipelined to 10. Coercion C's gap
+  (step 3) had the same shape. One item is in flight either way, so each is now one `busy` register (control
+  paths 36-40).
+- *The delay model dominates everything above.* It sums per-operator register-to-register measurements (`todo.md`);
+  on these kernels that over-counts by **7-10×**: AES 243 model-ns against 23 ns on the board, MD5 1541 against a
+  213 ns clock (the board's slowest, so the true figure is lower still). Every latency, II and register count in the
+  table is that much too large. Fixing the model (a combinational delay per operator plus one register overhead per
+  path, which needs the Vivado probe rerun) comes before any of these numbers mean anything absolute.
+- *Feed-forward kernels gain as intended*: one beat per cycle at the target clock, where unretimed MD5 takes one per
+  213 ns. *Loops cannot*: II ≈ the loop's delay / period + 1, so per beat a retimed loop is no faster than the
+  unretimed one at its slow clock (MD5-stream: 169 × 10 ns, with an accurate model about 22-25 × 10 ns, against
+  213 ns) - what retiming buys a loop is running in the system clock domain, not throughput. Throughput needs more
+  chains in flight: `map_channels` (step 4) or the loop transforms.
+- *Option (b), retiming the whole loop, is not worth building*: with II = L + 1 and L ≈ D / P it saves at most one
+  cycle per item - under 1% for MD5-stream.
+- *Cost.* Pipelining wide state deep is expensive (bloom/CMS carry their whole filter or sketch through 164 stages);
+  even at the corrected depth that is ~100k bits. Loops do not need a deep pipeline at all to reach their II - one
+  item is in flight - so folding the step (step 2's "spend spare cycles on area") would cut this, if it is ever
+  needed.
+- *What is still over 10 ns in the model:* the `ready` path into a top-level control (24: six 1-bit gates at 4 each,
+  a model artefact like the control's 36-40 - in LUTs these are two or three levels); and every stalled pipeline at
+  11, the hold mux added after retiming targeted 10. Vivado should map `enable ? next : current` onto the
+  flip-flop's clock enable, making that mux free; if it does not, stalled modules should be retimed against the
+  period minus the mux.
+- *Tooling limits found.* `--timing-report` runs out of memory on retimed `layer2-md5-stream` (`TimingAnalysis`'s loop
+  search on 168-stage pipelines). `simengine` is 50-130× slower on the retimed netlists (13-102 minutes an app), so
+  this check is not a regular test.
+
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the
 cycles between items an implementation can accept.

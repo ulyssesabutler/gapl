@@ -178,6 +178,14 @@ class IslandRetimingTest {
             u, a => bitwise_xor(16) => o;
         }
 
+        // fold_with_last's step: the last beat of a packet mixes differently.
+        function deep_mix_last() b: last(word), a: word => o: word {
+            b.value, a => add(16) => declare t: word;
+            t, b.value => add(16) => declare u: word;
+            b.last, t, u => if_else(word) => declare w: word;
+            w, a => bitwise_xor(16) => o;
+        }
+
         function deep_total() b: word, s: word => o: word, next: word {
             b, s => add(16) => declare t: word;
             t, s => add(16) => next;
@@ -206,10 +214,11 @@ class IslandRetimingTest {
             c, zero()@valid => fold(word, word, deep_mix_valid()) => o;
         }
 
-        @ready_valid function test() i: stream(word), j: infinite(word), k: infinite(stream(word)) => sums: stream(word), check: word, totals: infinite(word), packets: infinite(word) {
-            i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
+        @ready_valid function test() i: stream(word), j: infinite(word), k: infinite(stream(word)) => sums: stream(word), check: word, ends: word, totals: infinite(word), packets: infinite(word) {
+            i => fork_eager(stream(word), 3) => declare a: stream(word), declare b: stream(word), declare c: stream(word);
             a, zero()@ready_valid => scan(word, word, word, deep_sum()) => sums, discard(word);
             b, zero()@ready_valid => fold(word, word, deep_mix()) => check;
+            c, zero()@ready_valid => fold_with_last(word, word, deep_mix_last()) => ends;
             j, zero()@ready_valid => standing_scan(word, word, word, deep_total()) => totals;
             k => map_lifecycles(infinite(stream(word)), per_packet()@ready_valid) => packets;
         }
@@ -219,7 +228,7 @@ class IslandRetimingTest {
     fun `a @ready_valid loop takes one item per latency + 1 cycles, its state stored as each leaves`() {
         val modules = PassEquivalence.transformed(loopsDesign, retimed(5))
         val loops = controls(listOf(module(modules, "test"))).filterIsInstance<IslandControlFunction>().filter { it.accumulator }
-        assertEquals(listOf(1, 2, 3), loops.map { it.depth }.filter { it > 0 }.sorted())
+        assertEquals(listOf(1, 2, 2, 3), loops.map { it.depth }.filter { it > 0 }.sorted())
         assertTrue(equivalent(loopsDesign, retimed(5), varied = true) >= 3)
     }
 
@@ -255,6 +264,14 @@ class IslandRetimingTest {
             u, a => bitwise_xor(16) => o;
         }
 
+        // fold_with_last's step: the last beat of a packet mixes differently.
+        function deep_mix_last() b: last(word), a: word => o: word {
+            b.value, a => add(16) => declare t: word;
+            t, b.value => add(16) => declare u: word;
+            b.last, t, u => if_else(word) => declare w: word;
+            w, a => bitwise_xor(16) => o;
+        }
+
         function deep_total() b: word, s: word => o: word, next: word {
             b, s => add(16) => declare t: word;
             t, s => add(16) => next;
@@ -282,6 +299,10 @@ class IslandRetimingTest {
             i, zero()@valid => fold(word, word, deep_mix_valid()) => o;
         }
 
+        @valid(4) function spaced_fold_last() i: stream(word) => o: word {
+            i, zero()@valid => fold_with_last(word, word, deep_mix_last()) => o;
+        }
+
         // The compiler's choice: one item per 4 cycles.
         @valid(*) function free_scan() i: stream(word) => o: stream(word) {
             i, zero()@valid => scan(word, word, word, deep_sum()) => o, discard(word);
@@ -300,8 +321,9 @@ class IslandRetimingTest {
 
     private val validSpacedDesign = spacedFunctions + """
 
-        @valid(4) function test() i: stream(word) => o: word {
+        @valid(4) function test() i: stream(word) => o: word, p: word {
             i => spaced_fold() => o;
+            i => spaced_fold_last() => p;
         }
     """.trimIndent()
 
@@ -318,6 +340,8 @@ class IslandRetimingTest {
         val modules = PassEquivalence.transformed(validSpacedDesign, retimed(5))
         val loop = controls(listOf(module(modules, "spaced_fold"))).filterIsInstance<ValidDelayFunction>().single { it.accumulator }
         assertEquals(2, loop.depth)
+        val withLast = controls(listOf(module(modules, "spaced_fold_last"))).filterIsInstance<ValidDelayFunction>().single { it.accumulator }
+        assertEquals(2, withLast.depth)
         assertTrue(equivalent(validSpacedDesign, retimed(5), varied = true) >= 2)
         assertEquals(listOf("test is @valid(4): its inputs must be at least 4 cycles apart"), Compiler.topLevelSpacings(modules).filter { it.startsWith("test") })
     }
@@ -357,7 +381,7 @@ class IslandRetimingTest {
         assertTrue("the loop over deep_mix_valid in spaced_fold takes 3 cycles per item" in loop.message!!, loop.message)
         assertTrue("@ready_valid" in loop.message!! && "@valid(3)" in loop.message!!, loop.message)
 
-        val callee = validSpacedDesign.replace("@valid(4) function test() i: stream(word) => o: word {\n    i => spaced_fold() => o;",
+        val callee = validSpacedDesign.replace("@valid(4) function test() i: stream(word) => o: word, p: word {\n    i => spaced_fold() => o;\n    i => spaced_fold_last() => p;",
             "@valid(2) function test() i: stream(word) => o: stream(word) {\n    i => outer() => o;")
         val chosen = assertFailsWith<SpacingException> { PassEquivalence.transformed(callee, retimed(5)) }
         assertTrue("test is @valid(2) but calls outer, which is @valid(*) and chose 4" in chosen.message!!, chosen.message)

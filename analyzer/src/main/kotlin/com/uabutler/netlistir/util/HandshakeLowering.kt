@@ -133,9 +133,12 @@ object HandshakeLowering {
         val enable = gates.and(settled)
         val store = gates.and(listOf(headValid, enable))
 
-        // One item at a time: it enters only into an empty pipeline.
-        val empty = gates.not(gates.or(stages.map { it.second[0] }))
-        val fire = gates.and(listOf(allValid, empty))
+        // One item at a time: it enters only into an empty pipeline. With at most one valid stage, "empty" is one
+        // register - set as the item enters, cleared as it leaves the head - not an OR over every stage, which would
+        // put a depth-long chain in front of the inputs' ready.
+        val (busyNext, busy) = gates.register()
+        val fire = gates.and(listOf(allValid, gates.not(busy)))
+        gates.drive(busyNext, gates.or(listOf(fire, gates.and(listOf(busy, gates.not(store))))))
         val entering = listOf(fire) + producedIn + lastsIn + accumulatorLastIn
         stages.forEachIndexed { k, (next, current) ->
             val previous = if (k == 0) entering else stages[k - 1].second
@@ -173,12 +176,19 @@ object HandshakeLowering {
         doneRegisters.forEachIndexed { o, (next, _) ->
             gates.drive(next, gates.and(listOf(gates.not(enable), gates.or(listOf(done[o], taken[o])))))
         }
-        // Spaced (2d step 3): which of the last spacing - 1 enabled cycles took an item; none may have.
+        // Spaced (2d step 3): which of the last spacing - 1 enabled cycles took an item; none may have. Items are that
+        // far apart, so at most one bit of the chain is set: `busy` (one register, set by a take, cleared as the bit
+        // shifts out) says so without an OR over the chain.
         val recent = List(function.spacing - 1) { gates.register() }
-        val clear = recent.takeIf { it.isNotEmpty() }?.let { gates.not(gates.or(it.map { r -> r.second })) }
+        val busy = recent.takeIf { it.isNotEmpty() }?.let { gates.register() }
+        val clear = busy?.let { gates.not(it.second) }
         val inReady = gates.and(listOfNotNull(allValid, enable, clear))
         recent.forEachIndexed { i, (next, current) ->
             gates.drive(next, gates.mux(enable, current, if (i == 0) inReady else recent[i - 1].second))
+        }
+        busy?.let { (next, current) ->
+            val leaving = gates.and(listOf(current, gates.not(recent.last().second)))
+            gates.drive(next, gates.mux(enable, current, gates.or(listOf(inReady, leaving))))
         }
         val calleeValid = clear?.let { inValid.map { valid -> gates.and(listOf(valid, it)) } }.orEmpty()
         return List(function.inputCount) { inReady } + outValid + lasts + enable + calleeValid
