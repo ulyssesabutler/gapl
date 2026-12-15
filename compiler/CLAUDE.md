@@ -216,20 +216,23 @@ runnable `gapl` binary at `compiler/build/install/gapl/bin/gapl` without buildin
   itself would add latency at its boundary and break the handshake, so `Compiler.checkIslandRetiming` switches the
   pipeline when any module has `$$` handshake ports: `Flattener` runs with `keepProtocolBoundaries` (protocol'd
   modules keep their calls; every `@pure` module is flattened as `all` would), and `IslandRetimer` replaces
-  `Retimer`. That retimes each `@pure` module whose every call is a feed-forward island on its own
+  `Retimer`. That retimes each `@pure` module whose every call is an island over a call on its own
   (`Retimer.retimeModule`, monolithic: inputs share one lag, outputs another, so it gains one latency L on every
   path, read back by `IslandRetimer.latency`) and gives the island's control depth L: a `ValidDelayFunction` delays
-  `valid` and the `last` flags; an `IslandControlFunction` (coercion B) holds an L-stage pipeline and an `enable`
-  that stalls the island as a whole, wired to an `island$$enable` port added to the callee, on which every one of
-  its registers holds (`next = enable ? in : current`; tied high at `@valid` call sites). Left combinational:
-  accumulator steps (2d step 2), stage instantiations, and anything inside a coercion-C callee (a `@valid` function
-  under `@ready_valid`, whose control assumes a same-cycle answer). Protocol'd modules are never retimed; a `@pure`
-  root retimes as before. Refused: hierarchical solvers / `--flatten` other than `all`. Designs without a protocol
-  take the old path. `Retimer.registersOffVirtualEdges` moves registers a solver leaves on a virtual IO edge (a
-  multi-output module whose outputs sit at different depths) onto the real edges beside it; it is a no-op wherever
-  `toModule` used to accept the graph. `IslandRetimingTest` checks behaviour latency-insensitively (each design run
-  alone with random gaps and back-pressure, then each output's items compared); `../verilator-test/tests/valid-retiming`
-  and `ready-valid-retiming` do the same in hardware.
+  `valid` and the `last` flags; an `IslandControlFunction` holds an L-stage pipeline and an `enable` that stalls the
+  island as a whole - for an accumulator's step (a loop) taking one item per L + 1 cycles and raising `store` as each
+  leaves. A stalled callee gets an `island$$enable` port on which every one of its registers holds
+  (`next = enable ? in : current`). Coercion C (a `@valid` callee under `@ready_valid`) pipelines inside the callee:
+  its control (depth 1) advances the callee on `enable`, and every `@valid` function beneath it holding a pipeline
+  gets an `island$$enable` and `held` delay lines. Each call to a module given an enable drives it from its island's
+  control, else the caller's own enable, else high. Left combinational, with a warning when one misses a target
+  clock: `@valid` loops' steps (2d step 3), stage instantiations, combinators' function arguments (`trim_last`'s
+  predicate). Protocol'd modules are never retimed; a `@pure` root retimes as before. Refused: hierarchical solvers /
+  `--flatten` other than `all`. Designs without a protocol take the old path. `Retimer.registersOffVirtualEdges` moves
+  registers a solver leaves on a virtual IO edge (a multi-output module whose outputs sit at different depths) onto
+  the real edges beside it; it is a no-op wherever `toModule` used to accept the graph. `IslandRetimingTest` checks
+  behaviour latency-insensitively (each design run alone with random gaps and back-pressure, then each output's items
+  compared); `../verilator-test/tests/{valid,ready-valid}-retiming` and `ready-valid-loops` do the same in hardware.
 - **Hierarchical retiming has hard cross-flag constraints, driven implicitly by `--flatten`, not
   obviously by anything `--retime`-related.** Any `--flatten` mode other than `all` forces
   `Retimer.Mode.HIERARCHICAL`, which requires `--retiming-solver`/`--retiming-min-clock-period-solver`

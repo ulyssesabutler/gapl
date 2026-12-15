@@ -1,0 +1,56 @@
+// Stage 2d, step 2: loops under @ready_valid, and coercion C over a pipelined @valid callee. With an add costing 5
+// and a period of 5 (retimed/), each accumulator's step is pipelined and its loop takes one item per latency + 1
+// cycles: deep_sum 4, deep_mix 3, deep_total 2. per_packet's map over chain is pipelined inside the @valid callee,
+// held by the coercion's enable; its fold's step (deep_mix_valid) is a @valid loop, left combinational.
+interface word wire[16]
+
+// A deep running sum: three dependent adds per beat.
+function deep_sum() b: last(word), s: word => o: word, next: word {
+    b.value, s => add(16) => declare t: word;
+    t, b.value => add(16) => declare u: word;
+    u, s => add(16) => declare v: word;
+    v => next;
+    b.last, v, u => if_else(word) => o;
+}
+
+function deep_mix() b: word, a: word => o: word {
+    b, a => add(16) => declare t: word;
+    t, a => add(16) => declare u: word;
+    u, b => bitwise_xor(16) => o;
+}
+
+function deep_total() b: word, s: word => o: word, next: word {
+    b, s => add(16) => declare t: word;
+    t, s => add(16) => next;
+    t => o;
+}
+
+function deep_mix_valid() b: word, a: word => o: word {
+    b, a => add(16) => declare t: word;
+    t, a => add(16) => declare u: word;
+    u, b => bitwise_xor(16) => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+function chain() i: word => o: word {
+    i, i => add(16) => declare a: word;
+    a, i => add(16) => declare b: word;
+    b, a => bitwise_xor(16) => o;
+}
+
+// Coercion C over a @valid callee holding a pipelined island and a (combinational) fold.
+@valid function per_packet() i: stream(word) => o: word {
+    i => map(stream(word), word, chain()) => declare c: stream(word);
+    c, zero()@valid => fold(word, word, deep_mix_valid()) => o;
+}
+
+@ready_valid function test() i: stream(word), j: infinite(word), k: infinite(stream(word)) => sums: stream(word), check: word, totals: infinite(word), packets: infinite(word) {
+    i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
+    a, zero()@ready_valid => scan(word, word, word, deep_sum()) => sums, discard(word);
+    b, zero()@ready_valid => fold(word, word, deep_mix()) => check;
+    j, zero()@ready_valid => standing_scan(word, word, word, deep_total()) => totals;
+    k => map_lifecycles(infinite(stream(word)), per_packet()@ready_valid) => packets;
+}

@@ -351,18 +351,3 @@ class StreamDiagnosticsTest {
         """.trimIndent())
     }
 }
-
-
-// Island control carries `last` flags beside `valid`: a `@valid` island's delay (output i > 0 from input i) and a
-// `@ready_valid` island's control (its last_out_k from last_in_k). Unretimed they are relays for them. Returns the
-// input a relayed output comes from, or null.
-private fun lastRelaySource(node: com.uabutler.netlistir.netlist.Node, source: com.uabutler.netlistir.netlist.OutputWire): com.uabutler.netlistir.netlist.InputWire? {
-    if (node !is com.uabutler.netlistir.netlist.PredefinedFunctionNode) return null
-    val index = node.outputWires().indexOf(source)
-    return when (val function = node.predefinedFunction) {
-        is com.uabutler.netlistir.util.ValidDelayFunction -> if (index > 0) node.inputWires()[index] else null
-        is com.uabutler.netlistir.util.IslandControlFunction ->
-            (0 until function.lastCount).firstOrNull { function.lastOut(it) == index }?.let { node.inputWires()[function.lastIn(it)] }
-        else -> null
-    }
-}

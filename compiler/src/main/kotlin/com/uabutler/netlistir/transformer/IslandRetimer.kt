@@ -22,24 +22,29 @@ import com.uabutler.util.Logger
 import java.math.BigInteger
 
 /**
- * Stage 2d, step 1 (type-system.md, "The 2d plan" and "Build order"): retiming for designs using a protocol, run
- * after [Flattener] has kept protocol'd modules' calls ([Flattener.keepProtocolBoundaries]).
+ * Stage 2d, steps 1 and 2 (type-system.md, "The 2d plan" and "Build order"): retiming for designs using a protocol,
+ * run after [Flattener] has kept protocol'd modules' calls ([Flattener.keepProtocolBoundaries]).
  *
- * A feed-forward island's datapath is a call to a register-free `@pure` module. Retimed alone by [retimer] (the
- * monolithic retimer, whose virtual IO nodes give every input one lag and every output another), that module gains
- * one latency L on every input-to-output path, and the island's control takes depth L:
+ * An island over a call has a register-free `@pure` callee. Retimed alone by [retimer] (the monolithic retimer,
+ * whose virtual IO nodes give every input one lag and every output another), that module gains one latency L on
+ * every input-to-output path, and the island's control takes depth L:
  *
  * - under `@valid`, its [ValidDelayFunction] delays `valid` and `last` by L;
  * - under `@ready_valid` (coercion B), its [IslandControlFunction] holds an L-stage `valid` pipeline and an
- *   `enable` that stalls the island as a whole: the callee gets an `island$$enable` port, wired from that
- *   `enable` (and tied high at `@valid` call sites), and each of its registers holds its value while it is low.
+ *   `enable` that stalls the island as a whole;
+ * - an accumulator's step under `@ready_valid` (step 2) is a loop closed by the accumulator's register, so its
+ *   control takes one item per L + 1 cycles and stores the state as each leaves;
+ * - coercion C (a `@valid` callee under `@ready_valid`, step 2) pipelines inside the callee, so its control's
+ *   `enable` holds the callee - every `valid` delay line, pipelined island and `@valid` callee beneath it.
  *
- * Only a module every one of whose calls is such an island is retimed: an accumulator's step sits on a loop, and
- * a stage combinator's instantiations would collide if their latencies differed - both are left combinational
- * (step 2 and later). Nor is anything called inside a `@valid` callee of a `@ready_valid` island (coercion C):
- * that control assumes its callee answers in the same cycle, and stalls nothing inside it. Protocol'd modules
- * themselves are never retimed. A `@pure` root (a `@pure` function nothing protocol'd calls) is retimed as
- * monolithic retiming always has.
+ * A pipelined callee that must stall gets an `island$$enable` port, on which each of its registers holds; so does a
+ * `@valid` function beneath coercion C that holds a pipeline and has none yet. Every call to such a module drives
+ * it: from the island's control, else from the caller's own `island$$enable`, else high.
+ *
+ * Only a module every one of whose calls is an island is retimed; a stage combinator's instantiations would collide
+ * if their latencies differed, and an accumulator's step under `@valid` waits for spacing (step 3) - both are left
+ * combinational, with a warning if they miss a target clock. Protocol'd modules themselves are never retimed. A
+ * `@pure` root (a `@pure` function nothing protocol'd calls) is retimed as monolithic retiming always has.
  */
 class IslandRetimer(private val retimer: Retimer) : Transformer {
 
@@ -49,9 +54,9 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
         val protocolModules = modules.filter(::isProtocolModule)
         val underCoercionC = underCoercionC(protocolModules, byInvocation)
 
-        // Every call a protocol'd module makes, and those an island's control names - outside coercion C.
+        // Every call a protocol'd module makes, and those an island's control names.
         val calls = protocolModules.flatMap { module -> module.getBodyNodes().filterIsInstance<ModuleInvocationNode>() }
-        val islandCalls = protocolModules.filter { it.invocation !in underCoercionC }.flatMap { module ->
+        val islandCalls = protocolModules.flatMap { module ->
             val names = controls(module).mapNotNull { it.island }.toSet()
             module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().filter { it.name() in names }
         }.toSet()
@@ -69,41 +74,111 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
                     Logger.info { "Island ${module.invocation.gaplFunctionName}: latency $latency" }
                 }
                 else -> module.also {
-                    Logger.info { "Not retimed: ${module.invocation.gaplFunctionName} is not only a feed-forward island (a loop's step, a stage, inside coercion C, ...)" }
+                    Logger.info { "Not retimed: ${module.invocation.gaplFunctionName} is not only an island over a call (a @valid loop's step, a stage, a predicate, ...)" }
+                    warnIfTooSlow(it)
                 }
             }
         }
         val retimedByInvocation = retimed.associateBy { it.invocation }
-
-        // A pipelined callee of a @ready_valid island stalls with it.
-        val stalled = protocolModules.flatMap { module ->
-            val callees = module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().associate { it.name() to it.invocation }
-            controls(module).filterIsInstance<IslandControlFunction>().mapNotNull { it.island?.let(callees::getValue) }
-        }.filter { (latencies[it] ?: 0) > 0 }.toSet()
-        stalled.forEach { addIslandEnable(retimedByInvocation.getValue(it)) }
+        val pipelined = latencies.filterValues { it > 0 }.keys
 
         // Each island's control takes its callee's latency.
         protocolModules.forEach { module ->
             val callNodes = module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().associateBy { it.name() }
             module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>().forEach { node ->
                 val function = node.predefinedFunction
-                val island = function.island ?: return@forEach
-                val call = callNodes.getValue(island)
-                val latency = latencies[call.invocation] ?: return@forEach
-                val control = when (function) {
-                    is ValidDelayFunction -> if (latency == function.depth) node else replaceFunction(module, node, function.copy(depth = latency))
-                    is IslandControlFunction -> if (latency == function.depth) node else replaceFunction(module, node, function.copy(depth = latency))
-                    else -> error("unreachable")
-                }
-                if (call.invocation in stalled) {
-                    val enableSink = addEnableInput(module, call)
-                    val enable = (control.predefinedFunction as? IslandControlFunction)?.let { control.outputWires()[it.enable] }
-                        ?: constantOne(module, "${call.name()}\$enable")    // a @valid island never stalls
-                    module.connect(enableSink, enable)
+                val latency = function.island?.let { latencies[callNodes.getValue(it).invocation] } ?: return@forEach
+                if (latency == 0) return@forEach
+                when (function) {
+                    is ValidDelayFunction -> replaceFunction(module, node, function.copy(depth = latency))
+                    is IslandControlFunction -> {
+                        replaceFunction(module, node, function.copy(depth = latency))
+                        if (function.accumulator) {
+                            Logger.info { "Loop over ${callNodes.getValue(function.island!!).invocation.gaplFunctionName} in ${module.invocation.gaplFunctionName}: one item per ${latency + 1} cycles" }
+                        }
+                    }
+                    else -> {}
                 }
             }
         }
+
+        // Beneath coercion C, the @valid functions holding a pipeline - a delayed valid, a pipelined callee, or a
+        // callee that does - must hold it while the island stalls.
+        val held = mutableSetOf<Module.Invocation>()
+        do {
+            val before = held.size
+            protocolModules.filter { it.invocation in underCoercionC && it.invocation !in held }.forEach { module ->
+                val delays = module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>().any { (it.predefinedFunction as? ValidDelayFunction)?.depth?.let { d -> d > 0 } == true }
+                val callees = module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().map { it.invocation }
+                if (delays || callees.any { it in pipelined || it in held }) held += module.invocation
+            }
+        } while (held.size != before)
+
+        // Who needs an island$$enable: pipelined callees of a stalling control or of a held function, and held
+        // functions. Added where missing; a stateful @valid function has one already.
+        val needsEnable = mutableSetOf<Module.Invocation>()
+        protocolModules.forEach { module ->
+            val stalling = controls(module).filterIsInstance<IslandControlFunction>().mapNotNull { it.island }.toSet()
+            module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().forEach { call ->
+                if (call.invocation in pipelined && (call.name() in stalling || module.invocation in held)) needsEnable += call.invocation
+            }
+        }
+        needsEnable += held
+        val added = needsEnable.filter { invocation ->
+            val module = retimedByInvocation.getValue(invocation)
+            if (module.getInputNodes().any { it.name() == HandshakePorts.ENABLE }) return@filter false
+            if (invocation in pipelined) addIslandEnable(module) else addEnableInputNode(module)
+            true
+        }.toSet()
+
+        // Held functions' valid delay lines shift only on their island$$enable.
+        held.forEach { invocation ->
+            val module = retimedByInvocation.getValue(invocation) as MutableModule
+            val enable = module.getInputNode(HandshakePorts.ENABLE).outputWires().single()
+            module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>().forEach { node ->
+                val function = node.predefinedFunction as? ValidDelayFunction ?: return@forEach
+                if (function.depth == 0) return@forEach
+                val replacement = replaceFunction(module, node, function.copy(held = true))
+                module.connect(replacement.inputWires().last(), enable)
+            }
+        }
+
+        // Wire every call to a module given an island$$enable, and point coercion C's at its control.
+        protocolModules.forEach { module ->
+            val ownEnable = module.getInputNodes().singleOrNull { it.name() == HandshakePorts.ENABLE }?.outputWires()?.single()
+            val controlNodes = module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>()
+                .filter { (it.predefinedFunction as? IslandControlFunction)?.island != null }
+            module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().forEach { call ->
+                if (call.invocation !in needsEnable) return@forEach
+                var control = controlNodes.singleOrNull { (it.predefinedFunction as IslandControlFunction).island == call.name() }
+                val function = control?.predefinedFunction as IslandControlFunction?
+                // Coercion C over a held callee: its control now advances the callee on enable.
+                if (control != null && function!!.pipelinedCallee && function.depth == 0) {
+                    control = replaceFunction(module, control, function.copy(depth = 1))
+                }
+                val enableSink = if (call.invocation in added) addEnableInput(module, call)
+                    else call.inputWireVectorGroups.single { it.identifier == HandshakePorts.ENABLE }.wires().single() as InputWire
+                module.getConnectionForInputWireOrNull(enableSink)?.let { module.disconnect(enableSink) }
+                val source = control?.let { it.outputWires()[(it.predefinedFunction as IslandControlFunction).enable] }
+                    ?: ownEnable
+                    ?: constantOne(module, "${call.name()}\$enable")
+                module.connect(enableSink, source)
+            }
+        }
         return retimed
+    }
+
+    /** Warns when a module left unretimed cannot meet the target clock on its own. */
+    private fun warnIfTooSlow(module: MutableModule) {
+        val period = retimer.targetClockPeriod ?: return
+        val delay = retimer.combinationalDelay(module)
+        if (delay > period) {
+            Logger.warn {
+                "${module.invocation.gaplFunctionName} is left combinational and its delay $delay exceeds the clock period " +
+                    "$period: only an island over a call is pipelined, not a combinator's function (trim_last's " +
+                    "predicate, a stage) nor a @valid loop's step, which waits for @valid(k) - make that loop @ready_valid"
+            }
+        }
     }
 
     private fun controls(module: Module) = module.getBodyNodes()
@@ -230,6 +305,15 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
                 sources.forEachIndexed { i, source -> module.connect(inputs[1 + next.size + i], source) }
                 next.zip(node.outputWires()).forEach { (sink, held) -> module.connect(sink, held) }
             }
+        }
+
+        /** Gives a held `@valid` function an `island$$enable` input; its delay lines are switched to it separately. */
+        private fun addEnableInputNode(module: MutableModule) {
+            module.addInputNode(InputNode(
+                identifier = HandshakePorts.ENABLE,
+                parentModule = module,
+                outputWireVectorGroupsBuilder = { n -> listOf(OutputWireVectorGroup(HandshakePorts.ENABLE, n, WireInterfaceStructure)) },
+            ))
         }
 
         /** Rebuilds [call] with one more input, its callee's new `island$$enable`; returns that input. */

@@ -1320,6 +1320,7 @@ netlist port (as 3c.3's), so `simengine` needs nothing new. Findings:
 - *Coercion C stays combinational.* Its control learns what the `@valid` callee produced in the same cycle and
   stalls nothing inside it, so islands anywhere beneath a coercion-C callee are not retimed (logged). Pipelining
   them means stalling the callee's `valid` delay lines too: with step 2, which freezes state under C anyway.
+  (Done in step 2, below.)
 - *Cost, as expected:* the `enable` reaches every register of the island (`--max-fanout` marks the port), and
   `ready` crosses each island combinationally, so a chain of islands makes a long `ready` path - skid buffers'
   job later. In the unretimed corpus at a period of 5 (an add costing 5) only four fixtures pipeline at all, one
@@ -1329,6 +1330,47 @@ netlist port (as 3c.3's), so `simengine` needs nothing new. Findings:
   (`verilator-test/tests/ready-valid-retiming`, with a scoreboard and a hold check on every output). Callee
   registers not held, a pipeline one stage short, and inputs taken while stalled each fail the simulation tests;
   an island enable tied high fails the Verilator harness.
+
+**Decided 2026-12-15, 2d step 2's shape** (the author agreeing to the plan as proposed):
+
+- *A loop reuses step 1.* An accumulator's step is retimed alone as a feed-forward island (latency L) and the
+  accumulator's own register closes the loop: L + 1 registers in the ring, II = L + 1. Pipelining a block of delay D
+  at period P needs about ⌈D/P⌉ − 1 registers, so this is close to the best II. Rejected for now, as a later
+  optimisation to measure on MD5/AES: retiming the whole loop (step, mux and state register together, k registers
+  on the feedback edge), which can save a cycle but needs a loop-aware retiming path and latencies from solver lags.
+- *Coercion C is pipelined in step 2 too*: its control advances the `@valid` callee on `enable`, and everything in the
+  callee that holds a pipeline holds on `island$$enable`.
+- *A module left combinational that misses a target clock is a warning* (a `@valid` loop's step until step 3 makes
+  that an error, a stage, a combinator's predicate). Until now nothing said so.
+
+**2d step 2 built (2026-12-15): loops under `@ready_valid`, and coercion C.**
+
+- *Loops.* `IslandControlFunction`'s accumulator mode (the island names its step call): the builder routes the
+  accumulator's `fire` (now `store`) and `last`, and a scan's output `last`, through the control - wires at depth 0,
+  so default output is byte-identical. At depth L the control pipelines each item's valid, what it produces and its
+  `last`; takes the inputs only into an empty pipeline (one item in flight); and raises `store` as the item leaves
+  the head with every produced output taken, so the accumulator stores `next` then. The step's registers hold on the
+  same `enable`. The compiler logs each loop's rate ("one item per 4 cycles") at info level; it is not yet in the
+  timing report.
+- *Contexts.* Built for one. More (`map_channels`, step 4) needs per-lane state - c registers and a mux, or C-slow's
+  ring with a bypass carrying an idle slot's state - plus per-lane lifecycle flags and a slot counter. Nothing can
+  produce c > 1 yet, so that code would have no test; it is step 4's first piece.
+- *Coercion C.* `IslandRetimer` finds the `@valid` functions beneath a coercion that hold a pipeline (a delayed
+  `valid`, a pipelined callee, or a callee that does), gives each an `island$$enable` if it has none, makes its
+  `valid` delay lines `held` (shifting only on it), and wires every pipelined callee's and held callee's enable from
+  the caller's. The coercion's control takes depth 1, meaning "the callee is pipelined": it advances the callee on
+  `enable` (every produced output taken, or none) instead of on each item taken, and clears its done bits whenever the
+  callee's frozen outputs change, which handles outputs arriving at different latencies.
+- *Still combinational:* `@valid` loops (step 3), stage instantiations, and combinators' function arguments - the
+  corpus's `encap` and `payload-xform` have a `trim_last` predicate of delay 34 at a period of 5, now warned about.
+  That predicate sits inside a handshake primitive (`TrimLastFunction`), not an island over a call; pipelining such
+  combinators is its own piece of work.
+- *Checked* as step 1: the corpus (every protocol'd `sim-test` design but `aes`; at period 5 three loops pipeline,
+  in `accumulators`, `seeded` and `payload-xform`, and `ready-valid-channels`' C callee) and a dedicated design (a
+  scan, a fold and a standing scan over deep steps, a C callee with a pipelined map and a `@valid` fold), in
+  `simengine` and in Verilator (`verilator-test/tests/ready-valid-loops`, every output against a software model).
+  Storing at entry, taking items while one is in flight, unheld C delay lines and a C callee advancing only on items
+  taken each fail the simulation tests; a C callee's or a loop step's enable tied high fails the Verilator harness.
 
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the

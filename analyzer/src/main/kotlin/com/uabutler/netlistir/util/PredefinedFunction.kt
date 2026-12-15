@@ -323,14 +323,17 @@ data class LiteralFunction(
  * Before retiming every island is combinational, so `depth` is 0 (wires); the compiler's island retiming
  * sets it (stage 2d). `island` names the call node whose callee is the island's datapath, for a feed-forward
  * island over a call - the islands retiming may pipeline - and is null otherwise (an accumulator's step, a
- * fork). Port i of the input side pairs with port i of the output side.
+ * fork). Port i of the input side pairs with port i of the output side. A [held] delay - in a @valid function a
+ * coercion-C island stalls (2d step 2) - takes one more input, `enable`, and shifts only while it is high.
  */
 data class ValidDelayFunction(
     val depth: Int,
     val lastCount: Int = 0,
     val island: String? = null,
+    val held: Boolean = false,
 ): PredefinedFunction(
-    inputs = listOf(IO("valid_in", wire())) + List(lastCount) { IO("last_in_$it", wire()) },
+    inputs = listOf(IO("valid_in", wire())) + List(lastCount) { IO("last_in_$it", wire()) } +
+        (if (held) listOf(IO("enable", wire())) else emptyList()),
     outputs = listOf(IO("valid_out", wire())) + List(lastCount) { IO("last_out_$it", wire()) },
 ) {
     // A delayed signal passes through registers, so only depth 0 has combinational paths, each port to its own.
@@ -339,18 +342,24 @@ data class ValidDelayFunction(
 
 /**
  * A @ready_valid island's control (type-system.md §5, "2c design"), for an island over a @pure callee
- * (coercion B), over a @valid callee (coercion C, whose own output valids arrive as `produced`), and - as
- * the identity island with one input - fork_eager. Inputs, in order: `in_valid` per input channel,
- * `out_ready` per output channel, then (C only) `produced` per output, then the island's `last` flags.
- * Outputs: `in_ready` per input, then `out_valid` per output, then the `last` flags, then (depth > 0 only)
- * `enable`. Holds one done bit per output (none with a single output), recording which outputs already took
- * the current item; all inputs are consumed together once every produced output has.
+ * (coercion B), over a @valid callee (coercion C, whose own output valids arrive as `produced`), over an
+ * accumulator's step ([accumulator]: `produced` then says, as each item enters, which outputs it will produce),
+ * and - as the identity island with one input - fork_eager. Inputs, in order: `in_valid` per input channel,
+ * `out_ready` per output channel, then (C and accumulators) `produced` per output, then the island's `last` flags,
+ * then (accumulators) the entering item's `last`. Outputs: `in_ready` per input, then `out_valid` per output, then
+ * the `last` flags, then (accumulators) the `last` and the `store` strobe for the accumulator, then (depth > 0)
+ * `enable`. Holds one done bit per output (none with a single output), recording which outputs already took the
+ * current item; all inputs are consumed together once every produced output has.
  *
- * Stage 2d: a coercion-B island over a call names that call in [island], and once retiming has given the callee
- * a latency, [depth] is that latency. The control then holds a `valid` (and `last`) pipeline of that depth, and
- * `enable` - high unless the item at its head is still waiting for an output - advances it and the callee's
- * registers together: the island stalls as a whole. Inputs are taken when they are all valid and it advances.
- * At depth 0 this is exactly the 2c behaviour.
+ * Stage 2d: a coercion-B or accumulator island names its call in [island], and once retiming has given the callee a
+ * latency, [depth] is that latency. The control then holds a `valid` pipeline of that depth (carrying the `last`
+ * flags and, for an accumulator, what each item produces and its `last`), and `enable` - high unless an output
+ * produced at its head is still waiting - advances it and the callee's registers together: the island stalls as a
+ * whole. A coercion-B island takes its inputs whenever they are all valid and it advances. An accumulator's step is
+ * a loop, so it takes one item at a time, once the pipeline is empty: one item per depth + 1 cycles, its state
+ * stored (`store`) as the item leaves. For coercion C the pipeline is the callee's own; depth > 0 only says the
+ * callee is pipelined, so it advances on `enable` rather than on each item taken. At depth 0 every mode is exactly
+ * the 2c behaviour, the accumulator's `last` a wire and `store` its fire.
  */
 data class IslandControlFunction(
     val inputCount: Int,
@@ -359,43 +368,66 @@ data class IslandControlFunction(
     val depth: Int = 0,
     val lastCount: Int = 0,
     val island: String? = null,
+    val accumulator: Boolean = false,
 ): PredefinedFunction(
     inputs = List(inputCount) { IO("in_valid_$it", wire()) } +
         List(outputCount) { IO("out_ready_$it", wire()) } +
         (if (producedByCallee) List(outputCount) { IO("produced_$it", wire()) } else emptyList()) +
-        List(lastCount) { IO("last_in_$it", wire()) },
+        List(lastCount) { IO("last_in_$it", wire()) } +
+        (if (accumulator) listOf(IO("accumulator_last_in", wire())) else emptyList()),
     outputs = List(inputCount) { IO("in_ready_$it", wire()) } + List(outputCount) { IO("out_valid_$it", wire()) } +
         List(lastCount) { IO("last_out_$it", wire()) } +
+        (if (accumulator) listOf(IO("accumulator_last_out", wire()), IO("store", wire())) else emptyList()) +
         (if (depth > 0) listOf(IO("enable", wire())) else emptyList()),
 ) {
     init {
-        require(depth == 0 || !producedByCallee) { "only a coercion-B island is pipelined" }
+        require(!accumulator || producedByCallee) { "an accumulator's control reads what each item produces" }
     }
+
+    val pipelinedCallee get() = producedByCallee && !accumulator
 
     fun inValid(i: Int) = i
     fun outReady(o: Int) = inputCount + o
     fun produced(o: Int) = inputCount + outputCount + o
     fun lastIn(k: Int) = inputCount + outputCount + (if (producedByCallee) outputCount else 0) + k
+    val accumulatorLastIn get() = lastIn(lastCount)
     fun inReady(i: Int) = i
     fun outValid(o: Int) = inputCount + o
     fun lastOut(k: Int) = inputCount + outputCount + k
-    val enable get() = inputCount + outputCount + lastCount
+    val accumulatorLastOut get() = lastOut(lastCount)
+    val store get() = lastOut(lastCount) + 1
+    val enable get() = lastOut(lastCount) + (if (accumulator) 2 else 0)
 
-    // Never out_ready -> out_valid: an output's valid depends on ready only through its done bit. Pipelined, only
-    // the ready path stays combinational: in_ready and enable wait on the head's outputs being taken.
+    // Never out_ready -> out_valid: an output's valid depends on ready only through its done bit. Pipelined, the
+    // valids leave from registers (or, for C, from the callee), and only the ready path stays combinational.
     override val combinationalPaths: Map<Int, Set<Int>> get() {
         val allInReady = (0 until inputCount).map(::inReady).toSet()
         val allOutValid = (0 until outputCount).map(::outValid).toSet()
+        val storeIfAny = if (accumulator) setOf(store) else emptySet()
         return buildMap {
             if (depth > 0) {
-                (0 until inputCount).forEach { put(inValid(it), allInReady) }
-                (0 until outputCount).forEach { put(outReady(it), allInReady + enable) }
+                when {
+                    accumulator -> {
+                        (0 until inputCount).forEach { put(inValid(it), allInReady) }
+                        (0 until outputCount).forEach { put(outReady(it), setOf(enable, store)) }
+                    }
+                    pipelinedCallee -> {
+                        (0 until inputCount).forEach { put(inValid(it), allInReady) }
+                        (0 until outputCount).forEach { put(outReady(it), allInReady + enable) }
+                        (0 until outputCount).forEach { put(produced(it), allInReady + outValid(it) + enable) }
+                    }
+                    else -> {
+                        (0 until inputCount).forEach { put(inValid(it), allInReady) }
+                        (0 until outputCount).forEach { put(outReady(it), allInReady + enable) }
+                    }
+                }
                 return@buildMap
             }
-            (0 until inputCount).forEach { put(inValid(it), allInReady + if (producedByCallee) emptySet() else allOutValid) }
-            (0 until outputCount).forEach { put(outReady(it), allInReady) }
-            if (producedByCallee) (0 until outputCount).forEach { put(produced(it), allInReady + outValid(it)) }
+            (0 until inputCount).forEach { put(inValid(it), allInReady + storeIfAny + if (producedByCallee) emptySet() else allOutValid) }
+            (0 until outputCount).forEach { put(outReady(it), allInReady + storeIfAny) }
+            if (producedByCallee) (0 until outputCount).forEach { put(produced(it), allInReady + outValid(it) + storeIfAny) }
             (0 until lastCount).forEach { put(lastIn(it), setOf(lastOut(it))) }
+            if (accumulator) put(accumulatorLastIn, setOf(accumulatorLastOut))
         }
     }
 }

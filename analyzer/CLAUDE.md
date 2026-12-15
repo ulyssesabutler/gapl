@@ -237,9 +237,11 @@ collide with anything a user writes; `ready` flows against the data, so an input
 output port), which every downstream stage carries as ordinary ports. `NodeBuilder.wireChannels` wires
 them, inserting control primitives — `ValidDelayFunction` (a `@valid` island; it carries the island's `last`
 flags beside `valid`, and a feed-forward island over a call names that call in `island`, which is how the
-compiler's 2d island retiming sets its depth), `IslandControlFunction`
-(a `@ready_valid` island, and `fork_eager`; it too carries the island's `last` flags and names a coercion-B call,
-and at depth > 0 lowers to a `valid`/`last` pipeline with an `enable` output that stalls the island), `LazyForkFunction`. These *are* `PredefinedFunction` subtypes,
+compiler's 2d island retiming sets its depth; a `held` one shifts only on an extra `enable` input),
+`IslandControlFunction` (a `@ready_valid` island, and `fork_eager`; it too carries the island's `last` flags and names
+its call, and for an accumulator island also carries the accumulator's `last` and its `store` strobe - wires and the
+fire at depth 0; at depth > 0 it lowers to a pipeline with an `enable` output that stalls the island, one item at a
+time for an accumulator), `LazyForkFunction`. These *are* `PredefinedFunction` subtypes,
 deliberately first-class through the transformer pipeline (so retiming can tell control plumbing from
 datapath), but `netlistir/util/HandshakeLowering` expands them into gates and registers after the
 compiler's transformers and in `simengine`'s `Engine.build`, so Verilog emission and the simulator never

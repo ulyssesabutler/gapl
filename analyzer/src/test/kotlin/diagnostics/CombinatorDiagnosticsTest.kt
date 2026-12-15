@@ -75,8 +75,8 @@ class CombinatorDiagnosticsTest {
         while (true) {
             val source = module.getConnectionForInputWireOrNull(current)!!.source
             val node = source.parentWireVector.parentGroup.parentNode
-            if (node !is PassThroughNode) return node.name()
-            current = node.inputWires()[node.outputWires().indexOf(source)]
+            current = if (node is PassThroughNode) node.inputWires()[node.outputWires().indexOf(source)]
+                else lastRelaySource(node, source) ?: return node.name()
         }
     }
 

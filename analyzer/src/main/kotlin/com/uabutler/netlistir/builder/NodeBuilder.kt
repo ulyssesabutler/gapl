@@ -231,6 +231,8 @@ class NodeBuilder(
      * flags its first output presents (scan's output keeps the input's `last`). `producedWhen` holds, per output,
      * null for one that emits on every fire, or the input's `last` for one that emits only at a lifecycle's end
      * (fold's result, scan's `final`); `validSink` / `validSource` carry the input's valid to qualify them.
+     * `accumulatorLast` is the accumulator's `last` input, wired from `stepLast` (the entering beat's `last`, or 0)
+     * - directly under @valid, through the control under @ready_valid, which delays it once the step is pipelined.
      */
     private class AccumulatorHooks(
         val seed: InputWireVectorGroup,
@@ -239,6 +241,8 @@ class NodeBuilder(
         val fire: InputWire,
         val lastSink: InputWire?,
         val lastSources: List<OutputWire>,
+        val stepLast: OutputWire,
+        val accumulatorLast: InputWire,
         val producedWhen: List<OutputWire?>,
         val validSink: InputWire,
         val validSource: OutputWire,
@@ -407,6 +411,7 @@ class NodeBuilder(
         val relays = List(island.lastCount) { delay.inputWires()[1 + it] to delay.outputWires()[1 + it] }
         // No stalls, so every valid beat fires - unless this function is frozen (an island in @ready_valid).
         hooks?.let { module.connect(it.fire, enable?.let { frozen -> andGate(valid, frozen, island.span) } ?: valid) }
+        hooks?.let { module.connect(it.accumulatorLast, it.stepLast) }
         island.outputs.forEachIndexed { o, output ->
             val producedWhen = hooks?.producedWhen?.get(o)
             channelSources[output] = ChannelSource(
@@ -443,17 +448,26 @@ class NodeBuilder(
 
         val hooks = island.accumulator
         val inputCount = island.inputs.size + (if (hooks != null) 1 else 0)
-        // A coercion-B island over a call names it, so island retiming can pipeline the control to match (2d).
-        val call = (island.inputs.map { it.parentNode } + island.outputs.map { it.parentNode }).firstOrNull() as? ModuleInvocationNode
+        // An island over a call names it (coercion B, C or an accumulator's step), so island retiming can pipeline
+        // the control to match (2d). A coercion's first port is its call's; an accumulator's outputs are its step's.
+        val call = (island.inputs.map { it.parentNode } + island.outputs.map { it.parentNode }).let { nodes ->
+            if (hooks != null) nodes.filterIsInstance<ModuleInvocationNode>().firstOrNull() else nodes.firstOrNull() as? ModuleInvocationNode
+        }
         val function = IslandControlFunction(
             inputCount, island.outputs.size, producedByCallee = island.calleeValids != null || hooks != null,
             lastCount = island.lastCount,
-            island = call?.takeIf { island.calleeValids == null && hooks == null }?.name(),
+            island = call?.name(),
+            accumulator = hooks != null,
         )
         val control = createHandshakeNode(function, island.span)
         // The `last` flags ride through the control, which delays them alongside valid once pipelined.
         val relays = List(island.lastCount) { inputBit(control, function.lastIn(it)) to outputBit(control, function.lastOut(it)) }
-        hooks?.let { module.connect(it.fire, outputBit(control, function.inReady(0))) }    // in_ready is fire
+        // The accumulator stores as an item leaves (at depth 0, its fire), with that item's `last`.
+        hooks?.let {
+            module.connect(it.fire, outputBit(control, function.store))
+            module.connect(inputBit(control, function.accumulatorLastIn), it.stepLast)
+            module.connect(it.accumulatorLast, outputBit(control, function.accumulatorLastOut))
+        }
         // Coercion C freezes the callee: its state advances only on beats this island accepts.
         island.calleeValids?.get(HandshakePorts.ENABLE)?.let { module.connect(it.wires().single() as InputWire, outputBit(control, function.inReady(0))) }
 
@@ -502,7 +516,7 @@ class NodeBuilder(
                 ready = inputBit(control, function.outReady(o)),
                 lasts = relays.map { it.second }
                     .ifEmpty { calleeLasts(island.calleeValids, output.identifier).map { it as OutputWire } }
-                    .ifEmpty { if (o == 0) hooks?.lastSources.orEmpty() else emptyList() },
+                    .ifEmpty { if (o == 0 && hooks?.lastSources.orEmpty().isNotEmpty()) listOf(outputBit(control, function.accumulatorLastOut)) else emptyList() },
             )
         }
     }
@@ -1503,7 +1517,9 @@ class NodeBuilder(
         } else {
             connectWires(stepIn[0].wires(), beatIn.outputWires())
         }
-        module.connect(accLast.wires().single() as InputWire, lastSource ?: createHandshakeNode(LiteralFunction(1, BigInteger.ZERO), callSiteSpan).outputWires().single())
+        val stepLast = lastSource ?: createHandshakeNode(LiteralFunction(1, BigInteger.ZERO), callSiteSpan).outputWires().single()
+        val (accumulatorLastSink, accumulatorLastSource) = bitRelay(callSiteSpan)
+        module.connect(accLast.wires().single() as InputWire, accumulatorLastSource)
 
         val (fireSink, fireSource) = bitRelay(callSiteSpan)
         module.connect(accFire.wires().single() as InputWire, fireSource)
@@ -1527,6 +1543,8 @@ class NodeBuilder(
                 fire = fireSink,
                 lastSink = lastSink,
                 lastSources = if (isScan) listOf(lastSource!!) else emptyList(),
+                stepLast = stepLast,
+                accumulatorLast = accumulatorLastSink,
                 producedWhen = when (kind) {
                     PredefinedFunctionNames.SCAN -> listOf(null, lastSource)
                     PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST -> listOf(lastSource)

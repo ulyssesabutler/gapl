@@ -17,9 +17,9 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Stage 2d, step 1: `--retime` on a design using a protocol retimes each feed-forward island alone and pipelines
- * its control to the latency it gained - a `@valid` island's `valid` and `last` delayed, a `@ready_valid` island
- * stalling as a whole. Behaviour is checked latency-insensitively: a design's meaning is the sequence of items on
+ * Stage 2d, steps 1 and 2: `--retime` on a design using a protocol retimes each island over a call alone and
+ * pipelines its control to the latency it gained - a `@valid` island's `valid` and `last` delayed, a `@ready_valid`
+ * island stalling as a whole, a `@ready_valid` loop taking one item per latency + 1 cycles, a coercion-C callee held. Behaviour is checked latency-insensitively: a design's meaning is the sequence of items on
  * each channel, not the cycle each arrives in, so each design runs on its own (under `@ready_valid` they accept
  * inputs on different cycles) and only what crossed each output is compared.
  */
@@ -146,6 +146,84 @@ class IslandRetimingTest {
         }.map { it.first }
         assertTrue(pipelined.any { name -> "@ready_valid" in protocol.toMap().getValue(name) }, "no @ready_valid fixture was pipelined: $pipelined")
         assertTrue(pipelined.any { name -> "@ready_valid" !in protocol.toMap().getValue(name) }, "no @valid fixture was pipelined: $pipelined")
+    }
+
+    // Step 2: accumulators under @ready_valid over deep steps (a scan, a fold, a standing scan), and coercion C over
+    // a @valid callee holding a pipelined island and a @valid fold whose deep step must stay combinational.
+    private val loopsDesign = """
+        interface word wire[16]
+
+        // A deep running sum: three dependent adds per beat.
+        function deep_sum() b: last(word), s: word => o: word, next: word {
+            b.value, s => add(16) => declare t: word;
+            t, b.value => add(16) => declare u: word;
+            u, s => add(16) => declare v: word;
+            v => next;
+            b.last, v, u => if_else(word) => o;
+        }
+
+        function deep_mix() b: word, a: word => o: word {
+            b, a => add(16) => declare t: word;
+            t, a => add(16) => declare u: word;
+            u, b => bitwise_xor(16) => o;
+        }
+
+        function deep_total() b: word, s: word => o: word, next: word {
+            b, s => add(16) => declare t: word;
+            t, s => add(16) => next;
+            t => o;
+        }
+
+        function deep_mix_valid() b: word, a: word => o: word {
+            b, a => add(16) => declare t: word;
+            t, a => add(16) => declare u: word;
+            u, b => bitwise_xor(16) => o;
+        }
+
+        function zero() null => o: word {
+            literal(16, 0) => o;
+        }
+
+        function chain() i: word => o: word {
+            i, i => add(16) => declare a: word;
+            a, i => add(16) => declare b: word;
+            b, a => bitwise_xor(16) => o;
+        }
+
+        // Coercion C over a @valid callee holding a pipelined island and a (combinational) fold.
+        @valid function per_packet() i: stream(word) => o: word {
+            i => map(stream(word), word, chain()) => declare c: stream(word);
+            c, zero()@valid => fold(word, word, deep_mix_valid()) => o;
+        }
+
+        @ready_valid function test() i: stream(word), j: infinite(word), k: infinite(stream(word)) => sums: stream(word), check: word, totals: infinite(word), packets: infinite(word) {
+            i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
+            a, zero()@ready_valid => scan(word, word, word, deep_sum()) => sums, discard(word);
+            b, zero()@ready_valid => fold(word, word, deep_mix()) => check;
+            j, zero()@ready_valid => standing_scan(word, word, word, deep_total()) => totals;
+            k => map_lifecycles(infinite(stream(word)), per_packet()@ready_valid) => packets;
+        }
+    """.trimIndent()
+
+    @Test
+    fun `a @ready_valid loop takes one item per latency + 1 cycles, its state stored as each leaves`() {
+        val modules = PassEquivalence.transformed(loopsDesign, retimed(5))
+        val loops = controls(listOf(module(modules, "test"))).filterIsInstance<IslandControlFunction>().filter { it.accumulator }
+        assertEquals(listOf(1, 2, 3), loops.map { it.depth }.filter { it > 0 }.sorted())
+        assertTrue(equivalent(loopsDesign, retimed(5)) >= 3)
+    }
+
+    @Test
+    fun `coercion C holds its @valid callee's pipeline through island enable`() {
+        val modules = PassEquivalence.transformed(loopsDesign, retimed(5))
+        val callee = module(modules, "per_packet")
+        assertTrue(callee.getInputNodes().any { it.name() == HandshakePorts.ENABLE }, "per_packet has no island enable")
+        val delays = controls(listOf(callee)).filterIsInstance<ValidDelayFunction>()
+        assertTrue(delays.any { it.depth == 2 && it.held }, "per_packet's map is not a held delay of 2: $delays")
+        val c = controls(listOf(module(modules, "test"))).filterIsInstance<IslandControlFunction>().single { it.pipelinedCallee }
+        assertEquals(1, c.depth)
+        assertTrue(pipelined(module(modules, "chain")))
+        assertTrue(!pipelined(module(modules, "deep_mix_valid")), "a @valid loop's step must stay combinational until @valid(k)")
     }
 
     @Test

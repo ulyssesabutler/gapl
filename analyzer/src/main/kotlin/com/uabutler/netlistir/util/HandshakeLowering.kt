@@ -52,7 +52,9 @@ object HandshakeLowering {
 
                 val gates = Gates(module, node.name(), node.origin ?: node)
                 val outputs = when (val function = node.predefinedFunction) {
-                    is ValidDelayFunction -> sources.map { gates.delay(it, function.depth) }
+                    is ValidDelayFunction ->
+                        if (function.held) sources.dropLast(1).map { gates.delay(it, function.depth, holdUnless = sources.last()) }
+                        else sources.map { gates.delay(it, function.depth) }
                     is IslandControlFunction -> islandControl(gates, function, sources)
                     is LazyForkFunction -> lazyFork(gates, function, sources)
                     is AccumulatorFunction -> accumulator(gates, function, sources)
@@ -72,7 +74,11 @@ object HandshakeLowering {
 
     // See IslandControlFunction for the behaviour this implements. Returns its outputs, in IO order.
     private fun islandControl(gates: Gates, function: IslandControlFunction, sources: List<OutputWire>): List<OutputWire> {
-        if (function.depth > 0) return pipelinedIslandControl(gates, function, sources)
+        if (function.depth > 0) return when {
+            function.accumulator -> pipelinedAccumulatorControl(gates, function, sources)
+            function.pipelinedCallee -> pipelinedCalleeControl(gates, function, sources)
+            else -> pipelinedIslandControl(gates, function, sources)
+        }
         val inValid = (0 until function.inputCount).map { sources[function.inValid(it)] }
         val outReady = (0 until function.outputCount).map { sources[function.outReady(it)] }
         val lasts = (0 until function.lastCount).map { sources[function.lastIn(it)] }
@@ -92,7 +98,83 @@ object HandshakeLowering {
             gates.drive(next, gates.and(listOf(gates.not(fire), gates.or(listOf(done[o], taken[o])))))
         }
 
-        return List(function.inputCount) { fire } + outValid + lasts
+        val accumulatorOutputs = if (function.accumulator) listOf(sources[function.accumulatorLastIn], fire) else emptyList()
+        return List(function.inputCount) { fire } + outValid + lasts + accumulatorOutputs
+    }
+
+    /*
+     * An accumulator's step pipelined `depth` deep (stage 2d step 2). The step and the accumulator form a loop, so
+     * one item is in flight at a time: the inputs are taken only once every stage is empty, and the item's state is
+     * stored (`store`) as it leaves the head with every output it produces taken - one item per depth + 1 cycles.
+     * Built for one context; more (map_channels, 2d step 4) would hold one item in flight per lane.
+     */
+    private fun pipelinedAccumulatorControl(gates: Gates, function: IslandControlFunction, sources: List<OutputWire>): List<OutputWire> {
+        val outputs = function.outputCount
+        val inValid = (0 until function.inputCount).map { sources[function.inValid(it)] }
+        val outReady = (0 until outputs).map { sources[function.outReady(it)] }
+        val producedIn = (0 until outputs).map { sources[function.produced(it)] }
+        val lastsIn = (0 until function.lastCount).map { sources[function.lastIn(it)] }
+        val accumulatorLastIn = sources[function.accumulatorLastIn]
+        val allValid = gates.and(inValid)
+
+        // Stage by stage: valid, what the item produces, the island's `last` flags, the accumulator's `last`.
+        val width = 1 + outputs + function.lastCount + 1
+        val stages = List(function.depth) { gates.registers(width) }
+        val head = stages.last().second
+        val headValid = head[0]
+        val headProduced = (0 until outputs).map { gates.and(listOf(headValid, head[1 + it])) }
+
+        val doneRegisters = if (outputs > 1) List(outputs) { gates.register() } else emptyList()
+        val done = doneRegisters.map { it.second }.ifEmpty { listOf(gates.constant(false)) }
+        val doneOf = { o: Int -> done[minOf(o, done.lastIndex)] }
+        val outValid = (0 until outputs).map { gates.and(listOf(headProduced[it], gates.not(doneOf(it)))) }
+        val taken = outValid.zip(outReady) { v, r -> gates.and(listOf(v, r)) }
+        val settled = (0 until outputs).map { gates.or(listOf(doneOf(it), taken[it], gates.not(headProduced[it]))) }
+        val enable = gates.and(settled)
+        val store = gates.and(listOf(headValid, enable))
+
+        // One item at a time: it enters only into an empty pipeline.
+        val empty = gates.not(gates.or(stages.map { it.second[0] }))
+        val fire = gates.and(listOf(allValid, empty))
+        val entering = listOf(fire) + producedIn + lastsIn + accumulatorLastIn
+        stages.forEachIndexed { k, (next, current) ->
+            val previous = if (k == 0) entering else stages[k - 1].second
+            next.indices.forEach { gates.drive(next[it], gates.mux(enable, current[it], previous[it])) }
+        }
+        doneRegisters.forEachIndexed { o, (next, _) ->
+            gates.drive(next, gates.and(listOf(gates.not(enable), gates.or(listOf(done[o], taken[o])))))
+        }
+
+        val headLasts = head.subList(1 + outputs, 1 + outputs + function.lastCount)
+        return List(function.inputCount) { fire } + outValid + headLasts + head.last() + store + enable
+    }
+
+    /*
+     * Coercion C over a pipelined @valid callee (stage 2d step 2): the pipeline is the callee's own, its outputs'
+     * valids arriving as `produced`, possibly at different latencies. `enable` - every produced output taken, or
+     * none produced - advances the callee (its `island$$enable`), and the inputs are taken when it does. A done bit
+     * marks an output already taken from the callee's current, frozen values, so it clears whenever they change.
+     */
+    private fun pipelinedCalleeControl(gates: Gates, function: IslandControlFunction, sources: List<OutputWire>): List<OutputWire> {
+        val outputs = function.outputCount
+        val inValid = (0 until function.inputCount).map { sources[function.inValid(it)] }
+        val outReady = (0 until outputs).map { sources[function.outReady(it)] }
+        val produced = (0 until outputs).map { sources[function.produced(it)] }
+        val lasts = (0 until function.lastCount).map { sources[function.lastIn(it)] }
+        val allValid = gates.and(inValid)
+
+        val doneRegisters = if (outputs > 1) List(outputs) { gates.register() } else emptyList()
+        val done = doneRegisters.map { it.second }.ifEmpty { listOf(gates.constant(false)) }
+        val doneOf = { o: Int -> done[minOf(o, done.lastIndex)] }
+        val outValid = (0 until outputs).map { gates.and(listOf(produced[it], gates.not(doneOf(it)))) }
+        val taken = outValid.zip(outReady) { v, r -> gates.and(listOf(v, r)) }
+        val settled = (0 until outputs).map { gates.or(listOf(doneOf(it), taken[it], gates.not(produced[it]))) }
+        val enable = gates.and(settled)
+        doneRegisters.forEachIndexed { o, (next, _) ->
+            gates.drive(next, gates.and(listOf(gates.not(enable), gates.or(listOf(done[o], taken[o])))))
+        }
+        val inReady = gates.and(listOf(allValid, enable))
+        return List(function.inputCount) { inReady } + outValid + lasts + enable
     }
 
     /*
@@ -543,10 +625,10 @@ object HandshakeLowering {
             node(SimulationAssertFunction(message), listOf(violated))
         }
 
-        /** `source` delayed by `depth` cycles; depth 0 is the wire itself. */
-        fun delay(source: OutputWire, depth: Int): OutputWire = (1..depth).fold(source) { previous, _ ->
+        /** `source` delayed by `depth` cycles (shifting only while [holdUnless], if given, is high); depth 0 is the wire. */
+        fun delay(source: OutputWire, depth: Int, holdUnless: OutputWire? = null): OutputWire = (1..depth).fold(source) { previous, _ ->
             val (next, current) = register()
-            drive(next, previous)
+            drive(next, holdUnless?.let { mux(it, current, previous) } ?: previous)
             current
         }
     }

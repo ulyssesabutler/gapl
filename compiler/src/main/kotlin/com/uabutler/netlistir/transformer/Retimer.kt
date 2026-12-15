@@ -187,6 +187,10 @@ class Retimer(
         return LeisersonCircuitGraph(graph.value, graph.nodes, edges)
     }
 
+    /** The longest combinational path through [module] as it stands, by this retimer's delay model. */
+    fun combinationalDelay(module: MutableModule): Int =
+        NetlistLeisersonCircuitConverter.fromModule(module, delay, maintainTiming).computeClockPeriod()
+
     fun retimeModule(module: MutableModule): MutableModule {
         Logger.start("Retiming module ${Identifier.module(module.invocation)}")
         recordModuleStats("Unretimed", module)
