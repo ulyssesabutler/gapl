@@ -9,6 +9,9 @@ import com.uabutler.netlistir.util.HandshakeLowering
 import com.uabutler.simengine.instance.InstanceBuilder
 import com.uabutler.simengine.instance.ModuleInstance
 import com.uabutler.simengine.plan.PlanCache
+import com.uabutler.netlistir.builder.util.HandshakePorts
+import com.uabutler.simengine.instance.SimulationAssertionError
+import com.uabutler.util.Spacing
 
 /**
  * Headless simulation engine: interprets a program's untransformed netlist IR directly, without
@@ -40,8 +43,38 @@ class Engine private constructor(
 
     fun settle() = top.settle()
 
+    /*
+     * A top-level @valid(k) promises nothing itself: it assumes its environment keeps items at least k cycles apart
+     * (type-system.md, "`@valid(k)`"), which the compiler may have relied on. So the engine asserts it, counting only
+     * cycles the design is enabled. `@valid(*)` is the compiler's choice, made only when retiming, so it is not
+     * asserted here; plain @valid (k = 1) holds trivially.
+     */
+    private val spacing = (top.module.spacing as? Spacing.Fixed)?.cycles?.takeIf { it > 1 }
+    private val validPorts = top.module.getInputNodes().map { it.name() }.filter { it.endsWith(HandshakePorts.valid("")) }
+    private val enablePort = top.module.getInputNodes().firstOrNull { it.name() == HandshakePorts.ENABLE }
+    private val cyclesSinceItem = validPorts.associateWithTo(mutableMapOf()) { Int.MAX_VALUE }
+
+    private fun checkSpacing() {
+        val k = spacing ?: return
+        val enabled = enablePort?.let { node -> top.read(node.outputWires().single()) } ?: true
+        if (!enabled) return
+        validPorts.forEach { port ->
+            val since = cyclesSinceItem.getValue(port)
+            if (top.read(top.module.getInputNode(port).outputWires().single())) {
+                if (since < k) throw SimulationAssertionError(
+                    "${top.module.invocation.gaplFunctionName} is @valid($k), but an item arrived on ${port.removeSuffix(HandshakePorts.valid(""))} " +
+                        "$since cycle${if (since == 1) "" else "s"} after the previous one",
+                )
+                cyclesSinceItem[port] = 1
+            } else if (since != Int.MAX_VALUE) {
+                cyclesSinceItem[port] = since + 1
+            }
+        }
+    }
+
     fun tick() {
         top.settle()
+        checkSpacing()
         top.latchRegisters()
         // A ModuleInvocationNode's output is a *copy*, propagated into the parent's own wire
         // storage during settle() — unlike a flat module's output ports, which resolve live through

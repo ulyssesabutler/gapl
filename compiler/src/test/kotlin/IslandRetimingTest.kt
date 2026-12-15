@@ -8,7 +8,9 @@ import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.netlistir.util.isRegister
 import com.uabutler.simengine.Engine
+import com.uabutler.netlistir.transformer.SpacingException
 import com.uabutler.util.Logger
+import com.uabutler.util.Spacing
 import org.junit.jupiter.api.BeforeEach
 import kotlin.random.Random
 import kotlin.test.Test
@@ -17,9 +19,10 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Stage 2d, steps 1 and 2: `--retime` on a design using a protocol retimes each island over a call alone and
+ * Stage 2d, steps 1 to 3: `--retime` on a design using a protocol retimes each island over a call alone and
  * pipelines its control to the latency it gained - a `@valid` island's `valid` and `last` delayed, a `@ready_valid`
- * island stalling as a whole, a `@ready_valid` loop taking one item per latency + 1 cycles, a coercion-C callee held. Behaviour is checked latency-insensitively: a design's meaning is the sequence of items on
+ * island stalling as a whole, a loop taking one item per latency + 1 cycles (under `@valid`, within its spacing), a
+ * coercion-C callee held and spaced. Behaviour is checked latency-insensitively: a design's meaning is the sequence of items on
  * each channel, not the cycle each arrives in, so each design runs on its own (under `@ready_valid` they accept
  * inputs on different cycles) and only what crossed each output is compared.
  */
@@ -141,15 +144,22 @@ class IslandRetimingTest {
     fun `every sim-test design behaves the same retimed`() {
         val protocol = PassEquivalence.corpus().filter { (name, gapl) -> name != "aes" && ("@valid" in gapl || "@ready_valid" in gapl) }
         assertTrue(protocol.size >= 15, "expected the protocol fixtures, found ${protocol.map { it.first }}")
+        val tooSlow = mutableListOf<String>()
         val pipelined = protocol.filter { (name, gapl) ->
-            runCatching { equivalent(gapl, retimed(5)) > 0 }.getOrElse { throw AssertionError("$name: ${it.message}", it) }
+            runCatching { equivalent(gapl, retimed(5)) > 0 }.getOrElse {
+                // Step 3: a plain @valid loop whose step needs pipelining cannot keep one item per cycle.
+                if (it is SpacingException && "the loop over" in it.message!!) false.also { tooSlow += name }
+                else throw AssertionError("$name: ${it.message}", it)
+            }
         }.map { it.first }
+        assertTrue(tooSlow.isNotEmpty(), "no fixture had a @valid loop too slow for its spacing at period 5")
+        assertTrue(pipelined.size >= 8, "only $pipelined pipelined (spacing errors: $tooSlow)")
         assertTrue(pipelined.any { name -> "@ready_valid" in protocol.toMap().getValue(name) }, "no @ready_valid fixture was pipelined: $pipelined")
         assertTrue(pipelined.any { name -> "@ready_valid" !in protocol.toMap().getValue(name) }, "no @valid fixture was pipelined: $pipelined")
     }
 
     // Step 2: accumulators under @ready_valid over deep steps (a scan, a fold, a standing scan), and coercion C over
-    // a @valid callee holding a pipelined island and a @valid fold whose deep step must stay combinational.
+    // a @valid callee holding a pipelined island and (step 3) a @valid(*) fold over a deep step.
     private val loopsDesign = """
         interface word wire[16]
 
@@ -164,8 +174,8 @@ class IslandRetimingTest {
 
         function deep_mix() b: word, a: word => o: word {
             b, a => add(16) => declare t: word;
-            t, a => add(16) => declare u: word;
-            u, b => bitwise_xor(16) => o;
+            t, b => add(16) => declare u: word;
+            u, a => bitwise_xor(16) => o;
         }
 
         function deep_total() b: word, s: word => o: word, next: word {
@@ -176,8 +186,8 @@ class IslandRetimingTest {
 
         function deep_mix_valid() b: word, a: word => o: word {
             b, a => add(16) => declare t: word;
-            t, a => add(16) => declare u: word;
-            u, b => bitwise_xor(16) => o;
+            t, b => add(16) => declare u: word;
+            u, a => bitwise_xor(16) => o;
         }
 
         function zero() null => o: word {
@@ -190,8 +200,8 @@ class IslandRetimingTest {
             b, a => bitwise_xor(16) => o;
         }
 
-        // Coercion C over a @valid callee holding a pipelined island and a (combinational) fold.
-        @valid function per_packet() i: stream(word) => o: word {
+        // Coercion C over a @valid callee holding a pipelined island and a pipelined fold (one item per 3 cycles).
+        @valid(*) function per_packet() i: stream(word) => o: word {
             i => map(stream(word), word, chain()) => declare c: stream(word);
             c, zero()@valid => fold(word, word, deep_mix_valid()) => o;
         }
@@ -210,7 +220,7 @@ class IslandRetimingTest {
         val modules = PassEquivalence.transformed(loopsDesign, retimed(5))
         val loops = controls(listOf(module(modules, "test"))).filterIsInstance<IslandControlFunction>().filter { it.accumulator }
         assertEquals(listOf(1, 2, 3), loops.map { it.depth }.filter { it > 0 }.sorted())
-        assertTrue(equivalent(loopsDesign, retimed(5)) >= 3)
+        assertTrue(equivalent(loopsDesign, retimed(5), varied = true) >= 3)
     }
 
     @Test
@@ -223,7 +233,141 @@ class IslandRetimingTest {
         val c = controls(listOf(module(modules, "test"))).filterIsInstance<IslandControlFunction>().single { it.pipelinedCallee }
         assertEquals(1, c.depth)
         assertTrue(pipelined(module(modules, "chain")))
-        assertTrue(!pipelined(module(modules, "deep_mix_valid")), "a @valid loop's step must stay combinational until @valid(k)")
+        assertTrue(pipelined(module(modules, "deep_mix_valid")))
+    }
+
+    // Step 3: @valid loops within a spacing - declared (spaced_fold) or chosen (free_scan, outer, per_packet).
+    private val spacedFunctions = """
+        interface word wire[16]
+
+        // A deep running sum: three dependent adds per beat.
+        function deep_sum() b: last(word), s: word => o: word, next: word {
+            b.value, s => add(16) => declare t: word;
+            t, b.value => add(16) => declare u: word;
+            u, s => add(16) => declare v: word;
+            v => next;
+            b.last, v, u => if_else(word) => o;
+        }
+
+        function deep_mix() b: word, a: word => o: word {
+            b, a => add(16) => declare t: word;
+            t, b => add(16) => declare u: word;
+            u, a => bitwise_xor(16) => o;
+        }
+
+        function deep_total() b: word, s: word => o: word, next: word {
+            b, s => add(16) => declare t: word;
+            t, s => add(16) => next;
+            t => o;
+        }
+
+        function deep_mix_valid() b: word, a: word => o: word {
+            b, a => add(16) => declare t: word;
+            t, b => add(16) => declare u: word;
+            u, a => bitwise_xor(16) => o;
+        }
+
+        function zero() null => o: word {
+            literal(16, 0) => o;
+        }
+
+        function chain() i: word => o: word {
+            i, i => add(16) => declare a: word;
+            a, i => add(16) => declare b: word;
+            b, a => bitwise_xor(16) => o;
+        }
+
+        // A @valid loop over a deep step: one item per 3 cycles at a period of 5.
+        @valid(4) function spaced_fold() i: stream(word) => o: word {
+            i, zero()@valid => fold(word, word, deep_mix_valid()) => o;
+        }
+
+        // The compiler's choice: one item per 4 cycles.
+        @valid(*) function free_scan() i: stream(word) => o: stream(word) {
+            i, zero()@valid => scan(word, word, word, deep_sum()) => o, discard(word);
+        }
+
+        // A @valid(*) caller of a @valid(*) callee takes its k.
+        @valid(*) function outer() i: stream(word) => o: stream(word) {
+            i => free_scan() => o;
+        }
+
+        @valid(*) function per_packet() i: stream(word) => o: word {
+            i => map(stream(word), word, chain()) => declare c: stream(word);
+            c, zero()@valid => fold(word, word, deep_mix_valid()) => o;
+        }
+    """.trimIndent()
+
+    private val validSpacedDesign = spacedFunctions + """
+
+        @valid(4) function test() i: stream(word) => o: word {
+            i => spaced_fold() => o;
+        }
+    """.trimIndent()
+
+    private val readyValidSpacedDesign = spacedFunctions + """
+
+        @ready_valid function test() i: stream(word), k: infinite(stream(word)) => sums: stream(word), packets: infinite(word) {
+            i => outer()@ready_valid => sums;
+            k => map_lifecycles(infinite(stream(word)), per_packet()@ready_valid) => packets;
+        }
+    """.trimIndent()
+
+    @Test
+    fun `a @valid loop is pipelined within its spacing`() {
+        val modules = PassEquivalence.transformed(validSpacedDesign, retimed(5))
+        val loop = controls(listOf(module(modules, "spaced_fold"))).filterIsInstance<ValidDelayFunction>().single { it.accumulator }
+        assertEquals(2, loop.depth)
+        assertTrue(equivalent(validSpacedDesign, retimed(5), varied = true) >= 2)
+        assertEquals(listOf("test is @valid(4): its inputs must be at least 4 cycles apart"), Compiler.topLevelSpacings(modules).filter { it.startsWith("test") })
+    }
+
+    @Test
+    fun `simengine rejects items closer than a top-level @valid(k) allows`() {
+        val modules = PassEquivalence.transformed(validSpacedDesign, PassEquivalence.options())
+        val top = modules.single { it.invocation.gaplFunctionName == "test" }.invocation
+        assertTrue(run(modules, top, items = 10, seed = 3, spacing = 4).rejection == null)
+        val rejection = run(modules, top, items = 10, seed = 3, spacing = 1).rejection
+        assertTrue(rejection != null && "@valid(4)" in rejection, "expected a spacing violation, got $rejection")
+    }
+
+    @Test
+    fun `@valid(*) takes the smallest spacing that meets the clock, and coercion C spaces items by it`() {
+        val modules = PassEquivalence.transformed(readyValidSpacedDesign, retimed(5))
+        assertEquals(Spacing.Chosen(4), module(modules, "free_scan").spacing)
+        assertEquals(Spacing.Chosen(4), module(modules, "outer").spacing)
+        assertEquals(Spacing.Chosen(3), module(modules, "per_packet").spacing)
+        val c = controls(listOf(module(modules, "test"))).filterIsInstance<IslandControlFunction>().filter { it.pipelinedCallee }
+        assertEquals(listOf(3, 4), c.map { it.spacing }.sorted())
+        assertTrue(equivalent(readyValidSpacedDesign, retimed(5), varied = true) >= 1)
+        // Unretimed, nothing is pipelined: every @valid(*) is 1.
+        val unretimed = PassEquivalence.transformed(readyValidSpacedDesign, PassEquivalence.options())
+        assertTrue(controls(unretimed).filterIsInstance<IslandControlFunction>().all { it.spacing == 1 })
+    }
+
+    @Test
+    fun `a @valid loop too slow for its spacing is an error naming the loop and the ways out`() {
+        val tooTight = spacedFunctions.replace("@valid(4) function spaced_fold", "@valid(2) function spaced_fold") + """
+
+            @valid(4) function test() i: stream(word) => o: word {
+                i => spaced_fold() => o;
+            }
+        """.trimIndent()
+        val loop = assertFailsWith<SpacingException> { PassEquivalence.transformed(tooTight, retimed(5)) }
+        assertTrue("the loop over deep_mix_valid in spaced_fold takes 3 cycles per item" in loop.message!!, loop.message)
+        assertTrue("@ready_valid" in loop.message!! && "@valid(3)" in loop.message!!, loop.message)
+
+        val callee = validSpacedDesign.replace("@valid(4) function test() i: stream(word) => o: word {\n    i => spaced_fold() => o;",
+            "@valid(2) function test() i: stream(word) => o: stream(word) {\n    i => outer() => o;")
+        val chosen = assertFailsWith<SpacingException> { PassEquivalence.transformed(callee, retimed(5)) }
+        assertTrue("test is @valid(2) but calls outer, which is @valid(*) and chose 4" in chosen.message!!, chosen.message)
+
+        // A clock slow enough needs no pipelining, so no spacing; with no target clock nothing is too slow, and a step
+        // the minimum period would stretch past its spacing stays combinational.
+        PassEquivalence.transformed(tooTight, retimed(40))
+        val noTarget = PassEquivalence.transformed(tooTight, retimed(5).copy(retimingClockPeriod = null))
+        assertTrue(!pipelined(module(noTarget, "deep_mix_valid")))
+        assertTrue(pipelined(module(noTarget, "deep_sum")), "a @valid(*) loop still pipelines")
     }
 
     @Test
@@ -250,7 +394,7 @@ class IslandRetimingTest {
      * a per-channel generator) and random gaps and back-pressure, and asserts every output carried the same items.
      * A source holds an item until it is taken (`@valid` takes it at once). Returns the deepest island control.
      */
-    private fun equivalent(gapl: String, options: Compiler.Options, items: Int = 30, seed: Int = 7): Int {
+    private fun equivalent(gapl: String, options: Compiler.Options, items: Int = 30, seed: Int = 7, varied: Boolean = false): Int {
         val reference = PassEquivalence.transformed(gapl, PassEquivalence.options())
         val candidate = PassEquivalence.transformed(gapl, options)
         val depth = controls(candidate).maxOfOrNull {
@@ -258,10 +402,19 @@ class IslandRetimingTest {
         } ?: 0
 
         val top = reference.single { it.invocation.gaplFunctionName == "test" }.invocation
-        val expected = run(reference, top, items, seed)
-        val actual = run(candidate, top, items, seed)
+        // A @valid top's items keep the spacing it requires, chosen or declared, in both runs.
+        val spacing = when (val s = candidate.single { it.invocation == top }.spacing) {
+            is Spacing.Fixed -> s.cycles
+            is Spacing.Chosen -> s.cycles
+            else -> 1
+        }
+        val expected = run(reference, top, items, seed, spacing)
+        val actual = run(candidate, top, items, seed, spacing)
         assertEquals(expected.rejection, actual.rejection, "only one design rejected its input")
         assertTrue(expected.beats.values.any { it.isNotEmpty() }, "no output ever carried an item - the test drives nothing")
+        // A dedicated design's every output must vary, or a broken pipeline could match a constant (a fold whose step
+        // maps a zero seed to zero once hid every fold here).
+        if (varied) expected.beats.forEach { (output, want) -> assertTrue(want.toSet().size > 1, "$output carried only ${want.toSet()}") }
         expected.beats.forEach { (output, want) ->
             val got = actual.beats.getValue(output)
             val common = minOf(want.size, got.size)
@@ -274,7 +427,7 @@ class IslandRetimingTest {
 
     private class Run(val beats: Map<String, List<List<Boolean>>>, val constant: Map<String, Boolean>, val rejection: String?)
 
-    private fun run(modules: List<Module>, top: Module.Invocation, items: Int, seed: Int, maxCycles: Int = 600, drain: Int = 60): Run {
+    private fun run(modules: List<Module>, top: Module.Invocation, items: Int, seed: Int, spacing: Int = 1, maxCycles: Int = 600, drain: Int = 60): Run {
         val engine = Engine.build(modules, top)
         val module = engine.top.module
         fun input(name: String) = module.getInputNode(name).outputWires()
@@ -303,11 +456,13 @@ class IslandRetimingTest {
         val validCycles = outChannels.associateWith { 0 }.toMutableMap()
         var cycles = 0
         var idle = 0
+        val lastTaken = mutableMapOf<String, Int>()
 
         while (cycles < maxCycles && idle < drain) {
             cycles++
             inChannels.forEach { channel ->
-                if (channel !in presented && remaining.getValue(channel) > 0 && timing.nextInt(4) != 0) {
+                val spaced = cycles - (lastTaken[channel] ?: -spacing) >= spacing
+                if (channel !in presented && remaining.getValue(channel) > 0 && spaced && timing.nextInt(4) != 0) {
                     presented[channel] = nextItem(channel)
                     remaining[channel] = remaining.getValue(channel) - 1
                 }
@@ -335,7 +490,7 @@ class IslandRetimingTest {
             }
             inChannels.filter { it in presented }.forEach { channel ->
                 val taken = HandshakePorts.ready(channel) !in outputNames || read(HandshakePorts.ready(channel)).single()
-                if (taken) { presented.remove(channel); moved = true }
+                if (taken) { presented.remove(channel); lastTaken[channel] = cycles; moved = true }
             }
             runCatching { engine.tick() }.exceptionOrNull()?.let { return Run(beats, validCycles.mapValues { false }, it.message) }
             val sourcesDone = inChannels.all { it !in presented && remaining.getValue(it) == 0 }

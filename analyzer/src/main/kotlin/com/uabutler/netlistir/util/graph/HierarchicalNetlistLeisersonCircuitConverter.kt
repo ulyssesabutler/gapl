@@ -130,7 +130,7 @@ object HierarchicalNetlistLeisersonCircuitConverter {
         graph: HierarchicalLeisersonCircuitGraph<MutableModule, Node, Collection<NonRegisterConnection>>,
     ): MutableModule {
         val oldModule = graph.value
-        val newModule = MutableModule(oldModule.invocation)
+        val newModule = MutableModule(oldModule.invocation).also { it.spacing = oldModule.spacing }
 
         val inputWireMap = mutableMapOf<InputWire, InputWire>()
         val outputWireMap = mutableMapOf<OutputWire, OutputWire>()

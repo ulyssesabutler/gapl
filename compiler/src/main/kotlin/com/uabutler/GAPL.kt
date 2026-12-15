@@ -1,5 +1,6 @@
 package com.uabutler
 
+import com.uabutler.netlistir.transformer.SpacingException
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.main
@@ -37,6 +38,9 @@ fun compile(inputFiles: List<File>, outputFile: File, options: Compiler.Options,
     } catch (e: RetimingInfeasibleException) {
         println("Error: ${e.message}")
         exitProcess(1)
+    } catch (e: SpacingException) {
+        e.message!!.lines().forEach { println("Error: $it") }
+        exitProcess(1)
     } catch (e: Throwable) {
         // Anything reaching here escaped the diagnostics pipeline entirely - a bug in the
         // compiler (including unimplemented features, which throw NotImplementedError - a
@@ -48,6 +52,7 @@ fun compile(inputFiles: List<File>, outputFile: File, options: Compiler.Options,
         exitProcess(1)
     }
 
+    output.spacings.forEach(::println)
     outputFile.writeText(output.verilog)
     if (timingReportFile != null) output.timingReport?.let { timingReportFile.writeText(it) }
 }

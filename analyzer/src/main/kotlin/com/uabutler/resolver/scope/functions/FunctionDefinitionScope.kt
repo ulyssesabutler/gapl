@@ -13,6 +13,7 @@ import com.uabutler.resolver.scope.util.GenericParameterDefinitionScope
 import com.uabutler.resolver.scope.util.ProtocolAnnotationScope
 import com.uabutler.resolver.scope.util.toIdentifierNode
 import com.uabutler.util.Protocol
+import com.uabutler.util.Spacing
 
 class FunctionDefinitionScope(
     override val parentScope: ProgramScope,
@@ -68,9 +69,9 @@ class FunctionDefinitionScope(
         val definitions = GenericParameterDefinitionScope(this, parameterDefinitions).ast()
         val identifier = functionDefinition.declaredIdentifier!!.toIdentifierNode()
         semanticTokens.record(identifier.span, SemanticTokenKind.FUNCTION)
-        val protocol = functionDefinition.protocolAnnotation()
-            ?.let { ProtocolAnnotationScope(this, it).ast()?.protocol }
-            ?: Protocol.PURE
+        val annotation = functionDefinition.protocolAnnotation()?.let { ProtocolAnnotationScope(this, it).ast() }
+        val protocol = annotation?.protocol ?: Protocol.PURE
+        val spacing = if (protocol == Protocol.VALID) annotation?.spacing ?: Spacing.NONE else null
 
         return FunctionDefinitionNode(
             span = span,
@@ -81,6 +82,7 @@ class FunctionDefinitionScope(
             outputFunctionIO = outputNodes.map { FunctionIOScope(this, it).ast() },
             statements = functionDefinition.circuitStatement().map { CircuitStatementScope(this, it).ast() },
             protocol = protocol,
+            spacing = spacing,
         )
     }
 }

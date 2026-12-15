@@ -74,6 +74,7 @@ class GenericParameterValueScope(
     private fun withCoercion(value: ParameterValue, annotation: CSTParser.ProtocolAnnotationContext?): ParameterValue {
         if (annotation == null) return value
         val coercion = ProtocolAnnotationScope(parentScope, annotation).ast() ?: return value
+        if (coercion.spacing != null) diagnostics.reportError(ResolverDiagnosticKind.SpacingOnCall, coercion.span)
         val argument = value.singleParameter
         if (argument is FunctionInstantiationGenericParameterValueNode) {
             return argument.copy(instantiation = argument.instantiation.copy(coercion = coercion)).toParameterValue()

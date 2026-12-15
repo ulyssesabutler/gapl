@@ -1371,6 +1371,61 @@ netlist port (as 3c.3's), so `simengine` needs nothing new. Findings:
   `simengine` and in Verilator (`verilator-test/tests/ready-valid-loops`, every output against a software model).
   Storing at entry, taking items while one is in flight, unheld C delay lines and a C callee advancing only on items
   taken each fail the simulation tests; a C callee's or a loop step's enable tied high fails the Verilator harness.
+  (Step 3 found the folds in these designs output 0 throughout - see below - so only the scans really checked them.)
+
+**Decided 2026-12-15, 2d step 3's open points** (the author agreeing to the plan as proposed; the rest follows the
+2026-12-14 decisions below):
+
+- *Where a spacing may be written.* `@valid(k)` (k an integer literal from 1) and `@valid(*)` on a definition only. On
+  a call-site coercion a spacing is an error: the annotation there only marks an island. A generic parameter as k
+  (`@valid(n)`) is left for later.
+- *Coercion C spaces by what the callee achieves, not by its declared k.* Since "exactly k" is unobservable, the
+  declared k is only a bound; a `@ready_valid` caller holds `ready` low for II − 1 cycles after each item, where II
+  is the callee's slowest loop (or `@valid` callee) - counting only cycles the callee is enabled.
+- *The top-level k is printed by the CLI* when written (`@valid(k)` with k > 1, or `@valid(*)`), to the console only.
+  Without `--retime` nothing is pipelined, so `@valid(*)` is 1.
+- *`simengine` asserts only a declared `@valid(k)`*: it runs the unretimed design, where `*` is 1.
+
+**2d step 3 built (2026-12-15): `@valid` spacing.**
+
+- *Syntax and analyzer.* `protocolAnnotation` takes `(k)` or `(*)`; `Spacing` (`util/Protocol.kt`) is `Fixed(k)` or
+  `Free`. Resolver errors: k outside 1..65536, a spacing on anything but `@valid`, a spacing on a call. Builder error:
+  a `@valid(k′)` function calling a `@valid(k)` one with k′ < k, both written (`SpacingTooClose`). Every netlist
+  module carries its declared spacing (`Module.spacing`, copied by every module copy), so the compiler and
+  `simengine` can read it.
+- *`@valid` loops* reuse steps 1 and 2: a `@valid` accumulator island's `ValidDelayFunction` now names its step and
+  delays the entering item's `last` (accumulator mode), so the accumulator stores - and a fold or scan's `final` is
+  produced - as the item leaves the step. Wires at depth 0: default output is byte-identical.
+- *Spacing in the compiler* (`IslandRetimer.resolveSpacings`). A function's *achieved* II is its slowest loop's
+  L + 1 or its `@valid` callees' achieved II; its *requirement* is its slowest loop or its callees' k (declared, or
+  chosen for `*`). `@valid(k)` needs requirement ≤ k, else the too-slow-loop error (`SpacingException`, "the loop over
+  STEP in F takes 3 cycles per item at clock period 5, but F is @valid(2) - make F @ready_valid, shorten STEP,
+  lengthen the clock period, or declare @valid(3) (or @valid(*))"), or a callee's chosen k too large; plain `@valid`
+  is k = 1, so step 2's warning is now this error for `@valid` loops. `@valid(*)` takes its requirement
+  (`Spacing.Chosen`).
+- *No target clock, nothing too slow.* Without `--retiming-clock-period` each island retimes to its own minimum
+  period, which would push every `@valid` loop past k = 1 and make the error fire with no period to blame. So a step
+  that would exceed its loop's declared spacing stays combinational, as before 2d (logged); `@valid(*)` still
+  pipelines.
+- *Coercion C over a spaced callee*: its control (`IslandControlFunction.spacing`) keeps a shift register of the last
+  II − 1 enabled cycles' takes, takes an item only when it is clear, and drives the callee's valids itself
+  (`callee_valid` = the input's valid and clear). Not `in_ready`: that depends on what the callee produces, and a
+  callee with a combinational valid path would close a loop.
+- *Contract checks.* `simengine` rejects (`SimulationAssertionError`) an item closer than a top-level `@valid(k)`
+  allows. The CLI prints e.g. "test is @valid(*), chosen 4: its inputs must be at least 4 cycles apart".
+- *Corpus at a period of 5:* `accumulators-valid` and `nested-streams` now fail with the spacing error (a plain
+  `@valid` loop needing 2 cycles per item), as intended; they need `@valid(2)` or `@valid(*)` to retime at 5.
+- *A finding about the tests themselves.* The step-2 and step-3 fold step, `((b + a) + a) ^ b`, maps a zero seed to
+  zero, so every fold over it output 0 forever, and a broken fold matched a working one: an unspaced coercion C
+  passed `ready-valid-loops`. The step is now `((b + a) + b) ^ a`, and the dedicated tests require every output to
+  carry more than one distinct item.
+- *Checked* in `simengine` (`IslandRetimingTest`: a `@valid(4)` design, a `@ready_valid` one over `@valid(*)` callees,
+  spaced inputs for a spaced top, the errors, the no-target case, the assertion) and in Verilator
+  (`verilator-test/tests/valid-spacing`, a `@valid(4)` top driven 4+ cycles apart; `ready-valid-loops`, now with a
+  spaced coercion C). Coercion C unspaced, a callee seeing items the gap holds back, a gap counting frozen cycles,
+  a `@valid` loop storing or producing on the entering `last`, and `@valid(*)` ignoring its callees each fail the
+  simulation tests; coercion C unspaced fails the Verilator harness.
+- *Not built:* spending spare cycles on area, a generic k, stage combinators, `map_channels` (step 4).
 
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the

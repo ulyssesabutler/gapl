@@ -1,0 +1,40 @@
+// Stage 2d, step 3: @valid loops within a spacing. With an add costing 5 and a period of 5 (retimed/), free_scan's
+// step (deep_sum) is pipelined to one item per 4 cycles, so @valid(*) chooses 4 for it and for outer; spaced_fold's
+// step (deep_mix_valid) takes one item per 3 cycles, within its @valid(4). The top is @valid(4): its environment
+// keeps items at least 4 cycles apart, which the harness does.
+interface word wire[16]
+
+function deep_sum() b: last(word), s: word => o: word, next: word {
+    b.value, s => add(16) => declare t: word;
+    t, b.value => add(16) => declare u: word;
+    u, s => add(16) => declare v: word;
+    v => next;
+    b.last, v, u => if_else(word) => o;
+}
+
+function deep_mix_valid() b: word, a: word => o: word {
+    b, a => add(16) => declare t: word;
+    t, b => add(16) => declare u: word;
+    u, a => bitwise_xor(16) => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+@valid(4) function spaced_fold() i: stream(word) => o: word {
+    i, zero()@valid => fold(word, word, deep_mix_valid()) => o;
+}
+
+@valid(*) function free_scan() i: stream(word) => o: stream(word) {
+    i, zero()@valid => scan(word, word, word, deep_sum()) => o, discard(word);
+}
+
+@valid(*) function outer() i: stream(word) => o: stream(word) {
+    i => free_scan() => o;
+}
+
+@valid(4) function test() i: stream(word) => sums: stream(word), check: word {
+    i => outer() => sums;
+    i => spaced_fold() => check;
+}

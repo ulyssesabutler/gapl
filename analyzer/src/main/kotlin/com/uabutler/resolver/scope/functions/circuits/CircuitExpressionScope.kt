@@ -139,6 +139,7 @@ class CircuitNodeExpressionScope(
     ): CircuitNodeExpressionNode {
         if (annotation == null) return node
         val coercion = ProtocolAnnotationScope(this, annotation).ast() ?: return node
+        if (coercion.spacing != null) diagnostics.reportError(ResolverDiagnosticKind.SpacingOnCall, coercion.span)
 
         return when (node) {
             is AnonymousFunctionCircuitExpressionNode -> node.copy(instantiation = node.instantiation.copy(coercion = coercion))

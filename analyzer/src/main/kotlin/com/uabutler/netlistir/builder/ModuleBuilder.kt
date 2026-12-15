@@ -160,6 +160,7 @@ class ModuleBuilder(
     ) = MutableModule(
         invocation = instantiation.moduleInvocation,
     ).also { module ->
+        module.spacing = instantiation.astNode.spacing
         val nodeBuilder = NodeBuilder(
             programContext = programContext,
             moduleInstantiationTracker = moduleInstantiationTracker,

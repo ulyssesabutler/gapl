@@ -19,6 +19,7 @@ import com.uabutler.netlistir.util.RegisterFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.netlistir.util.isRegister
 import com.uabutler.util.Logger
+import com.uabutler.util.Spacing
 import java.math.BigInteger
 
 /**
@@ -35,17 +36,23 @@ import java.math.BigInteger
  * - an accumulator's step under `@ready_valid` (step 2) is a loop closed by the accumulator's register, so its
  *   control takes one item per L + 1 cycles and stores the state as each leaves;
  * - coercion C (a `@valid` callee under `@ready_valid`, step 2) pipelines inside the callee, so its control's
- *   `enable` holds the callee - every `valid` delay line, pipelined island and `@valid` callee beneath it.
+ *   `enable` holds the callee - every `valid` delay line, pipelined island and `@valid` callee beneath it;
+ * - an accumulator's step under `@valid` (step 3) is a loop too, taking L + 1 cycles per item, which the function's
+ *   spacing must allow: `@valid(k)` needs every loop in it, and every `@valid(*)` callee's chosen k, to fit in k
+ *   cycles (else [SpacingException]); `@valid(*)` takes the largest as its k ([Spacing.Chosen]). Coercion C spaces a
+ *   callee's items by what it achieves, holding `ready` low in between.
  *
  * A pipelined callee that must stall gets an `island$$enable` port, on which each of its registers holds; so does a
  * `@valid` function beneath coercion C that holds a pipeline and has none yet. Every call to such a module drives
  * it: from the island's control, else from the caller's own `island$$enable`, else high.
  *
  * Only a module every one of whose calls is an island is retimed; a stage combinator's instantiations would collide
- * if their latencies differed, and an accumulator's step under `@valid` waits for spacing (step 3) - both are left
- * combinational, with a warning if they miss a target clock. Protocol'd modules themselves are never retimed. A
+ * if their latencies differed, so they are left combinational, with a warning if they miss a target clock. Protocol'd modules themselves are never retimed. A
  * `@pure` root (a `@pure` function nothing protocol'd calls) is retimed as monolithic retiming always has.
  */
+/** A `@valid` function's spacing cannot hold at the target clock; the message names each loop or callee and the ways out. */
+class SpacingException(message: String) : Exception(message)
+
 class IslandRetimer(private val retimer: Retimer) : Transformer {
 
     override fun transform(original: List<Module>): List<Module> {
@@ -61,6 +68,7 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
             module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().filter { it.name() in names }
         }.toSet()
         val callsByCallee = calls.groupBy { it.invocation }
+        val spacingCaps = spacingCaps(protocolModules)
 
         val latencies = mutableMapOf<Module.Invocation, Int>()
         val retimed = modules.map { module ->
@@ -68,10 +76,19 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
             val sites = callsByCallee[module.invocation].orEmpty()
             when {
                 sites.isEmpty() -> retimer.retimeModule(module)
-                sites.all { it in islandCalls } -> retimer.retimeModule(module).also {
+                sites.all { it in islandCalls } -> retimer.retimeModule(module).let {
                     val latency = latency(it)
+                    // With no target clock, nothing is too slow: a @valid(k) loop's step that the minimum period would
+                    // stretch past k cycles stays combinational, as it always was.
+                    val cap = spacingCaps[module.invocation]
+                    if (retimer.targetClockPeriod == null && cap != null && latency + 1 > cap) {
+                        Logger.info { "Not retimed: ${module.invocation.gaplFunctionName} would need ${latency + 1} cycles per item, more than its loop's spacing $cap allows (give --retiming-clock-period)" }
+                        latencies[module.invocation] = 0
+                        return@let module
+                    }
                     latencies[module.invocation] = latency
                     Logger.info { "Island ${module.invocation.gaplFunctionName}: latency $latency" }
+                    it
                 }
                 else -> module.also {
                     Logger.info { "Not retimed: ${module.invocation.gaplFunctionName} is not only an island over a call (a @valid loop's step, a stage, a predicate, ...)" }
@@ -82,7 +99,8 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
         val retimedByInvocation = retimed.associateBy { it.invocation }
         val pipelined = latencies.filterValues { it > 0 }.keys
 
-        // Each island's control takes its callee's latency.
+        // Each island's control takes its callee's latency; a @valid loop is recorded for spacing.
+        val loops = mutableMapOf<Module.Invocation, MutableList<Loop>>()
         protocolModules.forEach { module ->
             val callNodes = module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().associateBy { it.name() }
             module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>().forEach { node ->
@@ -90,7 +108,14 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
                 val latency = function.island?.let { latencies[callNodes.getValue(it).invocation] } ?: return@forEach
                 if (latency == 0) return@forEach
                 when (function) {
-                    is ValidDelayFunction -> replaceFunction(module, node, function.copy(depth = latency))
+                    is ValidDelayFunction -> {
+                        replaceFunction(module, node, function.copy(depth = latency))
+                        if (function.accumulator) {
+                            val step = callNodes.getValue(function.island!!).invocation.gaplFunctionName
+                            loops.getOrPut(module.invocation) { mutableListOf() } += Loop(step, latency)
+                            Logger.info { "Loop over $step in ${module.invocation.gaplFunctionName}: one item per ${latency + 1} cycles" }
+                        }
+                    }
                     is IslandControlFunction -> {
                         replaceFunction(module, node, function.copy(depth = latency))
                         if (function.accumulator) {
@@ -101,6 +126,8 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
                 }
             }
         }
+
+        val spacings = resolveSpacings(protocolModules, loops)
 
         // Beneath coercion C, the @valid functions holding a pipeline - a delayed valid, a pipelined callee, or a
         // callee that does - must hold it while the island stalls.
@@ -152,9 +179,12 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
                 if (call.invocation !in needsEnable) return@forEach
                 var control = controlNodes.singleOrNull { (it.predefinedFunction as IslandControlFunction).island == call.name() }
                 val function = control?.predefinedFunction as IslandControlFunction?
-                // Coercion C over a held callee: its control now advances the callee on enable.
+                // Coercion C over a held callee: its control now advances the callee on enable, and spaces its items
+                // by what the callee achieves, driving the callee's valids itself.
                 if (control != null && function!!.pipelinedCallee && function.depth == 0) {
-                    control = replaceFunction(module, control, function.copy(depth = 1))
+                    val spacing = spacings.achieved[call.invocation] ?: 1
+                    control = replaceFunction(module, control, function.copy(depth = 1, spacing = spacing))
+                    if (spacing > 1) spaceCallee(module, control, call)
                 }
                 val enableSink = if (call.invocation in added) addEnableInput(module, call)
                     else call.inputWireVectorGroups.single { it.identifier == HandshakePorts.ENABLE }.wires().single() as InputWire
@@ -168,6 +198,74 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
         return retimed
     }
 
+    private data class Loop(val step: String, val latency: Int) {
+        val interval get() = latency + 1
+    }
+
+    /**
+     * What each `@valid` function achieves (cycles per item: its slowest loop, or `@valid` callee) and what it
+     * requires of its callers (its slowest loop, or callee's spacing - declared, or chosen for `@valid(*)`). Checks
+     * every `@valid(k)` against its requirement and gives every `@valid(*)` its own as [Spacing.Chosen].
+     */
+    private class Spacings(val achieved: Map<Module.Invocation, Int>)
+
+    private fun resolveSpacings(protocolModules: List<MutableModule>, loops: Map<Module.Invocation, List<Loop>>): Spacings {
+        val valid = protocolModules.filter { it.spacing != null }.associateBy { it.invocation }
+        fun callees(module: Module) = module.getBodyNodes().filterIsInstance<ModuleInvocationNode>()
+            .map { it.invocation }.filter { it in valid }.distinct()
+        fun loopInterval(invocation: Module.Invocation) = loops[invocation].orEmpty().maxOfOrNull { it.interval } ?: 1
+
+        val achieved = mutableMapOf<Module.Invocation, Int>()
+        fun achieved(invocation: Module.Invocation): Int = achieved[invocation] ?: run {
+            (listOf(loopInterval(invocation)) + callees(valid.getValue(invocation)).map(::achieved)).max()
+        }.also { achieved[invocation] = it }
+
+        val contract = mutableMapOf<Module.Invocation, Int>()
+        val problems = mutableListOf<String>()
+        fun contract(invocation: Module.Invocation): Int = contract[invocation] ?: run {
+            val module = valid.getValue(invocation)
+            val name = invocation.gaplFunctionName
+            val callees = callees(module).associateWith(::contract)
+            when (val declared = module.spacing) {
+                is Spacing.Fixed -> {
+                    val k = declared.cycles
+                    loops[invocation].orEmpty().filter { it.interval > k }.forEach { loop ->
+                        problems += "the loop over ${loop.step} in $name takes ${loop.interval} cycles per item at clock " +
+                            "period ${retimer.targetClockPeriod}, but $name is ${spacingName(k)} - make $name @ready_valid, " +
+                            "shorten ${loop.step}, lengthen the clock period, or declare @valid(${loop.interval}) (or @valid(*))"
+                    }
+                    callees.filter { (_, c) -> c > k }.forEach { (callee, c) ->
+                        problems += "$name is ${spacingName(k)} but calls ${callee.gaplFunctionName}, which is @valid(*) and " +
+                            "chose $c at clock period ${retimer.targetClockPeriod} - declare @valid($c) or more on $name, or @valid(*)"
+                    }
+                    k
+                }
+                else -> (listOf(loopInterval(invocation)) + callees.values).max().also { k ->
+                    module.spacing = Spacing.Chosen(k)
+                    Logger.info { "$name is @valid(*): chose $k" }
+                }
+            }
+        }.also { contract[invocation] = it }
+
+        valid.keys.forEach { achieved(it); contract(it) }
+        if (problems.isNotEmpty()) throw SpacingException(problems.distinct().joinToString("\n"))
+        return Spacings(achieved)
+    }
+
+    /** For each `@valid(k)` loop's step, the smallest k among the loops it is the step of. */
+    private fun spacingCaps(protocolModules: List<MutableModule>): Map<Module.Invocation, Int> = buildMap {
+        protocolModules.forEach { module ->
+            val k = (module.spacing as? Spacing.Fixed)?.cycles ?: return@forEach
+            val calls = module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().associateBy { it.name() }
+            controls(module).filterIsInstance<ValidDelayFunction>().filter { it.accumulator }.forEach { loop ->
+                val step = calls.getValue(loop.island!!).invocation
+                put(step, minOf(k, get(step) ?: k))
+            }
+        }
+    }
+
+    private fun spacingName(k: Int) = if (k == 1) "@valid (one item per cycle)" else "@valid($k)"
+
     /** Warns when a module left unretimed cannot meet the target clock on its own. */
     private fun warnIfTooSlow(module: MutableModule) {
         val period = retimer.targetClockPeriod ?: return
@@ -176,7 +274,7 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
             Logger.warn {
                 "${module.invocation.gaplFunctionName} is left combinational and its delay $delay exceeds the clock period " +
                     "$period: only an island over a call is pipelined, not a combinator's function (trim_last's " +
-                    "predicate, a stage) nor a @valid loop's step, which waits for @valid(k) - make that loop @ready_valid"
+                    "predicate, a stage)"
             }
         }
     }
@@ -339,6 +437,22 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
             replacement.inputWires().zip(sources).forEach { (wire, source) -> module.connect(wire, source) }
             replacement.outputWires().zip(sinks).forEach { (wire, targets) -> targets.forEach { module.connect(it, wire) } }
             return replacement.inputWires().last()
+        }
+
+        /**
+         * Points a coercion-C callee's input valids at its spaced control's `callee_valid`s: each valid port is matched
+         * to the control input driven by the same channel valid.
+         */
+        private fun spaceCallee(module: MutableModule, control: PredefinedFunctionNode, call: ModuleInvocationNode) {
+            val function = control.predefinedFunction as IslandControlFunction
+            val validSuffix = HandshakePorts.valid("")
+            call.inputWireVectorGroups.filter { it.identifier.endsWith(validSuffix) }.forEach { group ->
+                val sink = group.wires().single() as InputWire
+                val source = module.getConnectionForInputWire(sink).source
+                val input = (0 until function.inputCount).single { module.getConnectionForInputWire(control.inputWires()[function.inValid(it)]).source == source }
+                module.disconnect(sink)
+                module.connect(sink, control.outputWires()[function.calleeValid(input)])
+            }
         }
 
         private fun constantOne(module: MutableModule, name: String): OutputWire {

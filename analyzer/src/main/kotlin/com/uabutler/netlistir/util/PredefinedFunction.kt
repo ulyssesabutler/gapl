@@ -321,23 +321,32 @@ data class LiteralFunction(
 /**
  * A @valid island's `valid`, and its `last` flags by depth: its input's, delayed by the island's latency.
  * Before retiming every island is combinational, so `depth` is 0 (wires); the compiler's island retiming
- * sets it (stage 2d). `island` names the call node whose callee is the island's datapath, for a feed-forward
- * island over a call - the islands retiming may pipeline - and is null otherwise (an accumulator's step, a
- * fork). Port i of the input side pairs with port i of the output side. A [held] delay - in a @valid function a
- * coercion-C island stalls (2d step 2) - takes one more input, `enable`, and shifts only while it is high.
+ * sets it (stage 2d). `island` names the call node whose callee is the island's datapath, for an island over a
+ * call - the islands retiming may pipeline - and is null otherwise (a fork, a constant). An [accumulator]'s island
+ * (a loop, 2d step 3) names its step and also delays the entering item's `last`, so the accumulator stores, and a
+ * fold or scan's `final` is produced, as the item leaves the step. Port i of the input side pairs with port i of
+ * the output side. A [held] delay - in a @valid function a coercion-C island stalls (2d step 2) - takes one more
+ * input, `enable`, and shifts only while it is high.
  */
 data class ValidDelayFunction(
     val depth: Int,
     val lastCount: Int = 0,
     val island: String? = null,
     val held: Boolean = false,
+    val accumulator: Boolean = false,
 ): PredefinedFunction(
     inputs = listOf(IO("valid_in", wire())) + List(lastCount) { IO("last_in_$it", wire()) } +
+        (if (accumulator) listOf(IO("accumulator_last_in", wire())) else emptyList()) +
         (if (held) listOf(IO("enable", wire())) else emptyList()),
-    outputs = listOf(IO("valid_out", wire())) + List(lastCount) { IO("last_out_$it", wire()) },
+    outputs = listOf(IO("valid_out", wire())) + List(lastCount) { IO("last_out_$it", wire()) } +
+        (if (accumulator) listOf(IO("accumulator_last_out", wire())) else emptyList()),
 ) {
+    /** The signals delayed: `valid`, the `last` flags, then (accumulators) the item's `last`. */
+    val lanes get() = 1 + lastCount + (if (accumulator) 1 else 0)
+    val accumulatorLast get() = 1 + lastCount
+
     // A delayed signal passes through registers, so only depth 0 has combinational paths, each port to its own.
-    override val combinationalPaths get() = if (depth == 0) (0..lastCount).associateWith { setOf(it) } else emptyMap()
+    override val combinationalPaths get() = if (depth == 0) (0 until lanes).associateWith { setOf(it) } else emptyMap()
 }
 
 /**
@@ -360,6 +369,12 @@ data class ValidDelayFunction(
  * stored (`store`) as the item leaves. For coercion C the pipeline is the callee's own; depth > 0 only says the
  * callee is pipelined, so it advances on `enable` rather than on each item taken. At depth 0 every mode is exactly
  * the 2c behaviour, the accumulator's `last` a wire and `store` its fire.
+ *
+ * A pipelined coercion C whose callee takes one item per [spacing] cycles (a `@valid` loop beneath it, 2d step 3)
+ * holds `in_ready` low for `spacing - 1` enabled cycles after each item, and drives the callee's own valids from its
+ * `callee_valid` outputs (an input's valid, unless that gap is still running), so the callee never sees an item
+ * early. `callee_valid` depends only on the input's valid and registers - not on `enable`, which depends on what the
+ * callee produces - since a frozen callee ignores its valids anyway.
  */
 data class IslandControlFunction(
     val inputCount: Int,
@@ -369,6 +384,7 @@ data class IslandControlFunction(
     val lastCount: Int = 0,
     val island: String? = null,
     val accumulator: Boolean = false,
+    val spacing: Int = 1,
 ): PredefinedFunction(
     inputs = List(inputCount) { IO("in_valid_$it", wire()) } +
         List(outputCount) { IO("out_ready_$it", wire()) } +
@@ -378,10 +394,12 @@ data class IslandControlFunction(
     outputs = List(inputCount) { IO("in_ready_$it", wire()) } + List(outputCount) { IO("out_valid_$it", wire()) } +
         List(lastCount) { IO("last_out_$it", wire()) } +
         (if (accumulator) listOf(IO("accumulator_last_out", wire()), IO("store", wire())) else emptyList()) +
-        (if (depth > 0) listOf(IO("enable", wire())) else emptyList()),
+        (if (depth > 0) listOf(IO("enable", wire())) else emptyList()) +
+        (if (spacing > 1) List(inputCount) { IO("callee_valid_$it", wire()) } else emptyList()),
 ) {
     init {
         require(!accumulator || producedByCallee) { "an accumulator's control reads what each item produces" }
+        require(spacing == 1 || (producedByCallee && !accumulator && depth > 0)) { "only a pipelined coercion C spaces its callee's items" }
     }
 
     val pipelinedCallee get() = producedByCallee && !accumulator
@@ -397,6 +415,7 @@ data class IslandControlFunction(
     val accumulatorLastOut get() = lastOut(lastCount)
     val store get() = lastOut(lastCount) + 1
     val enable get() = lastOut(lastCount) + (if (accumulator) 2 else 0)
+    fun calleeValid(i: Int) = enable + 1 + i
 
     // Never out_ready -> out_valid: an output's valid depends on ready only through its done bit. Pipelined, the
     // valids leave from registers (or, for C, from the callee), and only the ready path stays combinational.
@@ -412,7 +431,7 @@ data class IslandControlFunction(
                         (0 until outputCount).forEach { put(outReady(it), setOf(enable, store)) }
                     }
                     pipelinedCallee -> {
-                        (0 until inputCount).forEach { put(inValid(it), allInReady) }
+                        (0 until inputCount).forEach { put(inValid(it), allInReady + if (spacing > 1) setOf(calleeValid(it)) else emptySet()) }
                         (0 until outputCount).forEach { put(outReady(it), allInReady + enable) }
                         (0 until outputCount).forEach { put(produced(it), allInReady + outValid(it) + enable) }
                     }

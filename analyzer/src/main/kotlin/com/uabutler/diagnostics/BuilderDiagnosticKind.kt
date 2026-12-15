@@ -242,6 +242,13 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
             "a call-site annotation always names the caller's own protocol, $functionProtocol"
     }
 
+    data class SpacingTooClose(val functionName: String, val spacing: Int, val calleeName: String, val calleeSpacing: Int) : BuilderDiagnosticKind {
+        override val message get() =
+            "'$calleeName' is @valid($calleeSpacing), so its items must be at least $calleeSpacing cycles apart, but " +
+            "'$functionName' is @valid($spacing) and may pass them on every $spacing - write @valid($calleeSpacing) " +
+            "(or more) on '$functionName', or @valid(*)"
+    }
+
     data class UnnecessaryCoercion(val functionName: String, val calleeName: String, val protocol: Protocol) : BuilderDiagnosticKind {
         override val message get() =
             "'$calleeName' is already $protocol, like '$functionName', so this call is not an island - remove the annotation"

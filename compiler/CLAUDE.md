@@ -225,14 +225,19 @@ runnable `gapl` binary at `compiler/build/install/gapl/bin/gapl` without buildin
   (`next = enable ? in : current`). Coercion C (a `@valid` callee under `@ready_valid`) pipelines inside the callee:
   its control (depth 1) advances the callee on `enable`, and every `@valid` function beneath it holding a pipeline
   gets an `island$$enable` and `held` delay lines. Each call to a module given an enable drives it from its island's
-  control, else the caller's own enable, else high. Left combinational, with a warning when one misses a target
-  clock: `@valid` loops' steps (2d step 3), stage instantiations, combinators' function arguments (`trim_last`'s
-  predicate). Protocol'd modules are never retimed; a `@pure` root retimes as before. Refused: hierarchical solvers /
-  `--flatten` other than `all`. Designs without a protocol take the old path. `Retimer.registersOffVirtualEdges` moves
+  control, else the caller's own enable, else high. A `@valid` loop (2d step 3) takes L + 1 cycles per item, which its
+  function's spacing must allow: `IslandRetimer.resolveSpacings` checks each `@valid(k)` (`SpacingException`,
+  printed by the CLI as `Error:` lines) and chooses each `@valid(*)`'s k (`Spacing.Chosen`), and a coercion C over a
+  callee taking II cycles per item spaces its items II apart (`IslandControlFunction.spacing`). With no target clock
+  a `@valid(k)` loop step that would exceed k stays combinational. `Compiler.topLevelSpacings` is what the CLI prints
+  for a top-level `@valid(k)` / `@valid(*)`. Left combinational, with a warning when one misses a target clock: stage
+  instantiations and combinators' function arguments (`trim_last`'s predicate). Protocol'd modules are never
+  retimed; a `@pure` root retimes as before. Refused: hierarchical solvers / `--flatten` other than `all`. Designs without a protocol take the old path. `Retimer.registersOffVirtualEdges` moves
   registers a solver leaves on a virtual IO edge (a multi-output module whose outputs sit at different depths) onto
   the real edges beside it; it is a no-op wherever `toModule` used to accept the graph. `IslandRetimingTest` checks
   behaviour latency-insensitively (each design run alone with random gaps and back-pressure, then each output's items
-  compared); `../verilator-test/tests/{valid,ready-valid}-retiming` and `ready-valid-loops` do the same in hardware.
+  compared; a spaced `@valid` top gets its items k apart); `../verilator-test/tests/{valid,ready-valid}-retiming`,
+  `ready-valid-loops` and `valid-spacing` do the same in hardware.
 - **Hierarchical retiming has hard cross-flag constraints, driven implicitly by `--flatten`, not
   obviously by anything `--retime`-related.** Any `--flatten` mode other than `all` forces
   `Retimer.Mode.HIERARCHICAL`, which requires `--retiming-solver`/`--retiming-min-clock-period-solver`

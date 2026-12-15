@@ -1,5 +1,7 @@
 package com.uabutler.diagnostics
 
+import com.uabutler.util.Protocol
+
 sealed interface ResolverDiagnosticKind : DiagnosticKind {
 
     data class UnresolvedSymbol(val name: String) : ResolverDiagnosticKind {
@@ -121,6 +123,20 @@ sealed interface ResolverDiagnosticKind : DiagnosticKind {
 
     data class NotADatatype(val identifierText: String) : ResolverDiagnosticKind {
         override val message get() = "'$identifierText' is not a datatype"
+    }
+
+    data class InvalidSpacing(val written: String) : ResolverDiagnosticKind {
+        override val message get() = "A spacing is a number of cycles from 1 to ${1 shl 16}, or '*' - not '$written'"
+    }
+
+    data class SpacingOnNonValid(val protocol: Protocol) : ResolverDiagnosticKind {
+        override val message get() =
+            "Only @valid takes a spacing, not $protocol: it is a promise a @valid function needs because it cannot refuse an item"
+    }
+
+    data object SpacingOnCall : ResolverDiagnosticKind {
+        override val message get() =
+            "A spacing belongs on the function's definition, not on a call - a call-site annotation only marks an island"
     }
 
     data object ProtocolAnnotationOnNonCall : ResolverDiagnosticKind {

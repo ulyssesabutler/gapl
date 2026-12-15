@@ -28,7 +28,7 @@ typedef uint16_t w16;
 struct Beat { w16 data; bool last; };
 
 static w16 chain(w16 i) { w16 a = i + i; w16 b = a + i; return b ^ a; }
-static w16 mix(w16 b, w16 a) { w16 t = b + a; w16 u = t + a; return u ^ b; }   // deep_mix, deep_mix_valid
+static w16 mix(w16 b, w16 a) { w16 t = b + a; w16 u = t + b; return u ^ a; }   // deep_mix, deep_mix_valid
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);

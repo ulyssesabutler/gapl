@@ -5,10 +5,18 @@ import com.uabutler.netlistir.builder.util.ParameterValue
 import com.uabutler.netlistir.util.ObjectUtils
 import com.uabutler.verilogir.builder.creator.util.Identifier
 import com.uabutler.netlistir.util.NodeCopier
+import com.uabutler.util.Spacing
 
 open class Module(
     val invocation: Invocation,
 ) {
+
+    /**
+     * A `@valid` function's declared spacing (`@valid(k)`, `@valid(*)`; plain `@valid` is `@valid(1)`), null for any
+     * other protocol. Metadata only, like the handshake ports' names: `simengine` asserts a top-level `@valid(k)`'s
+     * input spacing, and the compiler's retiming checks and chooses spacings. Every copy of a module carries it.
+     */
+    var spacing: Spacing? = null
 
     data class Invocation(
         val gaplFunctionName: String,
@@ -72,7 +80,7 @@ open class Module(
     }
 
     fun toMutableModule(): MutableModule {
-        val newModule = MutableModule(invocation)
+        val newModule = MutableModule(invocation).also { it.spacing = spacing }
 
         // Accumulate into mutable lists rather than reassigning via `wirePairs += WirePairs(...)`
         // each iteration - WirePairs.plus concatenates immutable lists, so that pattern was

@@ -6,6 +6,7 @@ import com.uabutler.ast.node.interfaces.InterfaceExpressionNode
 import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
 import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.util.Protocol
+import com.uabutler.util.Spacing
 
 data class InstantiationNode(
     override val span: SourceSpan,
@@ -20,6 +21,8 @@ data class InstantiationNode(
 data class ProtocolAnnotationNode(
     override val span: SourceSpan,
     val protocol: Protocol,
+    // Written only as `@valid(k)` / `@valid(*)`, and only on a definition.
+    val spacing: Spacing? = null,
 ): GAPLNode
 
 data class GenericInterfaceDefinitionNode(

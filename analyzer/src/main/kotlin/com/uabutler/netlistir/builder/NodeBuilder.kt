@@ -32,6 +32,7 @@ import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.util.AnonymousIdentifierGenerator
 import com.uabutler.util.PredefinedFunctionNames
 import com.uabutler.util.Protocol
+import com.uabutler.util.Spacing
 import java.math.BigInteger
 
 class NodeBuilder(
@@ -404,22 +405,32 @@ class NodeBuilder(
         if (island.inputs.size > 1) return
 
         val hooks = island.accumulator
-        val call = (island.inputs.map { it.parentNode } + island.outputs.map { it.parentNode }).firstOrNull() as? ModuleInvocationNode
-        val delayFunction = ValidDelayFunction(depth = 0, lastCount = island.lastCount, island = call?.takeIf { hooks == null }?.name())
+        // An island over a call names it, so island retiming can delay valid to match (2d): a coercion's first
+        // port is its call's; an accumulator's outputs are its step's.
+        val call = (island.inputs.map { it.parentNode } + island.outputs.map { it.parentNode }).let { nodes ->
+            if (hooks != null) nodes.filterIsInstance<ModuleInvocationNode>().firstOrNull() else nodes.firstOrNull() as? ModuleInvocationNode
+        }
+        val delayFunction = ValidDelayFunction(depth = 0, lastCount = island.lastCount, island = call?.name(), accumulator = hooks != null)
         val delay = createHandshakeNode(delayFunction, island.span)
         val valid = delay.outputWires()[0]
         val relays = List(island.lastCount) { delay.inputWires()[1 + it] to delay.outputWires()[1 + it] }
+        // The item's `last` as it leaves the step: what the accumulator stores with, and what says a fold's result
+        // (or a scan's `final`) is produced. Every `producedWhen` is the step's `last`.
+        val leavingLast = hooks?.let {
+            module.connect(delay.inputWires()[delayFunction.accumulatorLast] as InputWire, it.stepLast)
+            delay.outputWires()[delayFunction.accumulatorLast]
+        }
         // No stalls, so every valid beat fires - unless this function is frozen (an island in @ready_valid).
         hooks?.let { module.connect(it.fire, enable?.let { frozen -> andGate(valid, frozen, island.span) } ?: valid) }
-        hooks?.let { module.connect(it.accumulatorLast, it.stepLast) }
+        hooks?.let { module.connect(it.accumulatorLast, leavingLast!!) }
         island.outputs.forEachIndexed { o, output ->
-            val producedWhen = hooks?.producedWhen?.get(o)
+            val producedWhen = hooks?.producedWhen?.get(o)?.let { leavingLast!! }
             channelSources[output] = ChannelSource(
                 description = describe(output),
                 span = island.span,
                 valid = producedWhen?.let { andGate(valid, it, island.span) } ?: valid,
                 ready = null,
-                lasts = relays.map { it.second }.ifEmpty { if (o == 0) hooks?.lastSources.orEmpty() else emptyList() },
+                lasts = relays.map { it.second }.ifEmpty { if (o == 0 && hooks?.lastSources.orEmpty().isNotEmpty()) listOf(leavingLast!!) else emptyList() },
                 alwaysValid = island.inputs.isEmpty(),
             )
         }
@@ -1316,9 +1327,12 @@ class NodeBuilder(
             calleeProtocol > protocol -> diagnosticsCollector.reportError(
                 BuilderDiagnosticKind.IllegalProtocolCall(functionName, protocol, calleeName, calleeProtocol), callSiteSpan,
             )
-            calleeProtocol == protocol -> if (coercion != null) diagnosticsCollector.reportError(
-                BuilderDiagnosticKind.UnnecessaryCoercion(functionName, calleeName, protocol), coercion.span,
-            )
+            calleeProtocol == protocol -> {
+                if (coercion != null) diagnosticsCollector.reportError(
+                    BuilderDiagnosticKind.UnnecessaryCoercion(functionName, calleeName, protocol), coercion.span,
+                )
+                validateCallSpacing(calleeName, callSiteSpan)
+            }
             coercion == null -> diagnosticsCollector.reportError(
                 BuilderDiagnosticKind.MissingCoercion(functionName, protocol, calleeName, calleeProtocol), callSiteSpan,
             )
@@ -1334,6 +1348,20 @@ class NodeBuilder(
             else -> return true
         }
         return false
+    }
+
+    /*
+     * A @valid callee's items come no closer together than its caller's (no combinator allowed under @valid emits
+     * more items than it takes), so a @valid(k') caller can call a @valid(k) callee when k' >= k. Checked here when
+     * both are written; when either is `*` the compiler checks it once retiming has chosen (type-system.md,
+     * "how a chosen spacing propagates").
+     */
+    private fun validateCallSpacing(calleeName: String, callSiteSpan: SourceSpan) {
+        val callee = programContext.spacingOf(calleeName) as? Spacing.Fixed ?: return
+        val caller = functionDefinitionAstNode.spacing as? Spacing.Fixed ?: return
+        if (caller.cycles < callee.cycles) diagnosticsCollector.reportError(
+            BuilderDiagnosticKind.SpacingTooClose(functionName, caller.cycles, calleeName, callee.cycles), callSiteSpan,
+        )
     }
 
     // Inside a @valid body no call may take more than one input channel - that would be a join.

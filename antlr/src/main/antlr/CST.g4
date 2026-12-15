@@ -112,8 +112,10 @@ circuitExpression: circuitGroupExpression (Connector circuitGroupExpression)*;
 circuitGroupExpression: circuitNodeExpression (Comma circuitNodeExpression)* Comma?;
 
 // A protocol annotation (type-system.md §5). On a function definition it names the function's protocol
-// (none means @pure); on a call it marks an island - a coercion into the caller's protocol.
-protocolAnnotation: At protocol=Id;
+// (none means @pure); on a call it marks an island - a coercion into the caller's protocol. A @valid
+// definition may add a spacing: `@valid(4)` (items at least 4 cycles apart) or `@valid(*)` (the compiler's
+// choice).
+protocolAnnotation: At protocol=Id (ParenL (cycles=IntLiteral | free=Multiply) ParenR)?;
 
 circuitNodeExpression:
       expression protocolAnnotation? #loneCircuitExpression

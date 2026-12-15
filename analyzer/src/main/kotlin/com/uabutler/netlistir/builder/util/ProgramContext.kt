@@ -23,6 +23,7 @@ import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.util.PredefinedFunctionNames
 import com.uabutler.util.Protocol
+import com.uabutler.util.Spacing
 import java.math.BigInteger
 
 class ProgramContext(program: ProgramNode) {
@@ -32,6 +33,10 @@ class ProgramContext(program: ProgramNode) {
         .associateBy { it.signature.identifier }
 
     private val functionProtocols = program.functions.associate { it.identifier.value to it.protocol }
+    private val functionSpacings = program.functions.associate { it.identifier.value to it.spacing }
+
+    /** A `@valid` function's declared spacing (`Spacing.NONE` for plain `@valid`), null for any other protocol. */
+    fun spacingOf(functionName: String): Spacing? = functionSpacings[functionName]
 
     /** A function's layer-3 protocol. Primitives are @pure, except the explicit forks, which only make sense in @ready_valid. */
     fun protocolOf(functionName: String): Protocol = functionProtocols[functionName]

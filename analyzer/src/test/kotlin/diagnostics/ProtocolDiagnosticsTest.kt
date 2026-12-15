@@ -5,6 +5,7 @@ import com.uabutler.diagnostics.BuilderDiagnosticKind
 import com.uabutler.diagnostics.ResolverDiagnosticKind
 import com.uabutler.util.Logger
 import com.uabutler.util.Protocol
+import com.uabutler.util.Spacing
 import diagnostics.AnalyzerDiagnosticsTestUtil.compileExpectingDiagnostics
 import diagnostics.AnalyzerDiagnosticsTestUtil.compileFullExpectingDiagnostics
 import diagnostics.AnalyzerDiagnosticsTestUtil.defaultOptions
@@ -517,5 +518,82 @@ class ProtocolDiagnosticsTest {
 
         val kind = assertIs<BuilderDiagnosticKind.ProtocolFunctionArgument>(diagnostics.single().kind)
         assertEquals("v", kind.functionName)
+    }
+
+    // ---- spacing (2d step 3) ----
+
+    @Test
+    fun `a @valid function takes a spacing, and modules carry it`() {
+        val gapl = """
+            $helpers
+
+            @valid(4) function f() i: wire[8] => o: wire[8] {
+                i => inc()@valid => o;
+            }
+
+            @valid(*) function g() i: wire[8] => o: wire[8] {
+                i => f() => o;
+            }
+
+            @valid function h() i: wire[8] => o: wire[8] {
+                i => inc()@valid => o;
+            }
+        """.trimIndent()
+        compilesCleanly(gapl)
+        val spacings = Analyzer.analyzeFull(gapl, defaultOptions).modules!!.associate { it.invocation.gaplFunctionName to it.spacing }
+        assertEquals(Spacing.Fixed(4), spacings["f"])
+        assertEquals(Spacing.Free, spacings["g"])
+        assertEquals(Spacing.NONE, spacings["h"])
+        assertEquals(null, spacings["inc"])
+    }
+
+    @Test
+    fun `a spacing must be a positive number of cycles or a star`() {
+        val diagnostics = compileExpectingDiagnostics("""
+            @valid(0) function f() i: wire => o: wire {
+                i => o;
+            }
+        """.trimIndent())
+        assertEquals("0", assertIs<ResolverDiagnosticKind.InvalidSpacing>(diagnostics.single().kind).written)
+    }
+
+    @Test
+    fun `only @valid takes a spacing`() {
+        val diagnostics = compileExpectingDiagnostics("""
+            @ready_valid(2) function f() i: wire => o: wire {
+                i => o;
+            }
+        """.trimIndent())
+        assertEquals(Protocol.READY_VALID, assertIs<ResolverDiagnosticKind.SpacingOnNonValid>(diagnostics.single().kind).protocol)
+    }
+
+    @Test
+    fun `a spacing on a call is rejected`() {
+        val diagnostics = compileExpectingDiagnostics("""
+            $helpers
+
+            @valid function f() i: wire[8] => o: wire[8] {
+                i => inc()@valid(2) => o;
+            }
+        """.trimIndent())
+        assertIs<ResolverDiagnosticKind.SpacingOnCall>(diagnostics.single().kind)
+    }
+
+    @Test
+    fun `a @valid caller must space items at least as far apart as its @valid callee`() {
+        val diagnostics = compileFullExpectingDiagnostics("""
+            $helpers
+
+            @valid(4) function f() i: wire[8] => o: wire[8] {
+                i => inc()@valid => o;
+            }
+
+            @valid(2) function g() i: wire[8] => o: wire[8] {
+                i => f() => o;
+            }
+        """.trimIndent())
+        val kind = assertIs<BuilderDiagnosticKind.SpacingTooClose>(diagnostics.single().kind)
+        assertEquals(listOf("g", "f"), listOf(kind.functionName, kind.calleeName))
+        assertEquals(listOf(2, 4), listOf(kind.spacing, kind.calleeSpacing))
     }
 }

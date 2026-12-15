@@ -237,11 +237,13 @@ collide with anything a user writes; `ready` flows against the data, so an input
 output port), which every downstream stage carries as ordinary ports. `NodeBuilder.wireChannels` wires
 them, inserting control primitives — `ValidDelayFunction` (a `@valid` island; it carries the island's `last`
 flags beside `valid`, and a feed-forward island over a call names that call in `island`, which is how the
-compiler's 2d island retiming sets its depth; a `held` one shifts only on an extra `enable` input),
+compiler's 2d island retiming sets its depth; a `held` one shifts only on an extra `enable` input; an `accumulator`
+one, a `@valid` loop's, also delays the entering item's `last` for the accumulator),
 `IslandControlFunction` (a `@ready_valid` island, and `fork_eager`; it too carries the island's `last` flags and names
 its call, and for an accumulator island also carries the accumulator's `last` and its `store` strobe - wires and the
 fire at depth 0; at depth > 0 it lowers to a pipeline with an `enable` output that stalls the island, one item at a
-time for an accumulator), `LazyForkFunction`. These *are* `PredefinedFunction` subtypes,
+time for an accumulator; a coercion C with a `spacing` also spaces its callee's items), `LazyForkFunction`.
+These *are* `PredefinedFunction` subtypes,
 deliberately first-class through the transformer pipeline (so retiming can tell control plumbing from
 datapath), but `netlistir/util/HandshakeLowering` expands them into gates and registers after the
 compiler's transformers and in `simengine`'s `Engine.build`, so Verilog emission and the simulator never
@@ -251,6 +253,10 @@ see one — their `when` branches for them just throw. **They declare their own 
 state, so all-to-all would invent loops between connected islands. Anything else that builds a
 combinational graph from primitives (retiming's converters, from stage 2d) must honour it too. See
 `brainstorming/claude/type-system.md` §5 for why.
+
+A `@valid` function's spacing (`@valid(k)` / `@valid(*)`, `util/Protocol.kt`'s `Spacing`) rides on the netlist as
+`Module.spacing`, which every module copy carries: `simengine`'s `Engine` asserts a top-level `@valid(k)`'s input
+spacing, and the compiler's island retiming checks and chooses spacings.
 
 **Layer-2 datatypes (stages 3a-3e).** A port or `declare` type is a datatype expression
 (`ast/node/datatypes/`); the builder resolves each to a canonical `netlistir/builder/util/Datatype`, whose

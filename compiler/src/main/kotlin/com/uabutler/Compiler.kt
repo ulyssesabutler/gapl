@@ -1,5 +1,7 @@
 package com.uabutler
 
+import com.uabutler.netlistir.netlist.ModuleInvocationNode
+import com.uabutler.util.Spacing
 import com.uabutler.diagnostics.DiagnosticsException
 import com.uabutler.netlistir.builder.util.HandshakePorts
 import com.uabutler.netlistir.analysis.TimingReport
@@ -147,8 +149,11 @@ object Compiler {
         return true
     }
 
-    /** What [compileWithReport] produces: the Verilog, and the timing report if one was asked for. */
-    data class Output(val verilog: String, val timingReport: String?)
+    /**
+     * What [compileWithReport] produces: the Verilog, the timing report if one was asked for, and what a top-level
+     * `@valid(k)` or `@valid(*)` requires of its environment (printed on every compile: type-system.md).
+     */
+    data class Output(val verilog: String, val timingReport: String?, val spacings: List<String> = emptyList())
 
     /**
      * [beforeRename] sees the netlist after every transformer but [Renamer], while node names still say
@@ -252,6 +257,24 @@ object Compiler {
 
     fun compile(gapl: String, options: Options): String = compileWithReport(gapl, options).verilog
 
+    /**
+     * Each top-level `@valid` function with a written spacing, and what it requires: items at least k cycles apart.
+     * `@valid(*)` is 1 unless island retiming chose more. Plain `@valid` (k = 1) needs no line.
+     */
+    fun topLevelSpacings(modules: List<Module>): List<String> {
+        val called = modules.flatMap { it.getBodyNodes() }.filterIsInstance<ModuleInvocationNode>().map { it.invocation }.toSet()
+        return modules.filter { it.invocation !in called }.mapNotNull { module ->
+            val name = module.invocation.gaplFunctionName
+            val k = when (val spacing = module.spacing) {
+                is Spacing.Fixed -> spacing.cycles.takeIf { it > 1 } ?: return@mapNotNull null
+                is Spacing.Chosen -> spacing.cycles
+                Spacing.Free -> 1
+                null -> return@mapNotNull null
+            }
+            "$name is ${module.spacing}: its inputs must be at least $k cycle${if (k == 1) "" else "s"} apart"
+        }
+    }
+
     fun compileWithReport(gapl: String, options: Options): Output {
         val delayModel = options.effectiveDelayModel
         if (options.timingReport && delayModel == null) {
@@ -288,7 +311,7 @@ object Compiler {
             loweredModules.map { VerilogBuilder.verilogModuleFromGAPLModule(it, options.maxFanout) }
         }
         val verilog = Logger.run("Verilog Serializer", Logger.Level.INFO) { verilogIrModules.joinToString("\n") { it.verilogSerialize() } }
-        return Output(verilog, timingReport)
+        return Output(verilog, timingReport, topLevelSpacings(transformedModules))
     }
 
 }

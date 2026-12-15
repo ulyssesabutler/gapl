@@ -173,8 +173,15 @@ object HandshakeLowering {
         doneRegisters.forEachIndexed { o, (next, _) ->
             gates.drive(next, gates.and(listOf(gates.not(enable), gates.or(listOf(done[o], taken[o])))))
         }
-        val inReady = gates.and(listOf(allValid, enable))
-        return List(function.inputCount) { inReady } + outValid + lasts + enable
+        // Spaced (2d step 3): which of the last spacing - 1 enabled cycles took an item; none may have.
+        val recent = List(function.spacing - 1) { gates.register() }
+        val clear = recent.takeIf { it.isNotEmpty() }?.let { gates.not(gates.or(it.map { r -> r.second })) }
+        val inReady = gates.and(listOfNotNull(allValid, enable, clear))
+        recent.forEachIndexed { i, (next, current) ->
+            gates.drive(next, gates.mux(enable, current, if (i == 0) inReady else recent[i - 1].second))
+        }
+        val calleeValid = clear?.let { inValid.map { valid -> gates.and(listOf(valid, it)) } }.orEmpty()
+        return List(function.inputCount) { inReady } + outValid + lasts + enable + calleeValid
     }
 
     /*
