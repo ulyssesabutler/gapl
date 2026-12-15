@@ -238,7 +238,8 @@ output port), which every downstream stage carries as ordinary ports. `NodeBuild
 them, inserting control primitives — `ValidDelayFunction` (a `@valid` island; it carries the island's `last`
 flags beside `valid`, and a feed-forward island over a call names that call in `island`, which is how the
 compiler's 2d island retiming sets its depth), `IslandControlFunction`
-(a `@ready_valid` island, and `fork_eager`), `LazyForkFunction`. These *are* `PredefinedFunction` subtypes,
+(a `@ready_valid` island, and `fork_eager`; it too carries the island's `last` flags and names a coercion-B call,
+and at depth > 0 lowers to a `valid`/`last` pipeline with an `enable` output that stalls the island), `LazyForkFunction`. These *are* `PredefinedFunction` subtypes,
 deliberately first-class through the transformer pipeline (so retiming can tell control plumbing from
 datapath), but `netlistir/util/HandshakeLowering` expands them into gates and registers after the
 compiler's transformers and in `simengine`'s `Engine.build`, so Verilog emission and the simulator never

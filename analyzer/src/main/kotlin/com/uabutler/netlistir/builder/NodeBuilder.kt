@@ -443,11 +443,16 @@ class NodeBuilder(
 
         val hooks = island.accumulator
         val inputCount = island.inputs.size + (if (hooks != null) 1 else 0)
+        // A coercion-B island over a call names it, so island retiming can pipeline the control to match (2d).
+        val call = (island.inputs.map { it.parentNode } + island.outputs.map { it.parentNode }).firstOrNull() as? ModuleInvocationNode
         val function = IslandControlFunction(
             inputCount, island.outputs.size, producedByCallee = island.calleeValids != null || hooks != null,
+            lastCount = island.lastCount,
+            island = call?.takeIf { island.calleeValids == null && hooks == null }?.name(),
         )
         val control = createHandshakeNode(function, island.span)
-        val relays = lastRelays(island.lastCount, island.span)
+        // The `last` flags ride through the control, which delays them alongside valid once pipelined.
+        val relays = List(island.lastCount) { inputBit(control, function.lastIn(it)) to outputBit(control, function.lastOut(it)) }
         hooks?.let { module.connect(it.fire, outputBit(control, function.inReady(0))) }    // in_ready is fire
         // Coercion C freezes the callee: its state advances only on beats this island accepts.
         island.calleeValids?.get(HandshakePorts.ENABLE)?.let { module.connect(it.wires().single() as InputWire, outputBit(control, function.inReady(0))) }

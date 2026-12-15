@@ -75,8 +75,8 @@ class MapLifecyclesDiagnosticsTest {
         while (true) {
             val source = module.getConnectionForInputWireOrNull(current)!!.source
             val node = source.parentWireVector.parentGroup.parentNode
-            if (node !is PassThroughNode && !isLastRelay(node, source)) return node.name()
-            current = node.inputWires()[node.outputWires().indexOf(source)]
+            current = if (node is PassThroughNode) node.inputWires()[node.outputWires().indexOf(source)]
+                else lastRelaySource(node, source) ?: return node.name()
         }
     }
 
@@ -199,8 +199,8 @@ class MapLifecyclesDiagnosticsTest {
         while (true) {
             val source = module.getConnectionForInputWireOrNull(current)!!.source
             val node = source.parentWireVector.parentGroup.parentNode
-            if (node !is PassThroughNode && !isLastRelay(node, source)) return node
-            current = node.inputWires()[node.outputWires().indexOf(source)]
+            current = if (node is PassThroughNode) node.inputWires()[node.outputWires().indexOf(source)]
+                else lastRelaySource(node, source) ?: return node
         }
     }
 
@@ -275,9 +275,17 @@ class MapLifecyclesDiagnosticsTest {
     }
 }
 
-// A `@valid` island's delay carries its `last` flags beside `valid` (output i > 0 from input i); unretimed it is
-// a relay for them.
-private fun isLastRelay(node: com.uabutler.netlistir.netlist.Node, source: com.uabutler.netlistir.netlist.OutputWire) =
-    node is com.uabutler.netlistir.netlist.PredefinedFunctionNode &&
-        node.predefinedFunction is com.uabutler.netlistir.util.ValidDelayFunction &&
-        node.outputWires().indexOf(source) > 0
+
+// Island control carries `last` flags beside `valid`: a `@valid` island's delay (output i > 0 from input i) and a
+// `@ready_valid` island's control (its last_out_k from last_in_k). Unretimed they are relays for them. Returns the
+// input a relayed output comes from, or null.
+private fun lastRelaySource(node: com.uabutler.netlistir.netlist.Node, source: com.uabutler.netlistir.netlist.OutputWire): com.uabutler.netlistir.netlist.InputWire? {
+    if (node !is com.uabutler.netlistir.netlist.PredefinedFunctionNode) return null
+    val index = node.outputWires().indexOf(source)
+    return when (val function = node.predefinedFunction) {
+        is com.uabutler.netlistir.util.ValidDelayFunction -> if (index > 0) node.inputWires()[index] else null
+        is com.uabutler.netlistir.util.IslandControlFunction ->
+            (0 until function.lastCount).firstOrNull { function.lastOut(it) == index }?.let { node.inputWires()[function.lastIn(it)] }
+        else -> null
+    }
+}

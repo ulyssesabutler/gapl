@@ -10,8 +10,8 @@ import kotlin.test.assertTrue
 
 /**
  * Retiming a protocol'd function would break its handshake (it adds latency at the module boundary), so a
- * design using a protocol is retimed island by island (stage 2d of type-system.md; see IslandRetimingTest).
- * Step 1 covers @valid; the compiler still refuses `--retime` on a design that uses @ready_valid.
+ * design using a protocol is retimed island by island (stage 2d of type-system.md; see IslandRetimingTest),
+ * which needs a monolithic solver.
  */
 class RetimeGuardTest {
 
@@ -57,15 +57,17 @@ class RetimeGuardTest {
     """.trimIndent()
 
     @Test
-    fun `retiming a design that uses @ready_valid is refused`() {
-        val error = assertFailsWith<InvalidCompilerOptionsException> { Compiler.compile(readyValidDesign, options(unitDelay)) }
-        assertContains(error.message!!, "test")
-        assertContains(error.message!!, "@ready_valid")
+    fun `a @ready_valid design retimes island by island, keeping the island's module`() {
+        val verilog = Compiler.compile(readyValidDesign, options(unitDelay))
+        assertTrue("module test" in verilog && "module inc" in verilog, verilog)
     }
 
     @Test
-    fun `the same design compiles unretimed`() {
-        assertTrue(Compiler.compile(readyValidDesign, options(retime = null)).contains("module test"))
+    fun `a protocol'd design is refused a hierarchical solver`() {
+        val error = assertFailsWith<InvalidCompilerOptionsException> {
+            Compiler.compile(readyValidDesign, options(unitDelay).copy(flattenMode = com.uabutler.netlistir.transformer.Flattener.Mode.NONE))
+        }
+        assertContains(error.message!!, "monolithic")
     }
 
     @Test

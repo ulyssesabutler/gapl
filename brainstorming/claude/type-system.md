@@ -1307,6 +1307,29 @@ Mechanics in `compiler/CLAUDE.md` (the `--retime` gotcha); in short:
   accumulators but not pipelined islands, which is harmless while that port is tied high at the top (it is
   only ever driven low under coercion C, a `@ready_valid` island: step 1's second half). Nothing has met Vivado.
 
+**2d step 1, second half built (2026-12-14): `@ready_valid` feed-forward islands.** `--retime` now accepts every
+design. A coercion-B island's callee is retimed alone as above; its `IslandControlFunction` takes depth L and holds an
+L-stage `valid` (and `last`) pipeline whose `enable` - every output has taken the head item, or there is none -
+advances it, takes the inputs (`in_ready = all_valid && enable`), and, through an `island$$enable` port added to the
+callee, holds every callee register: the stall-first decision. Following the 2d plan, the freeze is an explicit
+netlist port (as 3c.3's), so `simengine` needs nothing new. Findings:
+
+- *Multi-output islands needed one retimer fix.* With outputs at different depths the solver may leave registers on
+  a virtual output edge, which `toModule` rejected; they are moved onto the shallow output's real edges
+  (`Retimer.registersOffVirtualEdges`), delaying it to the island's one latency. A no-op wherever it used to succeed.
+- *Coercion C stays combinational.* Its control learns what the `@valid` callee produced in the same cycle and
+  stalls nothing inside it, so islands anywhere beneath a coercion-C callee are not retimed (logged). Pipelining
+  them means stalling the callee's `valid` delay lines too: with step 2, which freezes state under C anyway.
+- *Cost, as expected:* the `enable` reaches every register of the island (`--max-fanout` marks the port), and
+  `ready` crosses each island combinationally, so a chain of islands makes a long `ready` path - skid buffers'
+  job later. In the unretimed corpus at a period of 5 (an add costing 5) only four fixtures pipeline at all, one
+  cycle each; the dedicated designs cover depths 2 and 3 and a two-output island.
+- *Checked* in `simengine` (each design run on its own with random gaps and back-pressure, sources holding items
+  until taken, outputs' items compared) over every protocol'd `sim-test` design but `aes`, and in Verilator
+  (`verilator-test/tests/ready-valid-retiming`, with a scoreboard and a hold check on every output). Callee
+  registers not held, a pipeline one stage short, and inputs taken while stalled each fail the simulation tests;
+  an island enable tied high fails the Verilator harness.
+
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the
 cycles between items an implementation can accept.

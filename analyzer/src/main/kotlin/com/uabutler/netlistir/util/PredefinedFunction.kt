@@ -341,34 +341,61 @@ data class ValidDelayFunction(
  * A @ready_valid island's control (type-system.md §5, "2c design"), for an island over a @pure callee
  * (coercion B), over a @valid callee (coercion C, whose own output valids arrive as `produced`), and - as
  * the identity island with one input - fork_eager. Inputs, in order: `in_valid` per input channel,
- * `out_ready` per output channel, then (C only) `produced` per output. Outputs: `in_ready` per input, then
- * `out_valid` per output. Holds one done bit per output (none with a single output), recording which
- * outputs already took the current item; all inputs are consumed together once every produced output has.
+ * `out_ready` per output channel, then (C only) `produced` per output, then the island's `last` flags.
+ * Outputs: `in_ready` per input, then `out_valid` per output, then the `last` flags, then (depth > 0 only)
+ * `enable`. Holds one done bit per output (none with a single output), recording which outputs already took
+ * the current item; all inputs are consumed together once every produced output has.
+ *
+ * Stage 2d: a coercion-B island over a call names that call in [island], and once retiming has given the callee
+ * a latency, [depth] is that latency. The control then holds a `valid` (and `last`) pipeline of that depth, and
+ * `enable` - high unless the item at its head is still waiting for an output - advances it and the callee's
+ * registers together: the island stalls as a whole. Inputs are taken when they are all valid and it advances.
+ * At depth 0 this is exactly the 2c behaviour.
  */
 data class IslandControlFunction(
     val inputCount: Int,
     val outputCount: Int,
     val producedByCallee: Boolean,
+    val depth: Int = 0,
+    val lastCount: Int = 0,
+    val island: String? = null,
 ): PredefinedFunction(
     inputs = List(inputCount) { IO("in_valid_$it", wire()) } +
         List(outputCount) { IO("out_ready_$it", wire()) } +
-        (if (producedByCallee) List(outputCount) { IO("produced_$it", wire()) } else emptyList()),
-    outputs = List(inputCount) { IO("in_ready_$it", wire()) } + List(outputCount) { IO("out_valid_$it", wire()) },
+        (if (producedByCallee) List(outputCount) { IO("produced_$it", wire()) } else emptyList()) +
+        List(lastCount) { IO("last_in_$it", wire()) },
+    outputs = List(inputCount) { IO("in_ready_$it", wire()) } + List(outputCount) { IO("out_valid_$it", wire()) } +
+        List(lastCount) { IO("last_out_$it", wire()) } +
+        (if (depth > 0) listOf(IO("enable", wire())) else emptyList()),
 ) {
+    init {
+        require(depth == 0 || !producedByCallee) { "only a coercion-B island is pipelined" }
+    }
+
     fun inValid(i: Int) = i
     fun outReady(o: Int) = inputCount + o
     fun produced(o: Int) = inputCount + outputCount + o
+    fun lastIn(k: Int) = inputCount + outputCount + (if (producedByCallee) outputCount else 0) + k
     fun inReady(i: Int) = i
     fun outValid(o: Int) = inputCount + o
+    fun lastOut(k: Int) = inputCount + outputCount + k
+    val enable get() = inputCount + outputCount + lastCount
 
-    // Never out_ready -> out_valid: an output's valid depends on ready only through its done bit.
+    // Never out_ready -> out_valid: an output's valid depends on ready only through its done bit. Pipelined, only
+    // the ready path stays combinational: in_ready and enable wait on the head's outputs being taken.
     override val combinationalPaths: Map<Int, Set<Int>> get() {
         val allInReady = (0 until inputCount).map(::inReady).toSet()
         val allOutValid = (0 until outputCount).map(::outValid).toSet()
         return buildMap {
+            if (depth > 0) {
+                (0 until inputCount).forEach { put(inValid(it), allInReady) }
+                (0 until outputCount).forEach { put(outReady(it), allInReady + enable) }
+                return@buildMap
+            }
             (0 until inputCount).forEach { put(inValid(it), allInReady + if (producedByCallee) emptySet() else allOutValid) }
             (0 until outputCount).forEach { put(outReady(it), allInReady) }
             if (producedByCallee) (0 until outputCount).forEach { put(produced(it), allInReady + outValid(it)) }
+            (0 until lastCount).forEach { put(lastIn(it), setOf(lastOut(it))) }
         }
     }
 }

@@ -1,0 +1,25 @@
+// Stage 2d, step 1: retiming a @ready_valid design. Each island's callee is retimed alone; its control holds a
+// valid (and `last`) pipeline as deep as the latency it gained, and stalls the island as a whole - callee
+// registers included, through their `island$$enable` - while the item at its head waits for an output. `chain`
+// is three dependent adds; `both` joins two channels and has a deep output and a shallow one, so the shallow
+// one is delayed to match.
+interface word wire[16]
+
+function chain() i: word => o: word {
+    i, i => add(16) => declare a: word;
+    a, i => add(16) => declare b: word;
+    b, a => add(16) => declare c: word;
+    c, b => bitwise_xor(16) => o;
+}
+
+function both() x: word, y: word => s: word, d: word {
+    x, y => add(16) => declare t: word;
+    t, x => add(16) => declare u: word;
+    u, y => add(16) => s;
+    x, y => bitwise_xor(16) => d;
+}
+
+@ready_valid function test() i: stream(word), x: word, y: word => o: stream(word), s: word, d: word {
+    i => map(stream(word), word, chain()) => o;
+    x, y => both()@ready_valid => s, d;
+}

@@ -4,7 +4,7 @@ import com.uabutler.netlistir.builder.util.HandshakePorts
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import com.uabutler.netlistir.transformer.Flattener
-import com.uabutler.netlistir.transformer.IslandRetimer
+import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.netlistir.util.isRegister
 import com.uabutler.simengine.Engine
@@ -17,9 +17,11 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Stage 2d, step 1: `--retime` on designs using `@valid` retimes each feed-forward island alone and delays its
- * `valid` and `last` by the latency it gained. Behaviour is checked latency-insensitively: under `@valid` a
- * design's meaning is the sequence of beats on each output, not the cycle each arrives in.
+ * Stage 2d, step 1: `--retime` on a design using a protocol retimes each feed-forward island alone and pipelines
+ * its control to the latency it gained - a `@valid` island's `valid` and `last` delayed, a `@ready_valid` island
+ * stalling as a whole. Behaviour is checked latency-insensitively: a design's meaning is the sequence of items on
+ * each channel, not the cycle each arrives in, so each design runs on its own (under `@ready_valid` they accept
+ * inputs on different cycles) and only what crossed each output is compared.
  */
 class IslandRetimingTest {
 
@@ -30,7 +32,7 @@ class IslandRetimingTest {
         it.copy(retime = TimingAnalysisTest.delay, retimingClockPeriod = period)
     }
 
-    private val chain = """
+    private val functions = """
         interface word wire[16]
 
         function chain() i: word => o: word {
@@ -44,6 +46,16 @@ class IslandRetimingTest {
             i, i => add(16) => o;
         }
 
+        function both() x: word, y: word => s: word, d: word {
+            x, y => add(16) => declare t: word;
+            t, x => add(16) => declare u: word;
+            u, y => add(16) => s;
+            x, y => bitwise_xor(16) => d;
+        }
+    """.trimIndent()
+
+    private val validDesign = functions + """
+
         @valid function test() i: stream(word) => o: stream(word), p: word {
             i => map(stream(word), word, chain()) => o;
             literal(16, 7)@valid => declare k: word;
@@ -51,51 +63,96 @@ class IslandRetimingTest {
         }
     """.trimIndent()
 
-    private fun depths(modules: List<Module>, name: String) = modules.single { it.invocation.gaplFunctionName == name }
-        .getBodyNodes().filterIsInstance<PredefinedFunctionNode>()
-        .mapNotNull { it.predefinedFunction as? ValidDelayFunction }
+    private val readyValidDesign = functions + """
+
+        @ready_valid function test() i: stream(word), x: word, y: word => o: stream(word), s: word, d: word {
+            i => map(stream(word), word, chain()) => o;
+            x, y => both()@ready_valid => s, d;
+        }
+    """.trimIndent()
+
+    private fun controls(modules: List<Module>) = modules.flatMap { it.getBodyNodes() }
+        .filterIsInstance<PredefinedFunctionNode>()
+        .map { it.predefinedFunction }
+
+    private fun module(modules: List<Module>, name: String) = modules.single { it.invocation.gaplFunctionName == name }
+
+    private fun pipelined(module: Module) = module.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isRegister }
 
     @Test
-    fun `a deep island gains latency and its valid and last are delayed to match`() {
-        val modules = PassEquivalence.transformed(chain, retimed(5))
-        val island = modules.single { it.invocation.gaplFunctionName == "chain" }
-        assertTrue(island.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isRegister }, "chain was not pipelined")
-        val latency = IslandRetimer.latency(island.toMutableModule())
-        assertEquals(3, latency)    // three adds of 5 at a period of 5
-
-        val delays = depths(modules, "test")
-        assertEquals(setOf(3, 0), delays.map { it.depth }.toSet())
+    fun `a deep @valid island gains latency and its valid and last are delayed to match`() {
+        val modules = PassEquivalence.transformed(validDesign, retimed(5))
+        assertTrue(pipelined(module(modules, "chain")), "chain was not pipelined")
+        val delays = controls(listOf(module(modules, "test"))).filterIsInstance<ValidDelayFunction>()
+        assertEquals(setOf(3, 0), delays.map { it.depth }.toSet())    // three adds of 5 at a period of 5; twice is one
         assertEquals(1, delays.single { it.depth == 3 }.lastCount)   // the stream's `last` rides with `valid`
-        assertEquals(3, validBeatsEquivalence(chain, retimed(5)).maxLatency)
+        assertEquals(3, equivalent(validDesign, retimed(5)))
+    }
+
+    @Test
+    fun `a deep @ready_valid island stalls as a whole, its callee frozen through island enable`() {
+        val modules = PassEquivalence.transformed(readyValidDesign, retimed(5))
+        val islands = controls(listOf(module(modules, "test"))).filterIsInstance<IslandControlFunction>()
+        assertEquals(setOf(3, 2), islands.map { it.depth }.toSet())
+        assertEquals(1, islands.single { it.depth == 3 }.lastCount)
+        listOf("chain", "both").forEach { name ->
+            assertTrue(module(modules, name).getInputNodes().any { it.name() == HandshakePorts.ENABLE }, "$name has no island enable")
+        }
+        assertEquals(3, equivalent(readyValidDesign, retimed(5)))
+    }
+
+    @Test
+    fun `a multi-output island's shallow output is delayed to its deep one's latency`() {
+        val both = module(PassEquivalence.transformed(readyValidDesign, retimed(5)), "both")
+        assertEquals(2, latencyIgnoringHold(both))
+    }
+
+    // IslandRetimer.latency walks first inputs, and a held register's mux has the enable first: count instead the
+    // registers in front of each output along data inputs.
+    private fun latencyIgnoringHold(module: Module): Int {
+        val mutable = module.toMutableModule()
+        val depths = mutable.getOutputNodes().map { output ->
+            var wire = mutable.getConnectionForInputWire(output.inputWires().first()).source
+            var count = 0
+            while (true) {
+                val node = wire.parentWireVector.parentGroup.parentNode
+                if (node !is PredefinedFunctionNode || node.inputWires().isEmpty()) break
+                val function = node.predefinedFunction
+                val next = when {
+                    function.isRegister -> { count++; node.inputWires()[node.outputWires().indexOf(wire)] }
+                    function is com.uabutler.netlistir.util.MuxFunction -> node.inputWires()[1 + node.inputWires().size / 2 + node.outputWires().indexOf(wire)]
+                    else -> node.inputWires().first()
+                }
+                wire = mutable.getConnectionForInputWire(next).source
+            }
+            count
+        }
+        assertEquals(1, depths.toSet().size, "outputs at different depths: $depths")
+        return depths.first()
     }
 
     @Test
     fun `without a target the minimum period is found per island`() {
-        validBeatsEquivalence(chain, retimed(5).copy(retimingClockPeriod = null))
+        equivalent(validDesign, retimed(5).copy(retimingClockPeriod = null))
+        equivalent(readyValidDesign, retimed(5).copy(retimingClockPeriod = null))
     }
 
     @Test
-    fun `every @valid sim-test design behaves the same retimed`() {
-        val validOnly = PassEquivalence.corpus().filter { (_, gapl) -> "@valid" in gapl && "@ready_valid" !in gapl }
-        assertTrue(validOnly.size >= 5, "expected the @valid fixtures, found ${validOnly.map { it.first }}")
-        val pipelined = validOnly.filter { (name, gapl) ->
-            runCatching { validBeatsEquivalence(gapl, retimed(5)).maxLatency > 0 }
-                .getOrElse { throw AssertionError("$name: ${it.message}", it) }
-        }
-        assertTrue(pipelined.isNotEmpty(), "no fixture had an island deep enough to pipeline")
+    fun `every sim-test design behaves the same retimed`() {
+        val protocol = PassEquivalence.corpus().filter { (name, gapl) -> name != "aes" && ("@valid" in gapl || "@ready_valid" in gapl) }
+        assertTrue(protocol.size >= 15, "expected the protocol fixtures, found ${protocol.map { it.first }}")
+        val pipelined = protocol.filter { (name, gapl) ->
+            runCatching { equivalent(gapl, retimed(5)) > 0 }.getOrElse { throw AssertionError("$name: ${it.message}", it) }
+        }.map { it.first }
+        assertTrue(pipelined.any { name -> "@ready_valid" in protocol.toMap().getValue(name) }, "no @ready_valid fixture was pipelined: $pipelined")
+        assertTrue(pipelined.any { name -> "@ready_valid" !in protocol.toMap().getValue(name) }, "no @valid fixture was pipelined: $pipelined")
     }
 
     @Test
-    fun `@ready_valid is refused`() {
-        val gapl = PassEquivalence.corpus().first { it.first == "ready-valid-channels" }.second
-        val error = assertFailsWith<InvalidCompilerOptionsException> { PassEquivalence.transformed(gapl, retimed(5)) }
-        assertTrue("@ready_valid" in error.message!!, error.message)
-    }
-
-    @Test
-    fun `a hierarchical solver is refused for a @valid design`() {
+    fun `a hierarchical solver is refused for a protocol'd design`() {
         val options = retimed(5).copy(flattenMode = Flattener.Mode.NONE)
-        assertFailsWith<InvalidCompilerOptionsException> { PassEquivalence.transformed(chain, options) }
+        assertFailsWith<InvalidCompilerOptionsException> { PassEquivalence.transformed(validDesign, options) }
+        assertFailsWith<InvalidCompilerOptionsException> { PassEquivalence.transformed(readyValidDesign, options) }
     }
 
     @Test
@@ -110,76 +167,103 @@ class IslandRetimingTest {
         assertEquals(listOf("test"), modules.map { it.invocation.gaplFunctionName })
     }
 
-    class Result(val maxLatency: Int)
-
     /**
-     * Drives the unretimed and retimed designs with the same random, well-formed `@valid` inputs, then lets them
-     * drain, and compares each output's sequence of valid beats (data and `last` flags). A constant island emits
-     * every cycle, so the retimed design may have up to its latency fewer beats; only the common prefix is compared.
+     * Runs the unretimed and the retimed design, each on its own, with the same items on every input channel (from
+     * a per-channel generator) and random gaps and back-pressure, and asserts every output carried the same items.
+     * A source holds an item until it is taken (`@valid` takes it at once). Returns the deepest island control.
      */
-    private fun validBeatsEquivalence(gapl: String, options: Compiler.Options, cycles: Int = 60, drain: Int = 40, seed: Int = 7): Result {
+    private fun equivalent(gapl: String, options: Compiler.Options, items: Int = 30, seed: Int = 7): Int {
         val reference = PassEquivalence.transformed(gapl, PassEquivalence.options())
         val candidate = PassEquivalence.transformed(gapl, options)
-        val maxLatency = candidate.filter { it.invocation.gaplFunctionName != "test" }
-            .filter { m -> m.getBodyNodes().any { it is PredefinedFunctionNode && it.predefinedFunction.isRegister } }
-            .maxOfOrNull { runCatching { IslandRetimer.latency(it.toMutableModule()) }.getOrDefault(0) } ?: 0
+        val depth = controls(candidate).maxOfOrNull {
+            when (it) { is ValidDelayFunction -> it.depth; is IslandControlFunction -> it.depth; else -> 0 }
+        } ?: 0
 
         val top = reference.single { it.invocation.gaplFunctionName == "test" }.invocation
-        val a = Engine.build(reference, top)
-        val b = Engine.build(candidate, top)
-        val inputs = a.top.module.getInputNodes().map { it.name() }
-        val outputs = a.top.module.getOutputNodes().map { it.name() }.filter { !HandshakePorts.isHandshakePort(it) }
+        val expected = run(reference, top, items, seed)
+        val actual = run(candidate, top, items, seed)
+        assertEquals(expected.rejection, actual.rejection, "only one design rejected its input")
+        assertTrue(expected.beats.values.any { it.isNotEmpty() }, "no output ever carried an item - the test drives nothing")
+        expected.beats.forEach { (output, want) ->
+            val got = actual.beats.getValue(output)
+            val common = minOf(want.size, got.size)
+            assertEquals(want.take(common), got.take(common), "$output's items differ")
+            // Always-valid (constant) outputs run ahead or behind by the latency; anything else must match exactly.
+            if (expected.rejection == null && !expected.constant.getValue(output)) assertEquals(want.size, got.size, "$output carried a different number of items")
+        }
+        return depth
+    }
 
-        val random = Random(seed)
-        val beats = listOf(a, b).associateWith { outputs.associateWith { mutableListOf<List<Boolean>>() } }
-        for (cycle in 0 until cycles + drain) {
-            val driving = cycle < cycles
-            val values = inputs.associateWith { name -> a.top.module.getInputNode(name).outputWires().map { random.nextBoolean() } }.toMutableMap()
-            inputs.filter { it.contains("\$\$last") }.groupBy { it.substringBefore("\$\$") }.forEach { (_, flags) ->
-                // Outer flags imply inner ones: depth 0 (`$$last`) is outermost.
-                flags.sortedByDescending { it.length }.zipWithNext { inner, outer -> values[outer] = listOf(values[outer]!!.single() && values[inner]!!.single()) }
-            }
-            inputs.forEach { name ->
-                val bits = when {
-                    name == HandshakePorts.ENABLE -> listOf(true)
-                    name.endsWith("\$\$valid") -> listOf(driving && random.nextInt(4) != 0)
-                    else -> values.getValue(name)
-                }
-                listOf(a, b).forEach { engine -> engine.top.module.getInputNode(name).outputWires().zip(bits).forEach { (w, v) -> engine.top.write(w, v) } }
-            }
-            // Random flags soon break a `seq`'s contract (a runt), which the simulator rejects: both must reject it
-            // alike, and there is nothing more to compare.
-            val rejected = listOf(a, b).map { engine -> runCatching { engine.settle() }.exceptionOrNull()?.message }
-            if (rejected.any { it != null }) {
-                assertEquals(rejected[0], rejected[1], "only one design rejected cycle $cycle's input")
-                break
-            }
-            listOf(a, b).forEach { engine ->
-                outputs.forEach { output ->
-                    val node = engine.top.module.getOutputNode(HandshakePorts.valid(output))
-                    if (engine.top.read(node.inputWires().single())) {
-                        val lasts = engine.top.module.getOutputNodes().filter { it.name().startsWith("$output\$\$last") }.sortedBy { it.name() }
-                        val bits = (listOf(engine.top.module.getOutputNode(output)) + lasts).flatMap { n -> n.inputWires().map { engine.top.read(it) } }
-                        beats.getValue(engine).getValue(output) += bits
-                    }
-                }
-            }
-            val rejectedTick = listOf(a, b).map { engine -> runCatching { engine.tick() }.exceptionOrNull()?.message }
-            if (rejectedTick.any { it != null }) {
-                assertEquals(rejectedTick[0], rejectedTick[1], "only one design rejected cycle $cycle's tick")
-                break
-            }
+    private class Run(val beats: Map<String, List<List<Boolean>>>, val constant: Map<String, Boolean>, val rejection: String?)
+
+    private fun run(modules: List<Module>, top: Module.Invocation, items: Int, seed: Int, maxCycles: Int = 600, drain: Int = 60): Run {
+        val engine = Engine.build(modules, top)
+        val module = engine.top.module
+        fun input(name: String) = module.getInputNode(name).outputWires()
+        fun write(name: String, bits: List<Boolean>) = input(name).zip(bits).forEach { (w, v) -> engine.top.write(w, v) }
+        fun read(name: String) = module.getOutputNode(name).inputWires().map { engine.top.read(it) }
+        val inputNames = module.getInputNodes().map { it.name() }.toSet()
+        val outputNames = module.getOutputNodes().map { it.name() }.toSet()
+        val inChannels = inputNames.filter { !HandshakePorts.isHandshakePort(it) }.sorted()
+        val outChannels = outputNames.filter { !HandshakePorts.isHandshakePort(it) }.sorted()
+        fun lasts(channel: String, names: Set<String>) = names.filter { it.startsWith("$channel\$\$last") }.sortedBy { it.length }
+
+        // Each channel's items come from its own generator, so both designs see the same ones whatever they accept when.
+        val generators = inChannels.associateWith { Random(seed * 31 + inChannels.indexOf(it)) }
+        val remaining = inChannels.associateWith { items }.toMutableMap()
+        fun nextItem(channel: String): List<Boolean> {
+            val random = generators.getValue(channel)
+            val data = input(channel).map { random.nextBoolean() }
+            // Flags outermost first; an outer one implies every inner one.
+            val flags = lasts(channel, inputNames).map { random.nextInt(4) == 0 }.toMutableList()
+            for (k in flags.indices.reversed().drop(1)) flags[k] = flags[k] && flags[k + 1]
+            return data + flags
         }
-        outputs.forEach { output ->
-            val expected = beats.getValue(a).getValue(output)
-            val actual = beats.getValue(b).getValue(output)
-            val stopped = beats.getValue(a).values.sumOf { it.size } < cycles / 4    // rejected early: little to compare
-            assertTrue(expected.isNotEmpty() || stopped, "$output never valid - the test drives nothing")
-            // Cut short by a rejection, the retimed design's last `maxLatency` beats were still in flight.
-            assertTrue(actual.size >= expected.size - maxLatency * (outputs.size + 1), "$output: ${actual.size} beats retimed, ${expected.size} unretimed")
-            val common = minOf(expected.size, actual.size)
-            assertEquals(expected.take(common), actual.take(common), "$output's beats differ")
+        val presented = mutableMapOf<String, List<Boolean>>()
+        val timing = Random(seed + 1)
+        val beats = outChannels.associateWith { mutableListOf<List<Boolean>>() }
+        val validCycles = outChannels.associateWith { 0 }.toMutableMap()
+        var cycles = 0
+        var idle = 0
+
+        while (cycles < maxCycles && idle < drain) {
+            cycles++
+            inChannels.forEach { channel ->
+                if (channel !in presented && remaining.getValue(channel) > 0 && timing.nextInt(4) != 0) {
+                    presented[channel] = nextItem(channel)
+                    remaining[channel] = remaining.getValue(channel) - 1
+                }
+                val item = presented[channel]
+                val width = input(channel).size
+                write(channel, item?.take(width) ?: List(width) { false })
+                lasts(channel, inputNames).forEachIndexed { k, flag -> write(flag, listOf(item?.get(width + k) ?: false)) }
+                write(HandshakePorts.valid(channel), listOf(item != null))
+            }
+            if (HandshakePorts.ENABLE in inputNames) write(HandshakePorts.ENABLE, listOf(true))
+            outChannels.forEach { channel ->
+                if (HandshakePorts.ready(channel) in inputNames) write(HandshakePorts.ready(channel), listOf(timing.nextInt(3) != 0))
+            }
+
+            runCatching { engine.settle() }.exceptionOrNull()?.let { return Run(beats, validCycles.mapValues { false }, it.message) }
+            var moved = false
+            outChannels.forEach { channel ->
+                val valid = read(HandshakePorts.valid(channel)).single()
+                if (valid) validCycles[channel] = validCycles.getValue(channel) + 1
+                val ready = HandshakePorts.ready(channel) !in inputNames || input(HandshakePorts.ready(channel)).let { w -> engine.top.read(w.single()) }
+                if (valid && ready) {
+                    beats.getValue(channel) += read(channel) + lasts(channel, outputNames).flatMap(::read)
+                    moved = true
+                }
+            }
+            inChannels.filter { it in presented }.forEach { channel ->
+                val taken = HandshakePorts.ready(channel) !in outputNames || read(HandshakePorts.ready(channel)).single()
+                if (taken) { presented.remove(channel); moved = true }
+            }
+            runCatching { engine.tick() }.exceptionOrNull()?.let { return Run(beats, validCycles.mapValues { false }, it.message) }
+            val sourcesDone = inChannels.all { it !in presented && remaining.getValue(it) == 0 }
+            idle = if (sourcesDone && !moved) idle + 1 else 0
         }
-        return Result(maxLatency)
+        // A channel valid on every cycle is a constant island's: it never runs dry, so its count is the run's length.
+        return Run(beats, validCycles.mapValues { (_, n) -> n == cycles }, null)
     }
 }

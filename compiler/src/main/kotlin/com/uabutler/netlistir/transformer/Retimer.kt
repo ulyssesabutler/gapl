@@ -8,6 +8,7 @@ import com.uabutler.netlistir.netlist.MutableModule
 import com.uabutler.netlistir.netlist.Node
 import com.uabutler.netlistir.netlist.OutputNode
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
+import com.uabutler.netlistir.netlist.VirtualIONode
 import com.uabutler.netlistir.transformer.util.retiming.HierarchicalRetimer
 import com.uabutler.netlistir.transformer.util.retiming.PerPortHierarchicalRetimer
 import com.uabutler.util.PropagationDelay
@@ -158,6 +159,34 @@ class Retimer(
     }
 
     /** Retimes one module on its own (monolithic mode): its inputs share one lag and its outputs another. */
+    /**
+     * A solver may leave registers on a virtual IO edge - between the super input and an input (or a constant), or
+     * between an output and the super output - when a module's outputs sit at different depths: the shallow output's
+     * registers belong after it. [NetlistLeisersonCircuitConverter.toModule] can only build registers between real
+     * nodes, so each such node's lag is shifted to move them onto its real edges instead: an input's (or constant's)
+     * outgoing edges, an output's incoming ones. That moves registers across a node with no inputs, or an IO node of
+     * no delay, so no path gets longer and the clock period still holds; and every input then shares the super
+     * input's lag and every output the super output's, which is what gives a module one latency on every path.
+     * Where no virtual edge carries a register this changes nothing.
+     */
+    private fun registersOffVirtualEdges(
+        graph: LeisersonCircuitGraph<MutableModule, Node, Collection<NonRegisterConnection>>,
+    ): LeisersonCircuitGraph<MutableModule, Node, Collection<NonRegisterConnection>> {
+        fun WeightedGraph.Node<Node>.virtual() = value is VirtualIONode
+        val onBoundary = graph.edges.filter { it.weight != 0 && (it.source.virtual() != it.sink.virtual()) }
+        if (onBoundary.isEmpty()) return graph
+        val pushedForward = onBoundary.filter { it.source.virtual() }.associate { it.sink to it.weight }
+        val pushedBack = onBoundary.filter { it.sink.virtual() }.associate { it.source to it.weight }
+        val edges = graph.edges.map { edge ->
+            when {
+                edge.source.virtual() != edge.sink.virtual() -> edge.copy(weight = 0)
+                edge.source.virtual() -> edge
+                else -> edge.copy(weight = edge.weight + (pushedForward[edge.source] ?: 0) + (pushedBack[edge.sink] ?: 0))
+            }
+        }
+        return LeisersonCircuitGraph(graph.value, graph.nodes, edges)
+    }
+
     fun retimeModule(module: MutableModule): MutableModule {
         Logger.start("Retiming module ${Identifier.module(module.invocation)}")
         recordModuleStats("Unretimed", module)
@@ -177,7 +206,7 @@ class Retimer(
             "No feasible retiming found for clock period $clockPeriod using solver ${retimingSolverId.id}"
         )
         recordGraphStats("Retimed", retimed)
-        return NetlistLeisersonCircuitConverter.toModule(retimed).also {
+        return NetlistLeisersonCircuitConverter.toModule(registersOffVirtualEdges(retimed)).also {
             recordModuleStats("Retimed", it)
             Logger.finish()
         }

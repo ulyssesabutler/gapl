@@ -72,8 +72,10 @@ object HandshakeLowering {
 
     // See IslandControlFunction for the behaviour this implements. Returns its outputs, in IO order.
     private fun islandControl(gates: Gates, function: IslandControlFunction, sources: List<OutputWire>): List<OutputWire> {
+        if (function.depth > 0) return pipelinedIslandControl(gates, function, sources)
         val inValid = (0 until function.inputCount).map { sources[function.inValid(it)] }
         val outReady = (0 until function.outputCount).map { sources[function.outReady(it)] }
+        val lasts = (0 until function.lastCount).map { sources[function.lastIn(it)] }
         val allValid = gates.and(inValid)
         val produced = (0 until function.outputCount).map { if (function.producedByCallee) sources[function.produced(it)] else allValid }
 
@@ -90,7 +92,44 @@ object HandshakeLowering {
             gates.drive(next, gates.and(listOf(gates.not(fire), gates.or(listOf(done[o], taken[o])))))
         }
 
-        return List(function.inputCount) { fire } + outValid
+        return List(function.inputCount) { fire } + outValid + lasts
+    }
+
+    /*
+     * A coercion-B island whose callee retiming gave `depth` cycles of latency (stage 2d). The item at the head of a
+     * `depth`-stage valid (and `last`) pipeline is the one the callee is presenting; `enable` - every output has
+     * taken the head, or there is none - advances the pipeline and, through the callee's `island$$enable`, its
+     * registers. The inputs are taken whenever they are all valid and it advances; otherwise a bubble enters.
+     */
+    private fun pipelinedIslandControl(gates: Gates, function: IslandControlFunction, sources: List<OutputWire>): List<OutputWire> {
+        val inValid = (0 until function.inputCount).map { sources[function.inValid(it)] }
+        val outReady = (0 until function.outputCount).map { sources[function.outReady(it)] }
+        val lastsIn = (0 until function.lastCount).map { sources[function.lastIn(it)] }
+        val allValid = gates.and(inValid)
+
+        // Stage by stage, the valid and the `last` flags: registers now, driven once enable exists.
+        val stages = List(function.depth) { gates.registers(1 + function.lastCount) }
+        val head = stages.last().second
+        val headValid = head[0]
+
+        val doneRegisters = if (function.outputCount > 1) List(function.outputCount) { gates.register() } else emptyList()
+        val done = doneRegisters.map { it.second }.ifEmpty { listOf(gates.constant(false)) }
+        val doneOf = { o: Int -> done[minOf(o, done.lastIndex)] }
+        val outValid = (0 until function.outputCount).map { gates.and(listOf(headValid, gates.not(doneOf(it)))) }
+        val taken = outValid.zip(outReady) { v, r -> gates.and(listOf(v, r)) }
+        val settled = (0 until function.outputCount).map { gates.or(listOf(doneOf(it), taken[it], gates.not(headValid))) }
+        val enable = gates.and(settled)
+
+        stages.forEachIndexed { k, (next, current) ->
+            val previous = if (k == 0) listOf(allValid) + lastsIn else stages[k - 1].second
+            next.indices.forEach { gates.drive(next[it], gates.mux(enable, current[it], previous[it])) }
+        }
+        doneRegisters.forEachIndexed { o, (next, _) ->
+            gates.drive(next, gates.and(listOf(gates.not(enable), gates.or(listOf(done[o], taken[o])))))
+        }
+
+        val inReady = gates.and(listOf(allValid, enable))
+        return List(function.inputCount) { inReady } + outValid + head.drop(1) + enable
     }
 
     // See LazyForkFunction. Returns its outputs, in IO order.

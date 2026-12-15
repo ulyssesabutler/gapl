@@ -134,26 +134,13 @@ object Compiler {
      * Whether retiming must go island by island (stage 2d): the design uses a protocol. Retiming a protocol'd
      * function itself would add latency at its boundary - delaying i$$ready relative to i$$valid, say - which breaks
      * the handshake, so only islands are retimed, monolithically, with their latency fed back into the control
-     * ([IslandRetimer]). Step 1 covers `@valid` so far; `@ready_valid`, its second half, is refused until built.
+     * ([IslandRetimer]), stalling a `@ready_valid` island as a whole.
      */
     private fun checkIslandRetiming(modules: List<Module>, solverId: RetimingSolverId): Boolean {
-        val protocolModules = modules.filter(::isProtocolModule)
-        if (protocolModules.isEmpty()) return false
-        val readySuffix = HandshakePorts.ready("")
-        val readyValid = protocolModules
-            .filter { module -> (module.getInputNodes() + module.getOutputNodes()).any { it.name().endsWith(readySuffix) } }
-            .map { it.invocation.gaplFunctionName }
-            .distinct()
-            .sorted()
-        if (readyValid.isNotEmpty()) {
-            throw InvalidCompilerOptionsException(
-                "--retime does not yet support @ready_valid (found in: ${readyValid.joinToString(", ")}); " +
-                    "designs using only @valid are supported"
-            )
-        }
+        if (modules.none(::isProtocolModule)) return false
         if (solverId.kind != RetimingSolverKind.MONOLITHIC) {
             throw InvalidCompilerOptionsException(
-                "--retime on a design using @valid retimes each island on its own, so it needs a monolithic solver " +
+                "--retime on a design using @valid or @ready_valid retimes each island on its own, so it needs a monolithic solver " +
                     "(--flatten all), not ${solverId.id}"
             )
         }
