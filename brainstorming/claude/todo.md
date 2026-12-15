@@ -84,6 +84,21 @@ work"). The rest is here, roughly in the order suggested for doing it.
 - **`scan` and `fold` overlap** now that `scan` emits `final` and `fold_with_last` exists; they may want to be one
   combinator. Not urgent.
 - **Lambdas cannot carry a coercion mark**, so a stage function must have exactly its caller's protocol.
+- **Open the built-ins' generic features to user code** (the author, 2026-12-15: whatever a built-in can do,
+  user functions should eventually do too; not now). Two pieces:
+  - *Generic function parameters and lambdas.* A user function declaring `op: (I: stage of D, O: stage of E) -> I => O`
+    and calling `op(X, Y)` in its body; callers pass a lambda, as to `map_stages`. Feasible on today's machinery:
+    everything is instantiated at compile time, and `ProgramContext` already builds a lambda's body with its binders
+    bound (`MAP_STAGES`). Needs: binding `op` to the caller's lambda together with the caller's context (a closure);
+    `op(X, Y)` resolved as a call; errors in a lambda's body reported with the instantiation that reached them; and
+    retiring `LambdaNotAccepted` and the generic-function-parameter rejection. Lifts the decision "Only built-in
+    combinators may receive a generic function" (`type-system.md`, grammar section).
+  - *Something to do with a datatype's stages.* `map_stages`, `split` and `concat` exist as built-ins because only the
+    compiler can walk a `seq`'s stages, and `split` / `concat` have one channel per stage. A user-written one needs
+    stage enumeration (a stage count and the k-th stage of D, with recursion or a static loop) and channel arrays
+    (step 4's first piece) for the per-stage channels. Without it a generic function parameter can only be called on
+    datatypes the function names itself.
+  - Related: the lambda body's one-instantiation limit and full anonymous functions (`type-system.md` §10 item 21).
 
 ### Checking
 

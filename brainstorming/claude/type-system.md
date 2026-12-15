@@ -3250,7 +3250,8 @@ lambda:          CurlyL Id (Comma Id)* Arrow body=expression CurlyR;
   `map_stages(packet, out_packet) { I, O -> … }`, is a later convenience.
 - **Only built-in combinators may receive a generic function.** A user-written function cannot declare a
   generic-function parameter, which keeps this from becoming general higher-rank polymorphism — and the
-  combinators are compiler-built anyway.
+  combinators are compiler-built anyway. *(2026-12-15: the author wants this lifted eventually, with user functions
+  able to do whatever a built-in can; `todo.md`, "Open the built-ins' generic features to user code".)*
 - `->` is new as a token; it currently lexes as `-` then `>`, which never occur adjacent in valid GAPL.
   Alternatives kept in reserve: the bound as `datatype in stages(D)` or `datatype < D`; and, if lambdas prove
   heavier than expected, positional holes (`packet_processing(other1, _, _, other2)`), which lose the names.
