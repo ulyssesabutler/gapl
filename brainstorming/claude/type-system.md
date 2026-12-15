@@ -1266,8 +1266,27 @@ would drop beats.
   per-beat and per-lifecycle bounds. They earn their keep only with bursts under `@valid`; network calculus would
   then size a buffer that provably never overflows. Not to be confused with "Rate contracts" (§6), which relate
   item *counts* per lifecycle, not time.
-- *Proposed order, not decided:* the `@ready_valid` path first (it is what the NetFPGA applications need), spacing
-  as a follow-on.
+- *Build order (decided 2026-12-14, the author deferring to this plan; superseded the "`@ready_valid` first"
+  proposal once C-slow was settled, below):*
+  1. **Feed-forward islands**: each island retimed alone, its latency L read back, `valid` delayed to match;
+     `@valid` first (`ValidDelayFunction` has a depth), then `@ready_valid`. Lets `layer2-aes`, `layer2-md5` and
+     AES-CTR's cores pipeline to any clock.
+  2. **Loops under `@ready_valid`, built for c contexts from the start** (accumulator state, `valid` delay lines,
+     done bits per slot); slowing a loop to one item per k cycles is C-slow with one context used, `ready` held low
+     between turns.
+  3. **`@valid` spacing**: `@valid(k)` / `@valid(*)`, propagation, the too-slow-loop error, the printed top-level k.
+  4. **`map_channels`** on step 2's machinery.
+
+  `dispatch` / `collect` and a RAM-backed `buffer` do not depend on 2d and can be built alongside, tested in
+  `simengine` around c separate calls.
+- *Back-pressure on a retimed `@ready_valid` island: stall the island first* (the 2d plan's per-instance `enable`,
+  above), skid buffers later (timing pass 9). Simple and already designed; it brings back a high-fanout enable,
+  which `--max-fanout` marks and skid buffers would remove. Reversible.
+- *Not a new solver.* 2d reuses the existing solvers unchanged, each island module retimed alone by the monolithic
+  one. What is new surrounds them: flattening that stops at protocol'd modules, a protocol-aware `Retimer` mode
+  (lifting the `--retime` guard), reading L back into island control, and for loops inserting the extra registers
+  before retiming spreads them. Still to settle there: retiming's graph converters honouring declared
+  combinational paths. Hierarchical solver modes stay refused for protocol'd designs at first.
 
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the
