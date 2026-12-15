@@ -202,6 +202,34 @@ guaranteed. **For now: compiler flags (1).** Open: the annotation syntax.
 **2026-12-11: implement passes 1, 2, 3, 4 and 10, each behind a compiler flag.** The rest — 5–9, the (b) language
 surface, the layered visibility — later.
 
+### Worked example: chained work per packet, in parallel (2026-12-14)
+
+MD5 over a packet, or CBC encryption, is one chain: block i needs block i − 1. With L beats and a loop of k cycles
+per beat, a packet takes about L·k cycles while its body arrives at one beat per cycle. By Little's law **about k
+packets must be in flight** to keep up, whatever their size (big packets come less often but stay longer), and
+each must be **held until its chain catches up: buffers ≈ k × the maximum packet**. That holds for C-slow,
+replication and full unrolling alike; C-slow is just the cheapest way to get k contexts. Which ports packets use
+does not matter: per-port lanes give only 4 contexts, still need buffers, and contend at egress.
+
+- *MD5 on the NetFPGA* (our model's 1156 ns per block at 5 ns, which over-counts): k ≈ 115 per beat, so dozens to
+  ~100 packets in flight; at 1.5 KB, tens to ~150 KB of block RAM (the 690T has ~6 MB); a 1500-byte packet's
+  latency ~27 µs. One digest beat out per packet, so reordering is cheap.
+- *Chained AES* (CBC encryption, CFB, OFB): k perhaps 4–8 per block, doubled per 256-bit beat, so about ten contexts.
+  Output is whole packets, so both ends buffer. Throughput rises from 1/k of line rate to about line rate; one
+  packet's latency does not improve.
+- *Parallel modes* (CTR, GCM, CBC decryption): every AES call independent, so plain pipelining at one block per
+  cycle, no buffers. GCM's GHASH is a loop (a GF multiply per block), fixed by look-ahead over powers of H.
+- *Buffer size.* Per lane, about two packets (one being processed, the next), a double-buffering margin rather than
+  a strict bound: equal-length packets dispatched in turn need only one, but mixed lengths leave long-packet lanes
+  backlogged and short-packet lanes idle, and a lane's turn is lost when empty. Least-loaded dispatch or one shared
+  pool needs less. Size for the largest accepted frame: 1518 B standard, ~9 KB jumbo.
+- *Contexts, not buffers, set throughput*: with c < k lanes, throughput is c/k of line rate however deep the buffers.
+- *Contrast FlowBlaze* (NSDI '19, NetFPGA SUME, 40 Gb/s at 156.25 MHz, headers only): its per-packet work is a few
+  cycles, so bodies wait only for that latency (~8 cycles, ~3–4 packets in flight). Minimum-size packets still put
+  headers 2–3 cycles apart, so its multi-cycle per-flow state updates need a scheduler: headers queued by flow hash,
+  served round-robin, skipping a queue whose head's flow is already in the pipeline, stalling if none qualifies —
+  per-flow order kept, not global.
+
 ### Built (2026-12-11)
 
 All five, each off by default so the byte-identical regression still holds; `compiler/CLAUDE.md`, "Timing passes",

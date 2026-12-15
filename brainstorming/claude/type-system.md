@@ -1357,6 +1357,30 @@ done bits must hold, and slowing a loop to one item per k cycles is C-slow with 
   is keyed state (CMS's per-flow counters), a separate and harder problem. Revisit if a real source of interleaved
   data appears and `deinterleave` is not enough.
 
+**Decided 2026-12-14: on one merged stream, parallelism is written `dispatch → map_channels → collect`.**
+
+- *Why not lanes per port.* The NetFPGA's four ports are merged by the arbiter, and a packet's egress port need not
+  be its ingress port, so `map_channels` over the ports would leave two lanes contending for one output. Ports are
+  where packets enter and leave; packets (or flows) are what is independent. As in the reference switch (and
+  FlowBlaze, built on it): merge at ingress, process, route by egress port into per-port buffers.
+- *`dispatch` and `collect` are user-facing combinators* around `map_channels`: `dispatch` turns one channel into c,
+  a whole lifecycle at a time (switching only at `last`); `collect` turns c back into one. Their policies are
+  parameters: `dispatch` in turn, to the least-loaded lane, or by key (a flow hash); `collect` in input order or as
+  lifecycles finish. In turn for both keeps order with no bookkeeping; least-loaded dispatch with in-order collect
+  needs `collect` to read the order `dispatch` chose. Design still open, including whether buffering lives in them
+  or in explicit `buffer(n)`s.
+- *Rejected: `map_lifecycles(D, F, c)`*, a count on `map_lifecycles` with dispatch, buffers and collect built
+  inside. A mapping combinator's function argument describes one item, and this form hides that c lifecycles run
+  in one shared, C-slowed F; the parallel structure should be visible.
+- *Collecting as lifecycles finish makes output order depend on timing*: retiming changes latency, so unretimed
+  `simengine` and hardware could legitimately differ, and tests would compare per flow, not whole streams. The first
+  time GAPL's output would not be fixed by its input; its own decision when a design needs it (FlowBlaze-style
+  per-flow state: dispatch by flow hash, each lane owning its flows, merged as they finish).
+- *Where it pays.* Chained work per packet (MD5, SHA, CBC/CFB/OFB encryption): packets in flight ≈ k (the loop's
+  cycles per beat), buffers ≈ k × the maximum packet, doubled for slack, at each end whose output is whole packets.
+  Parallel modes (CTR, GCM, CBC decryption) are plain pipelining, with no dispatch or buffers; GCM's GHASH loop
+  takes look-ahead. Worked through in `timing-optimizations.md`.
+
 ---
 
 ## 2. The three layers

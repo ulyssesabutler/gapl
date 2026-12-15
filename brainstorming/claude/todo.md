@@ -30,6 +30,24 @@ Passes 1–4 and 10 of `timing-optimizations.md` are built, behind flags. What i
   once random inputs break a stream contract, so stream designs get few cycles. A contract-respecting random driver
   (valid/ready/last generated legally) would give the stream designs real coverage.
 
+### For chained per-packet work in parallel (recorded 2026-12-14)
+
+What a C-slowed CBC encryption (or MD5) on the merged NetFPGA stream needs beyond today's combinators
+(`type-system.md`, "parallelism is written `dispatch → map_channels → collect`"). The per-packet chain itself is a
+`scan` today.
+
+- **`dispatch` and `collect`**: designed but for their policies; start with in-turn for both, which keeps order free.
+- **A RAM-backed `buffer`.** Each lane needs about 2 × the maximum packet; at 9 KB jumbo frames and c ≈ 10, a
+  register `buffer` would need more flip-flops than the SUME's FPGA has. The "deep use" it was waiting for.
+- **`map_channels`**, on 2d's context machinery. Until then `dispatch`/`collect` can be tested in `simengine` around
+  c separate calls, which is what `map_channels` means anyway.
+- **CBC padding**: an appended block needs `scan_with_tail`; ciphertext stealing needs lookahead; a partial last
+  beat needs `keep`. Or require whole-block lengths.
+- **Buffer sizing needs a maximum length**: from a bounded `stream`, or stated; jumbo frames (~9 KB) exceed the
+  1.5 KB standard MTU. Overflow under `@ready_valid` stalls, which is correct.
+- **`map_channels` over a several-input F** is open, as for `map_lifecycles`; carry a CBC IV in the packet.
+- **c is written out at the call site** three times (dispatch, map, collect); channel vectors would fix it.
+
 ## From the corpus applications (recorded 2026-12-02)
 
 What writing the `layer2-*` NetFPGA rewrites and `layer2-aes-ctr` turned up. The author picked five to do
