@@ -1288,6 +1288,25 @@ would drop beats.
   before retiming spreads them. Still to settle there: retiming's graph converters honouring declared
   combinational paths. Hierarchical solver modes stay refused for protocol'd designs at first.
 
+**2d step 1 built (2026-12-14): `@valid` feed-forward islands.** `--retime` now accepts designs using only `@valid`.
+Mechanics in `compiler/CLAUDE.md` (the `--retime` gotcha); in short:
+
+- *What is retimed.* A `@pure` module every one of whose calls is a feed-forward `@valid` island over a call (a
+  coerced call, a constant island, `map`'s `op`), retimed alone by the monolithic retimer; its one latency L is
+  read back and the island's `ValidDelayFunction` takes depth L. That primitive now carries the island's `last`
+  flags beside `valid` (they were pass-through relays), so `valid` and `last` stay with their data; the build
+  records which call each delay belongs to. Normal output is byte-identical.
+- *What is not, yet.* Accumulator steps (a loop: step 2), stage instantiations (their merge assumes equal
+  latencies), `map` over a predefined operator, `fork_eager` (wiring). Protocol'd modules are never retimed and now
+  stay separate Verilog modules under `--retime`. `@ready_valid` and hierarchical solvers are refused.
+- *Checked* in `simengine` over every `@valid` `sim-test` design (latency-insensitively: each output's sequence of
+  valid beats) and in Verilator (`verilator-test/tests/valid-retiming`, unretimed and retimed, one harness); a
+  valid delay one cycle short fails both.
+- *Loose ends.* Without `--retiming-clock-period` each island gets its own minimum period, so islands are
+  pipelined unevenly; a target should be the norm. A stateful `@valid` top's `island$$enable` freezes its
+  accumulators but not pipelined islands, which is harmless while that port is tied high at the top (it is
+  only ever driven low under coercion C, which step 2 covers). Nothing has met Vivado.
+
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the
 cycles between items an implementation can accept.

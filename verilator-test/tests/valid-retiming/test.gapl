@@ -1,0 +1,21 @@
+// Stage 2d, step 1: retiming a @valid design. `chain` is three dependent adds, so retimed it gains latency, and
+// the island's valid and `last` are delayed to match; `twice` over a constant island is shallow and stays
+// combinational.
+interface word wire[16]
+
+function chain() i: word => o: word {
+    i, i => add(16) => declare a: word;
+    a, i => add(16) => declare b: word;
+    b, a => add(16) => declare c: word;
+    c, b => bitwise_xor(16) => o;
+}
+
+function twice() i: word => o: word {
+    i, i => add(16) => o;
+}
+
+@valid function test() i: stream(word) => o: stream(word), p: word {
+    i => map(stream(word), word, chain()) => o;
+    literal(16, 7)@valid => declare k: word;
+    k => twice()@valid => p;
+}

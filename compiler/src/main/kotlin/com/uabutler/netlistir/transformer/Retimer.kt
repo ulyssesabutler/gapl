@@ -157,36 +157,36 @@ class Retimer(
         }
     }
 
+    /** Retimes one module on its own (monolithic mode): its inputs share one lag and its outputs another. */
+    fun retimeModule(module: MutableModule): MutableModule {
+        Logger.start("Retiming module ${Identifier.module(module.invocation)}")
+        recordModuleStats("Unretimed", module)
+        val graph = NetlistLeisersonCircuitConverter.fromModule(module, delay, maintainTiming)
+        recordGraphStats("Unretimed", graph)
+
+        val problem = MonolithicRetimingProblem(graph)
+        val edgeSourceBits = MinimalRegisterSolver.Companion::netlistEdgeSourceBits
+        val searchSolver = buildMonolithicSolver(minClockPeriodSolverId, problem, edgeSourceBits)
+        val finalSolver = buildMonolithicSolver(retimingSolverId, problem, edgeSourceBits)
+        val clockPeriod = targetClockPeriod ?: findMinimumClockPeriod(searchSolver, problem)
+
+        Logger.trace { "Retiming will use clock period of $clockPeriod" }
+        Logger.trace { "Retiming will use ${finalSolver::class.simpleName} solver" }
+
+        val retimed = finalSolver.solveOrNull(clockPeriod)?.graph ?: throw RetimingInfeasibleException(
+            "No feasible retiming found for clock period $clockPeriod using solver ${retimingSolverId.id}"
+        )
+        recordGraphStats("Retimed", retimed)
+        return NetlistLeisersonCircuitConverter.toModule(retimed).also {
+            recordModuleStats("Retimed", it)
+            Logger.finish()
+        }
+    }
+
     private fun transformPiecewise(original: List<MutableModule>): List<MutableModule> {
         Logger.start("Retimer Transformer")
-
-        val retimedModules = original.asSequence()
-            .onEach { Logger.start("Retiming module ${Identifier.module(it.invocation)}") }
-            .onEach { module -> recordModuleStats("Unretimed", module) }
-            .map { NetlistLeisersonCircuitConverter.fromModule(it, delay, maintainTiming) }
-            .onEach { graph -> recordGraphStats("Unretimed", graph) }
-            .map { graph ->
-                val problem = MonolithicRetimingProblem(graph)
-                val edgeSourceBits = MinimalRegisterSolver.Companion::netlistEdgeSourceBits
-                val searchSolver = buildMonolithicSolver(minClockPeriodSolverId, problem, edgeSourceBits)
-                val finalSolver = buildMonolithicSolver(retimingSolverId, problem, edgeSourceBits)
-                val clockPeriod = targetClockPeriod ?: findMinimumClockPeriod(searchSolver, problem)
-
-                Logger.trace { "Retiming will use clock period of $clockPeriod" }
-                Logger.trace { "Retiming will use ${finalSolver::class.simpleName} solver" }
-
-                finalSolver.solveOrNull(clockPeriod)?.graph ?: throw RetimingInfeasibleException(
-                    "No feasible retiming found for clock period $clockPeriod using solver ${retimingSolverId.id}"
-                )
-            }
-            .onEach { graph -> recordGraphStats("Retimed", graph) }
-            .map { NetlistLeisersonCircuitConverter.toModule(it) }
-            .onEach { module -> recordModuleStats("Retimed", module) }
-            .onEach { Logger.finish() }
-            .toList()
-
+        val retimedModules = original.map { retimeModule(it) }
         Logger.finish()
-
         return retimedModules
     }
 

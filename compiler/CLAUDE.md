@@ -212,11 +212,19 @@ runnable `gapl` binary at `compiler/build/install/gapl/bin/gapl` without buildin
   mostly implemented (full bit-array constant folding for binary/unary ops and registers) except
   `MuxFunction`/`DemuxFunction`/`PriorityFunction`, which are separately stubbed `TODO("dont wanna")`
   — so even fixing the outer crash wouldn't make this fully functional yet.
-- **`--retime` is refused on any design using `@valid` or `@ready_valid`** (`Compiler.compile` throws
-  `InvalidCompilerOptionsException` if any module has `$$` handshake ports). Retiming a protocol'd module
-  adds latency at its boundary and breaks the handshake; doing it properly (retiming only islands, feeding
-  their latency back into the control) is stage 2d in `../brainstorming/claude/type-system.md`, deferred.
-  Remove the guard only as part of that work.
+- **`--retime` on a design using a protocol retimes island by island (stage 2d), and refuses `@ready_valid`.**
+  Retiming a protocol'd module itself would add latency at its boundary and break the handshake, so
+  `Compiler.checkIslandRetiming` switches the pipeline when any module has `$$` handshake ports: `Flattener`
+  runs with `keepProtocolBoundaries` (protocol'd modules keep their calls; every `@pure` module is flattened as
+  `all` would), and `IslandRetimer` replaces `Retimer`. That retimes each `@pure` module whose every call is a
+  feed-forward `@valid` island on its own (`Retimer.retimeModule`, monolithic: inputs share one lag, outputs
+  another, so it gains one latency L on every path, read back by `IslandRetimer.latency`), and sets the
+  callers' `ValidDelayFunction`s naming that call to depth L, which delays `valid` and the island's `last` flags.
+  Accumulator steps and stage instantiations are left combinational (2d steps 2+); protocol'd modules are never
+  retimed; a `@pure` root retimes as before. Still refused: any `@ready_valid` module (step 2) and hierarchical
+  solvers / `--flatten` other than `all`. Designs without a protocol take the old path unchanged.
+  `IslandRetimingTest` checks behaviour latency-insensitively (each output's sequence of valid beats);
+  `../verilator-test/tests/valid-retiming` is the same in hardware.
 - **Hierarchical retiming has hard cross-flag constraints, driven implicitly by `--flatten`, not
   obviously by anything `--retime`-related.** Any `--flatten` mode other than `all` forces
   `Retimer.Mode.HIERARCHICAL`, which requires `--retiming-solver`/`--retiming-min-clock-period-solver`

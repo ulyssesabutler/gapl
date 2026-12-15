@@ -1,5 +1,6 @@
 package com.uabutler.netlistir.transformer
 
+import com.uabutler.netlistir.builder.util.HandshakePorts
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.netlist.MutableModule
 import com.uabutler.netlistir.netlist.ModuleInvocationNode
@@ -13,7 +14,12 @@ import com.uabutler.netlistir.util.InvocationGraph
 import com.uabutler.util.Logger
 import com.uabutler.util.Timer
 
-class Flattener(val mode: Mode): Transformer {
+/**
+ * [keepProtocolBoundaries] (with [Mode.ALL]; stage 2d's island retiming): a protocol'd module - one with handshake
+ * ports - keeps its calls, so islands survive as calls to their own modules, while every `@pure` module is flattened
+ * as [Mode.ALL] would. Returns every module reachable from the roots through protocol'd modules' calls.
+ */
+class Flattener(val mode: Mode, val keepProtocolBoundaries: Boolean = false): Transformer {
 
     enum class Mode(val mode: String) {
         NONE("none"),
@@ -171,6 +177,21 @@ class Flattener(val mode: Mode): Transformer {
             }
         }
 
+        fun flattenKeepingProtocolBoundaries(): List<MutableModule> {
+            val reached = linkedSetOf<MutableModule>()
+            val pending = ArrayDeque(InvocationGraph(originalModuleList).rootModules().map { modules[it.invocation]!! })
+            while (pending.isNotEmpty()) {
+                val module = pending.removeFirst()
+                if (!reached.add(module)) continue
+                if (isProtocolModule(module)) {
+                    module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().forEach { pending += modules[it.invocation]!! }
+                } else {
+                    breadthFirstFlattenModule(module)
+                }
+            }
+            return reached.toList()
+        }
+
         private fun flattenRecursive(module: MutableModule): List<MutableModule> {
             val currentModuleIdentifier = module.invocation.gaplFunctionName
 
@@ -224,7 +245,10 @@ class Flattener(val mode: Mode): Transformer {
                 Logger.debug { "Flattening is disabled" }
                 original
             }
-            Mode.ALL -> {
+            Mode.ALL -> if (keepProtocolBoundaries) {
+                Logger.debug { "Flattening @pure modules, keeping protocol'd modules' calls" }
+                Helper(original).flattenKeepingProtocolBoundaries()
+            } else {
                 Logger.debug { "Flattening all modules" }
                 Helper(original).flatten()
             }
@@ -235,3 +259,7 @@ class Flattener(val mode: Mode): Transformer {
         }
     }
 }
+
+/** Whether [module] has a protocol (`@valid` or `@ready_valid`): handshake ports. */
+fun isProtocolModule(module: Module) =
+    (module.getInputNodes() + module.getOutputNodes()).any { HandshakePorts.isHandshakePort(it.name()) }

@@ -148,7 +148,7 @@ object ConstantSimplifier: Transformer {
                 )
                 is RegisterFunction -> return inputWiresToBitArray(node.inputWireVectorGroups[0].wires())
                 is IntegerRegisterFunction -> return inputWiresToBitArray(node.inputWireVectorGroups[0].wires())
-                is ValidDelayFunction -> return inputWiresToBitArray(node.inputWireVectorGroups[0].wires())
+                is ValidDelayFunction -> return inputWiresToBitArray(node.inputWires())
                 is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction, is StageTrackerFunction, is SimulationAssertFunction, is ChannelBufferFunction,
                 is TakeFrontFunction, is DropFrontFunction, is SpliceFunction, is TrimLastFunction, is RegroupFunction -> TODO("handshake control is not constant-folded")
                 is MuxFunction -> TODO("dont wanna")

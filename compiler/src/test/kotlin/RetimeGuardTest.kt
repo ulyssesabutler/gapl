@@ -9,9 +9,9 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Retiming a protocol'd function would break its handshake (it adds latency at the module boundary), and
- * doing it correctly is stage 2d of type-system.md, deferred until after layer 2 - so until then the
- * compiler refuses `--retime` on any design that uses @valid or @ready_valid.
+ * Retiming a protocol'd function would break its handshake (it adds latency at the module boundary), so a
+ * design using a protocol is retimed island by island (stage 2d of type-system.md; see IslandRetimingTest).
+ * Step 1 covers @valid; the compiler still refuses `--retime` on a design that uses @ready_valid.
  */
 class RetimeGuardTest {
 
@@ -36,10 +36,20 @@ class RetimeGuardTest {
         retimingMaintainTiming = false,
     )
 
-    private val protocolDesign = """
+    private val inc = """
         function inc() i: wire[8] => o: wire[8] {
             i, literal(8, 1) => add(8) => o;
         }
+    """.trimIndent()
+
+    private val readyValidDesign = inc + """
+
+        @ready_valid function test() i: wire[8] => o: wire[8] {
+            i => inc()@ready_valid => o;
+        }
+    """.trimIndent()
+
+    private val validDesign = inc + """
 
         @valid function test() i: wire[8] => o: wire[8] {
             i => inc()@valid => o;
@@ -47,14 +57,21 @@ class RetimeGuardTest {
     """.trimIndent()
 
     @Test
-    fun `retiming a design that uses a protocol is refused`() {
-        val error = assertFailsWith<InvalidCompilerOptionsException> { Compiler.compile(protocolDesign, options(unitDelay)) }
+    fun `retiming a design that uses @ready_valid is refused`() {
+        val error = assertFailsWith<InvalidCompilerOptionsException> { Compiler.compile(readyValidDesign, options(unitDelay)) }
         assertContains(error.message!!, "test")
+        assertContains(error.message!!, "@ready_valid")
     }
 
     @Test
     fun `the same design compiles unretimed`() {
-        assertTrue(Compiler.compile(protocolDesign, options(retime = null)).contains("module test"))
+        assertTrue(Compiler.compile(readyValidDesign, options(retime = null)).contains("module test"))
+    }
+
+    @Test
+    fun `a @valid design retimes island by island, keeping the island's module`() {
+        val verilog = Compiler.compile(validDesign, options(unitDelay))
+        assertTrue("module test" in verilog && "module inc" in verilog, verilog)
     }
 
     @Test

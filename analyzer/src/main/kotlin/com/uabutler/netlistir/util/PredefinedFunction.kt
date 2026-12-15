@@ -319,17 +319,22 @@ data class LiteralFunction(
  */
 
 /**
- * An island's `valid`: its input `valid`, delayed by the island's latency. Before retiming every island
- * is combinational, so `depth` is 0 (a wire); retiming will set it (stage 2d).
+ * A @valid island's `valid`, and its `last` flags by depth: its input's, delayed by the island's latency.
+ * Before retiming every island is combinational, so `depth` is 0 (wires); the compiler's island retiming
+ * sets it (stage 2d). `island` names the call node whose callee is the island's datapath, for a feed-forward
+ * island over a call - the islands retiming may pipeline - and is null otherwise (an accumulator's step, a
+ * fork). Port i of the input side pairs with port i of the output side.
  */
 data class ValidDelayFunction(
     val depth: Int,
+    val lastCount: Int = 0,
+    val island: String? = null,
 ): PredefinedFunction(
-    inputs = listOf(IO("valid_in", wire())),
-    outputs = listOf(IO("valid_out", wire())),
+    inputs = listOf(IO("valid_in", wire())) + List(lastCount) { IO("last_in_$it", wire()) },
+    outputs = listOf(IO("valid_out", wire())) + List(lastCount) { IO("last_out_$it", wire()) },
 ) {
-    // A delayed valid passes through registers, so only depth 0 is a combinational path.
-    override val combinationalPaths get() = if (depth == 0) mapOf(0 to setOf(0)) else emptyMap()
+    // A delayed signal passes through registers, so only depth 0 has combinational paths, each port to its own.
+    override val combinationalPaths get() = if (depth == 0) (0..lastCount).associateWith { setOf(it) } else emptyMap()
 }
 
 /**

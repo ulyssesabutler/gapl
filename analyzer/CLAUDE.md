@@ -235,7 +235,9 @@ function like `vector_map` and still know its mapping.
 Protocol'd functions get extra one-bit ports named `i$$valid` / `i$$ready` (`HandshakePorts`; `$$` can't
 collide with anything a user writes; `ready` flows against the data, so an input channel's ready is an
 output port), which every downstream stage carries as ordinary ports. `NodeBuilder.wireChannels` wires
-them, inserting control primitives — `ValidDelayFunction` (a `@valid` island), `IslandControlFunction`
+them, inserting control primitives — `ValidDelayFunction` (a `@valid` island; it carries the island's `last`
+flags beside `valid`, and a feed-forward island over a call names that call in `island`, which is how the
+compiler's 2d island retiming sets its depth), `IslandControlFunction`
 (a `@ready_valid` island, and `fork_eager`), `LazyForkFunction`. These *are* `PredefinedFunction` subtypes,
 deliberately first-class through the transformer pipeline (so retiming can tell control plumbing from
 datapath), but `netlistir/util/HandshakeLowering` expands them into gates and registers after the

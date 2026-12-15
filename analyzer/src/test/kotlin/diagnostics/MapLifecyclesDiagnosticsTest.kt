@@ -75,7 +75,7 @@ class MapLifecyclesDiagnosticsTest {
         while (true) {
             val source = module.getConnectionForInputWireOrNull(current)!!.source
             val node = source.parentWireVector.parentGroup.parentNode
-            if (node !is PassThroughNode) return node.name()
+            if (node !is PassThroughNode && !isLastRelay(node, source)) return node.name()
             current = node.inputWires()[node.outputWires().indexOf(source)]
         }
     }
@@ -199,7 +199,7 @@ class MapLifecyclesDiagnosticsTest {
         while (true) {
             val source = module.getConnectionForInputWireOrNull(current)!!.source
             val node = source.parentWireVector.parentGroup.parentNode
-            if (node !is PassThroughNode) return node
+            if (node !is PassThroughNode && !isLastRelay(node, source)) return node
             current = node.inputWires()[node.outputWires().indexOf(source)]
         }
     }
@@ -274,3 +274,10 @@ class MapLifecyclesDiagnosticsTest {
         """.trimIndent())
     }
 }
+
+// A `@valid` island's delay carries its `last` flags beside `valid` (output i > 0 from input i); unretimed it is
+// a relay for them.
+private fun isLastRelay(node: com.uabutler.netlistir.netlist.Node, source: com.uabutler.netlistir.netlist.OutputWire) =
+    node is com.uabutler.netlistir.netlist.PredefinedFunctionNode &&
+        node.predefinedFunction is com.uabutler.netlistir.util.ValidDelayFunction &&
+        node.outputWires().indexOf(source) > 0

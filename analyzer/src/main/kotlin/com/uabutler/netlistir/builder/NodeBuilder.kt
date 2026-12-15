@@ -392,16 +392,19 @@ class NodeBuilder(
         }
     }
 
-    // A @valid island's valid passes through a ValidDelayFunction - depth 0 until retiming sets it. An
-    // island with no inputs (a constant) is always valid.
+    // A @valid island's valid, and its `last` flags, pass through a ValidDelayFunction - depth 0 until retiming
+    // sets it. An island with no inputs (a constant) is always valid. A feed-forward island over a call names
+    // that call, so the compiler's island retiming can find the module whose latency the delay must match.
     private fun wireValidIsland(island: ChannelIsland) {
         // More than one input is a join, already reported by validateNoJoin - nothing to wire.
         if (island.inputs.size > 1) return
 
-        val delay = createHandshakeNode(ValidDelayFunction(depth = 0), island.span)
-        val valid = delay.outputWires().single()
-        val relays = lastRelays(island.lastCount, island.span)
         val hooks = island.accumulator
+        val call = (island.inputs.map { it.parentNode } + island.outputs.map { it.parentNode }).firstOrNull() as? ModuleInvocationNode
+        val delayFunction = ValidDelayFunction(depth = 0, lastCount = island.lastCount, island = call?.takeIf { hooks == null }?.name())
+        val delay = createHandshakeNode(delayFunction, island.span)
+        val valid = delay.outputWires()[0]
+        val relays = List(island.lastCount) { delay.inputWires()[1 + it] to delay.outputWires()[1 + it] }
         // No stalls, so every valid beat fires - unless this function is frozen (an island in @ready_valid).
         hooks?.let { module.connect(it.fire, enable?.let { frozen -> andGate(valid, frozen, island.span) } ?: valid) }
         island.outputs.forEachIndexed { o, output ->
@@ -418,10 +421,10 @@ class NodeBuilder(
 
         if (island.inputs.isEmpty()) {
             val one = createHandshakeNode(LiteralFunction(1, BigInteger.ONE), island.span)
-            module.connect(delay.inputWires().single(), one.outputWires().single())
+            module.connect(delay.inputWires()[0], one.outputWires().single())
         } else {
             channelSinks += ChannelSink(
-                island.inputs, listOfNotNull(delay.inputWires().single(), hooks?.validSink), ready = null, description = "an island's input",
+                island.inputs, listOfNotNull(delay.inputWires()[0], hooks?.validSink), ready = null, description = "an island's input",
                 lasts = relays.map { listOf(it.first) }.ifEmpty { listOfNotNull(hooks?.lastSink).map { listOf(it) } },
             )
         }

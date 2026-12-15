@@ -52,7 +52,7 @@ object HandshakeLowering {
 
                 val gates = Gates(module, node.name(), node.origin ?: node)
                 val outputs = when (val function = node.predefinedFunction) {
-                    is ValidDelayFunction -> listOf(gates.delay(sources.single(), function.depth))
+                    is ValidDelayFunction -> sources.map { gates.delay(it, function.depth) }
                     is IslandControlFunction -> islandControl(gates, function, sources)
                     is LazyForkFunction -> lazyFork(gates, function, sources)
                     is AccumulatorFunction -> accumulator(gates, function, sources)

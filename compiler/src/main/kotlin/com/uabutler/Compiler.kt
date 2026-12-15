@@ -6,6 +6,8 @@ import com.uabutler.netlistir.analysis.TimingReport
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.transformer.ConstantSimplifier
 import com.uabutler.netlistir.transformer.Flattener
+import com.uabutler.netlistir.transformer.IslandRetimer
+import com.uabutler.netlistir.transformer.isProtocolModule
 import com.uabutler.netlistir.transformer.LiteralSimplifier
 import com.uabutler.netlistir.transformer.MultiOperandAdder
 import com.uabutler.netlistir.transformer.PartialConstantPropagator
@@ -128,6 +130,36 @@ object Compiler {
         return explicit
     }
 
+    /**
+     * Whether retiming must go island by island (stage 2d): the design uses a protocol. Retiming a protocol'd
+     * function itself would add latency at its boundary - delaying i$$ready relative to i$$valid, say - which breaks
+     * the handshake, so only islands are retimed, monolithically, with their latency fed back into the control
+     * ([IslandRetimer]). Step 1 covers `@valid`; `@ready_valid` is refused until step 2.
+     */
+    private fun checkIslandRetiming(modules: List<Module>, solverId: RetimingSolverId): Boolean {
+        val protocolModules = modules.filter(::isProtocolModule)
+        if (protocolModules.isEmpty()) return false
+        val readySuffix = HandshakePorts.ready("")
+        val readyValid = protocolModules
+            .filter { module -> (module.getInputNodes() + module.getOutputNodes()).any { it.name().endsWith(readySuffix) } }
+            .map { it.invocation.gaplFunctionName }
+            .distinct()
+            .sorted()
+        if (readyValid.isNotEmpty()) {
+            throw InvalidCompilerOptionsException(
+                "--retime does not yet support @ready_valid (found in: ${readyValid.joinToString(", ")}); " +
+                    "designs using only @valid are supported"
+            )
+        }
+        if (solverId.kind != RetimingSolverKind.MONOLITHIC) {
+            throw InvalidCompilerOptionsException(
+                "--retime on a design using @valid retimes each island on its own, so it needs a monolithic solver " +
+                    "(--flatten all), not ${solverId.id}"
+            )
+        }
+        return true
+    }
+
     /** What [compileWithReport] produces: the Verilog, and the timing report if one was asked for. */
     data class Output(val verilog: String, val timingReport: String?)
 
@@ -142,12 +174,13 @@ object Compiler {
     ): List<Module> {
         val effectiveRetimingSolverId = resolveRetimingSolverId(options)
         val effectiveFlattenMode = resolveFlattenMode(options, effectiveRetimingSolverId)
+        val islandRetiming = options.retime != null && checkIslandRetiming(inputNetlist, effectiveRetimingSolverId)
 
         val transformers = Logger.run("Building Transformer List") {
             buildList {
                 if (effectiveFlattenMode != Flattener.Mode.NONE) {
                     Logger.debug { "Flattener" }
-                    add(Flattener(effectiveFlattenMode))
+                    add(Flattener(effectiveFlattenMode, keepProtocolBoundaries = islandRetiming))
                 }
 
                 if (options.includeStdLib) {
@@ -190,14 +223,15 @@ object Compiler {
                         RetimingSolverKind.HIERARCHICAL -> Retimer.Mode.HIERARCHICAL
                     }
 
-                    add(Retimer(
+                    val retimer = Retimer(
                         mode = retimeMode,
                         delay = options.retime,
                         targetClockPeriod = options.retimingClockPeriod,
                         retimingSolverId = effectiveRetimingSolverId,
                         minClockPeriodSolverId = resolveMinClockPeriodSolverId(options, effectiveRetimingSolverId),
                         maintainTiming = options.retimingMaintainTiming,
-                    ))
+                    )
+                    add(if (islandRetiming) IslandRetimer(retimer) else retimer)
                 }
 
                 if (beforeRename != null) {
@@ -249,23 +283,6 @@ object Compiler {
         }
 
         val initialNetlistModules = analysis.modules!!
-
-        // Retiming a protocol'd function would add latency at its boundary - delaying i$$ready relative to
-        // i$$valid, say - which breaks the handshake. Retiming them correctly (islands only, with their
-        // latency fed back into the control) is stage 2d of type-system.md, deferred until after layer 2.
-        if (options.retime != null) {
-            val protocolFunctions = initialNetlistModules
-                .filter { module -> (module.getInputNodes() + module.getOutputNodes()).any { HandshakePorts.isHandshakePort(it.name()) } }
-                .map { it.invocation.gaplFunctionName }
-                .distinct()
-                .sorted()
-            if (protocolFunctions.isNotEmpty()) {
-                throw InvalidCompilerOptionsException(
-                    "--retime is not yet supported for designs using @valid or @ready_valid " +
-                        "(found in: ${protocolFunctions.joinToString(", ")})"
-                )
-            }
-        }
 
         // Timed on a lowered copy, so the handshake control is gates and registers like everything else.
         var timingReport: String? = null
