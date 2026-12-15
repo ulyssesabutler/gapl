@@ -220,8 +220,8 @@ runnable `gapl` binary at `compiler/build/install/gapl/bin/gapl` without buildin
   feed-forward `@valid` island on its own (`Retimer.retimeModule`, monolithic: inputs share one lag, outputs
   another, so it gains one latency L on every path, read back by `IslandRetimer.latency`), and sets the
   callers' `ValidDelayFunction`s naming that call to depth L, which delays `valid` and the island's `last` flags.
-  Accumulator steps and stage instantiations are left combinational (2d steps 2+); protocol'd modules are never
-  retimed; a `@pure` root retimes as before. Still refused: any `@ready_valid` module (step 2) and hierarchical
+  Accumulator steps and stage instantiations are left combinational (accumulators are 2d step 2); protocol'd modules are never
+  retimed; a `@pure` root retimes as before. Still refused: any `@ready_valid` module (the second half of step 1) and hierarchical
   solvers / `--flatten` other than `all`. Designs without a protocol take the old path unchanged.
   `IslandRetimingTest` checks behaviour latency-insensitively (each output's sequence of valid beats);
   `../verilator-test/tests/valid-retiming` is the same in hardware.

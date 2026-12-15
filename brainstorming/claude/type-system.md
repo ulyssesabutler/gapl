@@ -1288,7 +1288,7 @@ would drop beats.
   before retiming spreads them. Still to settle there: retiming's graph converters honouring declared
   combinational paths. Hierarchical solver modes stay refused for protocol'd designs at first.
 
-**2d step 1 built (2026-12-14): `@valid` feed-forward islands.** `--retime` now accepts designs using only `@valid`.
+**2d step 1, first half built (2026-12-14): `@valid` feed-forward islands.** `--retime` now accepts designs using only `@valid`.
 Mechanics in `compiler/CLAUDE.md` (the `--retime` gotcha); in short:
 
 - *What is retimed.* A `@pure` module every one of whose calls is a feed-forward `@valid` island over a call (a
@@ -1305,7 +1305,7 @@ Mechanics in `compiler/CLAUDE.md` (the `--retime` gotcha); in short:
 - *Loose ends.* Without `--retiming-clock-period` each island gets its own minimum period, so islands are
   pipelined unevenly; a target should be the norm. A stateful `@valid` top's `island$$enable` freezes its
   accumulators but not pipelined islands, which is harmless while that port is tied high at the top (it is
-  only ever driven low under coercion C, which step 2 covers). Nothing has met Vivado.
+  only ever driven low under coercion C, a `@ready_valid` island: step 1's second half). Nothing has met Vivado.
 
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the

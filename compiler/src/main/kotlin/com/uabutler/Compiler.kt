@@ -134,7 +134,7 @@ object Compiler {
      * Whether retiming must go island by island (stage 2d): the design uses a protocol. Retiming a protocol'd
      * function itself would add latency at its boundary - delaying i$$ready relative to i$$valid, say - which breaks
      * the handshake, so only islands are retimed, monolithically, with their latency fed back into the control
-     * ([IslandRetimer]). Step 1 covers `@valid`; `@ready_valid` is refused until step 2.
+     * ([IslandRetimer]). Step 1 covers `@valid` so far; `@ready_valid`, its second half, is refused until built.
      */
     private fun checkIslandRetiming(modules: List<Module>, solverId: RetimingSolverId): Boolean {
         val protocolModules = modules.filter(::isProtocolModule)
