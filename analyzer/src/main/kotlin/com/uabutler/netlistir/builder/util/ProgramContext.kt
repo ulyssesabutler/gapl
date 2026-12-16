@@ -339,7 +339,7 @@ class ProgramContext(program: ProgramNode) {
             PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
             PredefinedFunctionNames.TRIM_LAST, PredefinedFunctionNames.REGROUP -> true
-            PredefinedFunctionNames.MAP_LIFECYCLES -> instantiation.genericParameters
+            PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.MAP_CHANNELS -> instantiation.genericParameters
                 .filterIsInstance<FunctionInstantiationGenericParameterValueNode>()
                 .any { instantiationHoldsState(it.instantiation) }
             null -> protocolOf(name) == Protocol.VALID && holdsState(name)
@@ -543,9 +543,10 @@ class ProgramContext(program: ProgramNode) {
             throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidViewConversion(functionName, reason), node.span)
 
         // Function-typed parameters are @pure (type-system.md §5), so only @pure functions may be passed - except
-        // map_lifecycles' F, which may have any protocol at or below the caller's, and is the only argument a
-        // coercion mark may sit on (type-system.md §1, 3c design).
-        val liftsAFunction = functionName == PredefinedFunctionNames.MAP_LIFECYCLES.gaplName
+        // map_lifecycles' and map_channels' F, which may have any protocol at or below the caller's, and is the only
+        // argument a coercion mark may sit on (type-system.md §1, 3c design).
+        val liftsAFunction = functionName == PredefinedFunctionNames.MAP_LIFECYCLES.gaplName ||
+            functionName == PredefinedFunctionNames.MAP_CHANNELS.gaplName
         node.genericParameters.filterIsInstance<FunctionInstantiationGenericParameterValueNode>().forEach { argument ->
             val mark = argument.instantiation.coercion
             if (mark != null && !liftsAFunction) {
@@ -614,6 +615,16 @@ class ProgramContext(program: ProgramNode) {
                     invalidCall("D must be stream(X) or infinite(X), but it is ${datatype.describe()}")
                 }
                 return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(datatype), lifted))
+            }
+            PredefinedFunctionNames.MAP_CHANNELS -> {
+                // map_channels(F): F over each channel of the array wired into it (type-system.md §1, "channel
+                // arrays"); its count is the array's, so NodeBuilder learns it from the connection.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val usage = "expected map_channels(F): the function to apply to each channel"
+                if (interfaces.isNotEmpty() || parameterValues.size != 1) invalidCall(usage)
+                val function = parameterValues[0] as? FunctionInstantiationParameterValue ?: invalidCall(usage)
+                return Module.Invocation(functionName, emptyList(), listOf(function))
             }
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST,
             PredefinedFunctionNames.STANDING_SCAN -> {

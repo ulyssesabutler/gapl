@@ -137,6 +137,69 @@ class ChannelArrayDiagnosticsTest {
         assertIs<ResolverDiagnosticKind.ArrayOfCalls>(diagnostics.first().kind)
     }
 
+    // ---- map_channels ----
+
+    private val helpers = """
+        function split_nibble() i: wire[8] => hi: wire[4], lo: wire[8] {
+            i[4:7] => hi;
+            i => lo;
+        }
+
+        function sum() a: wire[8], b: wire[8] => o: wire[8] {
+            a, b => add(8) => o;
+        }
+
+        @ready_valid function one_lane() i[1]: wire[8] => o[1]: wire[8] {
+            i => o;
+        }
+    """.trimIndent()
+
+    @Test
+    fun `map_channels takes c from the array and gives one array per output of F`() {
+        val result = compilesCleanly(helpers + """
+
+            @ready_valid function top() i[3]: wire[8] => hi[3]: wire[4], lo[3]: wire[8] {
+                i => map_channels(split_nibble()@ready_valid) => hi, lo;
+            }
+        """.trimIndent())
+        val top = result.modules!!.single { it.invocation.gaplFunctionName == "top" }
+        assertEquals(3, top.getBodyNodes().count { it.name().matches(Regex(".*\\$[0-9]+")) && it is com.uabutler.netlistir.netlist.ModuleInvocationNode })
+    }
+
+    @Test
+    fun `map_channels needs an array wired into it`() {
+        val diagnostics = compileFullExpectingDiagnostics(helpers + """
+
+            @ready_valid function top() i: wire[8] => o[1]: wire[8] {
+                i => map_channels(split_nibble()@ready_valid) => o, discard(wire[4]);
+            }
+        """.trimIndent())
+        val kind = assertIs<BuilderDiagnosticKind.InvalidCombinatorCall>(diagnostics.first().kind)
+        assertEquals("map_channels", kind.combinator)
+    }
+
+    @Test
+    fun `map_channels applies a function of one channel`() {
+        val diagnostics = compileFullExpectingDiagnostics(helpers + """
+
+            @ready_valid function top() i[2]: wire[8] => o[2]: wire[8] {
+                i => map_channels(sum()@ready_valid) => o;
+            }
+        """.trimIndent())
+        assertIs<BuilderDiagnosticKind.InvalidCombinatorCall>(diagnostics.first().kind)
+    }
+
+    @Test
+    fun `map_channels rejects a function with array ports`() {
+        val diagnostics = compileFullExpectingDiagnostics(helpers + """
+
+            @ready_valid function top() i[2]: wire[8] => o[2]: wire[8] {
+                i => map_channels(one_lane()) => o;
+            }
+        """.trimIndent())
+        assertIs<BuilderDiagnosticKind.InvalidCombinatorCall>(diagnostics.first().kind)
+    }
+
     @Test
     fun `an undriven element is named as indexed`() {
         val diagnostics = compileFullExpectingDiagnostics("""

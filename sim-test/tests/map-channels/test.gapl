@@ -1,0 +1,25 @@
+function zero() null => o: wire[8] {
+    literal(8, 0) => o;
+}
+
+function mix() b: wire[8], a: wire[8] => o: wire[8] {
+    b, a => add(8) => declare t: wire[8];
+    t, b => add(8) => declare u: wire[8];
+    u, a => bitwise_xor(8) => o;
+}
+
+function inc() i: wire[8] => o: wire[8] {
+    i, literal(8, 1) => add(8) => o;
+}
+
+// One packet's fold: stateful, so each lane needs its own accumulator.
+@ready_valid function total() i: stream(wire[8]) => o: wire[8] {
+    i, zero()@ready_valid => fold(wire[8], wire[8], mix()) => o;
+}
+
+// map_channels (type-system.md §1, "channel arrays"; step 4): F over each channel of an array, c taken from the
+// array - a stateful @ready_valid F, and a @pure one coerced on the argument.
+@ready_valid function test() i[3]: stream(wire[8]), j[2]: wire[8] => o[3]: wire[8], k[2]: wire[8] {
+    i => map_channels(total()) => o;
+    j => map_channels(inc()@ready_valid) => k;
+}

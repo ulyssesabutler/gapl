@@ -832,7 +832,14 @@ class NodeBuilder(
     private fun processCircuitConnectionExpressionNode(
         connectionExpression: CircuitConnectionExpressionNode,
     ): IOGroups {
-        val groups = connectionExpression.connectedExpression.map { processCircuitGroupExpressionNode(it) }
+        // Each group sees the positions of the one before it - map_channels takes its count from them.
+        val enclosingUpstream = upstreamShape
+        val groups = mutableListOf<IOGroups>()
+        connectionExpression.connectedExpression.forEach {
+            upstreamShape = groups.lastOrNull()?.outputPositions
+            groups += processCircuitGroupExpressionNode(it)
+        }
+        upstreamShape = enclosingUpstream
 
         groups.zipWithNext().forEach { (previous, current) ->
             checkArrayShapes(previous.outputPositions, current.inputPositions, connectionExpression)
@@ -1326,6 +1333,8 @@ class NodeBuilder(
                 return lowerAccumulating(invocationName, invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.MAP_LIFECYCLES ->
                 return lowerMapLifecycles(invocationName, invocation, callSiteSpan, coercion, argumentCoercion)
+            PredefinedFunctionNames.MAP_CHANNELS ->
+                return lowerMapChannels(invocationName, invocation, callSiteSpan, coercion, argumentCoercion)
             PredefinedFunctionNames.DISCARD -> return lowerDiscard(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.MAP_STAGES -> return lowerStages(invocation, callSiteSpan, coercion, state = null)
             PredefinedFunctionNames.SCAN_STAGES -> return lowerStages(invocation, callSiteSpan, coercion, state = invocation.interfaces.single())
@@ -1595,6 +1604,49 @@ class NodeBuilder(
         outputs.forEach { groupDatatypes[it] = wrap(datatypeOf(it)) }
         lifts += Lift(inputs.single(), outputs, outerFlags = if (outer is Datatype.Stream) listOf(bitRelay(callSiteSpan)) else emptyList())
         return groups
+    }
+
+    // The group positions feeding the group being built, or null for a connection's first group.
+    private var upstreamShape: List<Int?>? = null
+
+    /*
+     * map_channels(F) (type-system.md §1, "channel arrays"; step 4): F over each channel of the array wired into
+     * it, which sets its count c. Built as c calls of F, `name$0` …, each invoked as any call would be - so each
+     * lane is a copy of F, as the combinator means; sharing F's loop among the lanes is the compiler's later
+     * choice. F takes one channel; each of its outputs becomes an array of c. Its coercion, if F's protocol is
+     * below the caller's, is the mark on the argument.
+     */
+    private fun lowerMapChannels(
+        invocationName: String,
+        invocation: Module.Invocation,
+        callSiteSpan: SourceSpan,
+        coercion: ProtocolAnnotationNode?,
+        argumentCoercion: ProtocolAnnotationNode?,
+    ): IOGroups {
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("map_channels", reason), callSiteSpan)
+
+        if (coercion != null) invalid("map_channels takes its caller's protocol; a coercion goes on its function argument")
+        val count = upstreamShape?.singleOrNull()
+            ?: invalid("it takes its channel count from the array wired into it - write `x => map_channels(F)`, with x one channel array")
+
+        val function = (invocation.parameters[0] as FunctionInstantiationParameterValue).value
+        val lanes = List(count) { invokeFunction(ChannelArrays.element(invocationName, it), function, callSiteSpan, argumentCoercion) }
+        val first = lanes.first()
+        if (first.inputs.size != 1) {
+            invalid("'${function.gaplFunctionName}' must take exactly one input channel, but takes ${first.inputs.size}")
+        }
+        if (first.inputPositions.any { it != null } || first.outputPositions.any { it != null }) {
+            invalid("'${function.gaplFunctionName}' has channel array ports; map_channels applies a function of single channels")
+        }
+        channelArrays[invocationName] = lanes.indices.map { ChannelArrays.element(invocationName, it) }
+
+        return IOGroups(
+            inputs = lanes.map { it.inputs.single() },
+            outputs = first.outputs.indices.flatMap { output -> lanes.map { it.outputs[output] } },
+            inputShape = listOf(count),
+            outputShape = List(first.outputs.size) { count },
+        )
     }
 
     /*

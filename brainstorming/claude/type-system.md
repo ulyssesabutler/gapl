@@ -1623,6 +1623,19 @@ back-pressure per element).
   only its first port, as before, so a call with array ports is wired in the expression that makes it. Forks,
   `split` and `concat` keep their per-channel ports until they move onto arrays.
 
+**`map_channels` built by copying F (2026-12-16, step 4's second part).** `x => map_channels(F) => y, z`: c is the
+size of the array wired in (the builder hands each group the positions of the one before it), and the call is c
+ordinary calls of F, one per lane, so every lane is a copy - the combinator's meaning, with nothing shared yet. F takes
+one channel and has no array ports; each of its outputs becomes an array of c. F may have any protocol at or below
+the caller's, coerced by a mark on the argument as for `map_lifecycles`. Retiming needs nothing new: each copy is an
+ordinary call, and its islands retime as any call's. Checked by `ChannelArrayDiagnosticsTest` (count from the array,
+output order, one input, no array ports) and `sim-test/tests/map-channels` (a per-packet `fold` over three stream
+lanes and a coerced `@pure` F over two, random gaps and back-pressure per lane; crossing two lanes fails it), which
+the compiler's corpus test also runs retimed.
+
+- *Not yet:* `map_channels` must be wired from one array (`x => map_channels(F)`), not stand first in an expression
+  or share its group; sharing F's loop among the lanes is the third part.
+
 ---
 
 ## 2. The three layers
