@@ -2,6 +2,7 @@ package com.uabutler.netlistir.builder.util
 
 import com.uabutler.ast.node.DatatypeGenericParameterTypeNode
 import com.uabutler.ast.node.functions.FunctionDefinitionNode
+import com.uabutler.ast.node.functions.FunctionIONode
 import com.uabutler.diagnostics.BuilderDiagnosticKind
 import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.netlistir.netlist.Module
@@ -80,25 +81,18 @@ class ModuleInstantiationTracker(
             }
         }
 
-        val input = astNode.inputFunctionIO.map {
-            val datatype = programContext.buildDatatypeWithContext(it.datatype, interfaceValues, parameterValues)
+        fun describe(ports: List<FunctionIONode>) = programContext.portElements(astNode.identifier.value, ports, parameterValues).map {
+            val datatype = programContext.buildDatatypeWithContext(it.ast.datatype, interfaceValues, parameterValues)
             InterfaceDescription(
-                name = it.identifier.value,
-                interfaceStructure = programContext.channelStructure(datatype, it.identifier.value, it.span),
-                interfaceType = InterfaceType.fromInterfaceTypeNode(it.interfaceType),
+                name = it.name,
+                interfaceStructure = programContext.channelStructure(datatype, it.name, it.ast.span),
+                interfaceType = InterfaceType.fromInterfaceTypeNode(it.ast.interfaceType),
                 datatype = datatype,
+                element = it.element,
             )
         }
-
-        val output = astNode.outputFunctionIO.map {
-            val datatype = programContext.buildDatatypeWithContext(it.datatype, interfaceValues, parameterValues)
-            InterfaceDescription(
-                name = it.identifier.value,
-                interfaceStructure = programContext.channelStructure(datatype, it.identifier.value, it.span),
-                interfaceType = InterfaceType.fromInterfaceTypeNode(it.interfaceType),
-                datatype = datatype,
-            )
-        }
+        val input = describe(astNode.inputFunctionIO)
+        val output = describe(astNode.outputFunctionIO)
 
         val signature = HandshakePorts.withHandshake(input, output, astNode.protocol, programContext.needsEnable(astNode.identifier.value))
 

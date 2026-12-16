@@ -102,6 +102,12 @@ class CircuitNodeExpressionScope(
                 } else {
                     AnonymousDatatypeCircuitExpressionNode(SourceSpan.of(typeExpression), DatatypeExpressionScope(this, typeExpression).ast())
                 }
+                val size = body.arraySize()?.let { StaticExpressionScope(this, it.size!!).ast() }
+                if (size != null && (declaredType is AnonymousFunctionCircuitExpressionNode || declaredType is AnonymousGenericFunctionCircuitExpressionNode)) {
+                    // An array of calls would be c instances of one function; map_channels is how that is written.
+                    diagnostics.reportError(ResolverDiagnosticKind.ArrayOfCalls(identifier.value), span)
+                    return ErrorCircuitNodeExpressionNode(span, "array of calls")
+                }
                 val declared = when (val circuitExpressionType = declaredType) {
                     is AnonymousFunctionCircuitExpressionNode -> DeclaredFunctionCircuitExpressionNode(
                         span, identifier, circuitExpressionType.instantiation,
@@ -110,10 +116,10 @@ class CircuitNodeExpressionScope(
                         span, identifier, circuitExpressionType.functionIdentifier,
                     )
                     is AnonymousInterfaceCircuitExpressionNode -> DeclaredInterfaceCircuitExpressionNode(
-                        span, identifier, circuitExpressionType.interfaceType, circuitExpressionType.type,
+                        span, identifier, circuitExpressionType.interfaceType, circuitExpressionType.type, size,
                     )
                     is AnonymousDatatypeCircuitExpressionNode -> DeclaredDatatypeCircuitExpressionNode(
-                        span, identifier, circuitExpressionType.datatype,
+                        span, identifier, circuitExpressionType.datatype, size,
                     )
                     is ErrorCircuitNodeExpressionNode -> circuitExpressionType
                     else -> {

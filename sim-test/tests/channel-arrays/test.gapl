@@ -1,0 +1,27 @@
+function inc() i: wire[8] => o: wire[8] {
+    i, literal(8, 1) => add(8) => o;
+}
+
+function flip() i: wire[8] => o: wire[8] {
+    i, literal(8, 255) => bitwise_xor(8) => o;
+}
+
+// Generic over the number of channels: c independent channels through.
+@ready_valid function lanes(c: integer) i[c]: wire[8] => o[c]: wire[8] {
+    i => o;
+}
+
+// A different function per element.
+@ready_valid function inc_flip() i[2]: wire[8] => o[2]: wire[8] {
+    i[0] => inc()@ready_valid => o[0];
+    i[1] => flip()@ready_valid => o[1];
+}
+
+// Channel arrays (type-system.md §1, "channel arrays"): a sub-array into an array port, an array port's output
+// into a declared array, whole arrays through a function generic over c, and one element on its own.
+@ready_valid function test() a[3]: wire[8] => x[2]: wire[8], s: wire[8] {
+    declare l[2]: wire[8];
+    a[0:1] => inc_flip() => l;
+    l => lanes(2) => x;
+    a[2] => inc()@ready_valid => s;
+}

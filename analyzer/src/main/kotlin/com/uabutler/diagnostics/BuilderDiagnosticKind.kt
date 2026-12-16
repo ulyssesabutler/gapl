@@ -1,5 +1,6 @@
 package com.uabutler.diagnostics
 
+import com.uabutler.util.ChannelArrays
 import com.uabutler.util.Protocol
 
 sealed interface BuilderDiagnosticKind : DiagnosticKind {
@@ -240,6 +241,28 @@ sealed interface BuilderDiagnosticKind : DiagnosticKind {
         override val message get() =
             "An island in $functionProtocol function '$functionName' is marked $written - " +
             "a call-site annotation always names the caller's own protocol, $functionProtocol"
+    }
+
+    data class InvalidArraySize(val functionName: String, val name: String, val size: Long) : BuilderDiagnosticKind {
+        override val message get() =
+            "'$name' in '$functionName' is an array of $size channels - an array holds 1 to ${ChannelArrays.MAX_SIZE}"
+    }
+
+    data class ArrayIndexOutOfRange(val functionName: String, val name: String, val index: String, val size: Int) : BuilderDiagnosticKind {
+        override val message get() = "'$name[$index]' in '$functionName' is outside the array, which holds $size channels"
+    }
+
+    data class ArrayNeedsIndex(val functionName: String, val name: String) : BuilderDiagnosticKind {
+        override val message get() =
+            "'$name' in '$functionName' is an array of channels, which has no fields - index a channel first: $name[k]"
+    }
+
+    // A group position takes one port: a whole array fills an array port of its size, never a group of channels.
+    data class ArrayShapeMismatch(val functionName: String, val source: String, val target: String) : BuilderDiagnosticKind {
+        override val message get() =
+            "In '$functionName', $source connects to $target - each position must match: a channel to a channel, an " +
+            "array to an array of the same size. A group of separate channels never fills an array: declare the " +
+            "array and wire it element by element"
     }
 
     data class SpacingTooClose(val functionName: String, val spacing: Int, val calleeName: String, val calleeSpacing: Int) : BuilderDiagnosticKind {

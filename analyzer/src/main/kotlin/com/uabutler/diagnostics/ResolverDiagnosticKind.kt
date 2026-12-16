@@ -139,6 +139,11 @@ sealed interface ResolverDiagnosticKind : DiagnosticKind {
             "A spacing belongs on the function's definition, not on a call - a call-site annotation only marks an island"
     }
 
+    data class ArrayOfCalls(val name: String) : ResolverDiagnosticKind {
+        override val message get() =
+            "'$name' declares an array of calls - an array holds channels; for c copies of a function over an array, use map_channels"
+    }
+
     data object ProtocolAnnotationOnNonCall : ResolverDiagnosticKind {
         override val message get() =
             "A protocol annotation here must follow a function call - at a call site it marks an island"

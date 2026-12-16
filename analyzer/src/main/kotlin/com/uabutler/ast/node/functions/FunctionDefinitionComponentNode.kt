@@ -5,6 +5,7 @@ import com.uabutler.ast.node.IdentifierNode
 import com.uabutler.ast.node.datatypes.DatatypeExpressionNode
 import com.uabutler.ast.node.functions.interfaces.InterfaceTypeNode
 import com.uabutler.ast.node.interfaces.InterfaceExpressionNode
+import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
 import com.uabutler.diagnostics.SourceSpan
 
 data class AbstractFunctionIONode(
@@ -19,4 +20,6 @@ data class FunctionIONode(
     val interfaceType: InterfaceTypeNode,
     // The port's lifecycle; a bare interface is `single` of it (InterfaceDatatypeNode).
     val datatype: DatatypeExpressionNode,
+    // A channel array's size (`i[c]: D`), or null for one channel.
+    val size: StaticExpressionNode? = null,
 ): GAPLNode

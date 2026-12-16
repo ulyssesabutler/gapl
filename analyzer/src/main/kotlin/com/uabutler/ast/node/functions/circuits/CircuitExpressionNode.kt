@@ -7,6 +7,7 @@ import com.uabutler.ast.node.ProtocolAnnotationNode
 import com.uabutler.ast.node.datatypes.DatatypeExpressionNode
 import com.uabutler.ast.node.functions.interfaces.InterfaceTypeNode
 import com.uabutler.ast.node.interfaces.InterfaceExpressionNode
+import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
 import com.uabutler.diagnostics.SourceSpan
 
 sealed interface CircuitExpressionNode: GAPLNode
@@ -28,6 +29,8 @@ data class DeclaredInterfaceCircuitExpressionNode(
     val identifier: IdentifierNode,
     val interfaceType: InterfaceTypeNode,
     val type: InterfaceExpressionNode,
+    // A channel array's size (`declare x[c]: word`), or null for one.
+    val size: StaticExpressionNode? = null,
 ): CircuitNodeExpressionNode
 
 /** `declare d: infinite(packet)` - a named channel whose type is a datatype rather than an interface. */
@@ -35,6 +38,8 @@ data class DeclaredDatatypeCircuitExpressionNode(
     override val span: SourceSpan,
     val identifier: IdentifierNode,
     val datatype: DatatypeExpressionNode,
+    // A channel array's size (`declare lanes[c]: stream(word)`), or null for one.
+    val size: StaticExpressionNode? = null,
 ): CircuitNodeExpressionNode
 
 data class DeclaredFunctionCircuitExpressionNode(

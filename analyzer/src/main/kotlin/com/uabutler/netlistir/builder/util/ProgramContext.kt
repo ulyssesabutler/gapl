@@ -18,6 +18,8 @@ import com.uabutler.ast.node.functions.circuits.RecordInterfaceConstructorExpres
 import com.uabutler.ast.node.functions.circuits.SingleArrayAccessOperationNode
 import com.uabutler.ast.node.interfaces.*
 import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
+import com.uabutler.ast.node.functions.FunctionIONode
+import com.uabutler.util.ChannelArrays
 import com.uabutler.diagnostics.BuilderDiagnosticKind
 import com.uabutler.diagnostics.SourceSpan
 import com.uabutler.netlistir.netlist.Module
@@ -278,6 +280,28 @@ class ProgramContext(program: ProgramNode) {
      * state. Decided from the AST, so a callee's port list is known before its body is built. Exact, because a
      * function-typed parameter is @pure and therefore stateless (type-system.md §1, 3c.3).
      */
+    /** A port as the netlist sees it: a channel array `i[c]: D` is c of these, `i$0` … (ChannelArrays). */
+    data class PortElement(val name: String, val ast: FunctionIONode, val element: InterfaceDescription.ArrayElement?) {
+        val display get() = element?.let { ChannelArrays.display(it.array, it.index) } ?: name
+    }
+
+    fun portElements(functionName: String, ports: List<FunctionIONode>, parameterValues: Map<String, ParameterValue<*>>): List<PortElement> =
+        ports.flatMap { port ->
+            val name = port.identifier.value
+            val size = port.size?.let { arraySize(functionName, name, it, parameterValues) }
+                ?: return@flatMap listOf(PortElement(name, port, null))
+            List(size) { PortElement(ChannelArrays.element(name, it), port, InterfaceDescription.ArrayElement(name, it, size)) }
+        }
+
+    /** A channel array's size, 1 to ChannelArrays.MAX_SIZE. */
+    fun arraySize(functionName: String, name: String, size: StaticExpressionNode, parameterValues: Map<String, ParameterValue<*>>): Int {
+        val value = StaticExpressionEvaluator.evaluateStaticExpressionWithContext(size, parameterValues)
+        if (value < BigInteger.ONE || value > BigInteger.valueOf(ChannelArrays.MAX_SIZE.toLong())) {
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidArraySize(functionName, name, value.toLong()), size.span)
+        }
+        return value.toInt()
+    }
+
     fun needsEnable(functionName: String): Boolean = protocolOf(functionName) == Protocol.VALID && holdsState(functionName)
 
     private fun holdsState(functionName: String): Boolean {

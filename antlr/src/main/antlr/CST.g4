@@ -119,7 +119,7 @@ protocolAnnotation: At protocol=Id (ParenL (cycles=IntLiteral | free=Multiply) P
 
 circuitNodeExpression:
       expression protocolAnnotation? #loneCircuitExpression
-    | Declare declaredIdentifier=Id Colon circuitExpressionType protocolAnnotation? #declaredCircuitExpression
+    | Declare declaredIdentifier=Id arraySize? Colon circuitExpressionType protocolAnnotation? #declaredCircuitExpression
     | ParenL circuitExpression ParenR #parenCircuitExpression
 ;
 
@@ -199,7 +199,12 @@ datatypeDefinition:
     body=datatypeBody
 ;
 
-functionIO: declaredIdentifier=Id Colon interfaceType=datatypeExpression;
+// A channel array (type-system.md §1, "channel arrays"): `i[c]: stream(word)` is c channels, each with its own
+// handshake - the dimension on the name, as a Verilog unpacked array, so `i: word[c]` stays one channel of c-word
+// beats. The same on a `declare`.
+arraySize: SquareL size=expression SquareR;
+
+functionIO: declaredIdentifier=Id arraySize? Colon interfaceType=datatypeExpression;
 // TODO: Add null
 functionIOList:
       Null

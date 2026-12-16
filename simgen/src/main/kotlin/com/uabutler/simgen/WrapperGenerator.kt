@@ -86,10 +86,12 @@ object WrapperGenerator {
         name.split("_").joinToString("") { it.replaceFirstChar(Char::uppercase) }
 
     // A layer-3 handshake port (`i$$valid`, see analyzer's HandshakePorts) isn't a legal Kotlin name;
-    // expose it as `iValid`. Ordinary port names pass through unchanged.
+    // expose it as `iValid`. A channel array's element (`i$0`, analyzer's ChannelArrays) is `i_0`, and its handshake
+    // `i_0Valid`. Ordinary port names pass through unchanged.
     private fun propertyName(portName: String): String {
         val parts = portName.split("$$")
-        return parts.first() + parts.drop(1).joinToString("") { it.replaceFirstChar(Char::uppercase) }
+        val base = parts.first().replace(Regex("\\$(\\d+)"), "_$1")
+        return base + parts.drop(1).joinToString("") { it.replaceFirstChar(Char::uppercase) }
     }
 
     private fun resolveShape(shape: PortShape, fieldName: String, enclosing: ClassName): ResolvedShape = when (shape) {

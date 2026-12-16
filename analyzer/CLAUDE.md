@@ -254,6 +254,14 @@ state, so all-to-all would invent loops between connected islands. Anything else
 combinational graph from primitives (retiming's converters, from stage 2d) must honour it too. See
 `brainstorming/claude/type-system.md` §5 for why.
 
+**Channel arrays** (`i[c]: D` on a port or `declare`, the grammar's `arraySize`) never reach the netlist as arrays:
+`ProgramContext.portElements` (signatures, `ModuleInstantiationTracker`) and `NodeBuilder.declareArray` expand one into c
+ordinary ports or nodes named `i$0` … (`util/ChannelArrays`), each with its own handshake, so nothing downstream changes.
+`NodeBuilder.channelArrays` maps an array's name to its elements for `referenceArray` (`x`, `x[a:b]`, `x[k]…`), and
+`IOGroups.inputShape` / `outputShape` record which entries of the flat group lists form one array position, so a
+connection whose sides differ in shape - a group of channels against an array port - is `ArrayShapeMismatch`.
+Diagnostics show elements as written (`ChannelArrays.shown`: `l$1` is `l[1]`); `simgen` names them `l_0`.
+
 A `@valid` function's spacing (`@valid(k)` / `@valid(*)`, `util/Protocol.kt`'s `Spacing`) rides on the netlist as
 `Module.spacing`, which every module copy carries: `simengine`'s `Engine` asserts a top-level `@valid(k)`'s input
 spacing, and the compiler's island retiming checks and chooses spacings.

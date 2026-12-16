@@ -1609,6 +1609,20 @@ dependent port count.
   (n outputs), `split(D)` / `concat(D)` (one channel per stage) - and they move onto arrays: a fork returns `o[n]`.
   A user function cannot have one, and with arrays never needs to.
 
+**Channel arrays built (2026-12-16).** As decided above. The builder expands an array into c ordinary ports or
+nodes, `i$0` … `i$(c-1)`, each with its own handshake (`i$0$$valid`), so transformers, `simengine`, retiming and
+Verilog see ordinary ports; diagnostics show `i[0]`, `simgen` `i_0`. A size is a static expression, 1 to 65536, so a
+function can be generic over c (`lanes(c: integer) i[c]: …`). Group positions carry a shape (one channel, or an array
+of n), and a connection's sides must match: `ArrayShapeMismatch` for a group into an array port or arrays of two
+sizes; `ArrayIndexOutOfRange`, `ArrayNeedsIndex` (`a.x` on an array), `InvalidArraySize`, and `ArrayOfCalls` for
+`declare f[2]: g()`. Checked by `ChannelArrayDiagnosticsTest` and `sim-test/tests/channel-arrays` (random gaps and
+back-pressure per element).
+
+- *Limits, for now.* A `@valid` function still takes at most one input port, so under `@valid` an input array can
+  only be of one; `@valid` lanes (step 4's third part) revisit that. A declared call referenced by name exposes
+  only its first port, as before, so a call with array ports is wired in the expression that makes it. Forks,
+  `split` and `concat` keep their per-channel ports until they move onto arrays.
+
 ---
 
 ## 2. The three layers

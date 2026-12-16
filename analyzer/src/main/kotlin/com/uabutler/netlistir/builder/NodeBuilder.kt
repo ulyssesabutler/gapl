@@ -6,6 +6,7 @@ import com.uabutler.ast.node.ProtocolAnnotationNode
 import com.uabutler.ast.node.functions.FunctionDefinitionNode
 import com.uabutler.ast.node.functions.circuits.*
 import com.uabutler.ast.node.staticexpressions.DatatypeComparisonStaticExpressionNode
+import com.uabutler.ast.node.staticexpressions.StaticExpressionNode
 import com.uabutler.diagnostics.BuilderDiagnosticKind
 import com.uabutler.diagnostics.DiagnosticsCollector
 import com.uabutler.diagnostics.SourceSpan
@@ -30,6 +31,7 @@ import com.uabutler.netlistir.util.TrimLastFunction
 import com.uabutler.netlistir.util.TakeFrontFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.util.AnonymousIdentifierGenerator
+import com.uabutler.util.ChannelArrays
 import com.uabutler.util.PredefinedFunctionNames
 import com.uabutler.util.Protocol
 import com.uabutler.util.Spacing
@@ -152,6 +154,14 @@ class NodeBuilder(
 
     private class PortDatatype(val name: String, val datatype: Datatype, val isInput: Boolean, val span: SourceSpan)
     private val portDatatypes = mutableListOf<PortDatatype>()
+
+    // The ports with each channel array expanded into its elements (ProgramContext.portElements); a port of one
+    // channel is one element, named as written.
+    private val inputPorts by lazy { programContext.portElements(functionName, inputAstNodes, parameterValuesContext) }
+    private val outputPorts by lazy { programContext.portElements(functionName, outputAstNodes, parameterValuesContext) }
+
+    // Every channel array in the body - ports and `declare`s - by name: its elements' node names, in order.
+    private val channelArrays = mutableMapOf<String, List<String>>()
 
     fun buildNodesIntoModule() {
         diagnosticsBeforeBuild = diagnosticsCollector.diagnostics().size
@@ -276,40 +286,38 @@ class NodeBuilder(
         fun outputPort(name: String, span: SourceSpan) =
             createOutputNode(name) { node -> listOf(buildInputWireVectorGroups(WireInterfaceStructure, node)) }.also { nodeSpans[it] = span }
 
-        val inputValids = inputAstNodes.associate { it.identifier.value to inputPort(HandshakePorts.valid(it.identifier.value), it.span) }
-        val outputValids = outputAstNodes.associate { it.identifier.value to outputPort(HandshakePorts.valid(it.identifier.value), it.span) }
+        val inputValids = inputPorts.associate { it.name to inputPort(HandshakePorts.valid(it.name), it.ast.span) }
+        val outputValids = outputPorts.associate { it.name to outputPort(HandshakePorts.valid(it.name), it.ast.span) }
         val lastCounts = portDatatypes.associate { it.name to it.datatype.lastCount }
-        val inputLasts = inputAstNodes.associate { node ->
-            val name = node.identifier.value
-            name to (0 until lastCounts.getValue(name)).map { inputPort(HandshakePorts.last(name, it), node.span) }
+        val inputLasts = inputPorts.associate { port ->
+            port.name to (0 until lastCounts.getValue(port.name)).map { inputPort(HandshakePorts.last(port.name, it), port.ast.span) }
         }
-        val outputLasts = outputAstNodes.associate { node ->
-            val name = node.identifier.value
-            name to (0 until lastCounts.getValue(name)).map { outputPort(HandshakePorts.last(name, it), node.span) }
+        val outputLasts = outputPorts.associate { port ->
+            port.name to (0 until lastCounts.getValue(port.name)).map { outputPort(HandshakePorts.last(port.name, it), port.ast.span) }
         }
         if (programContext.needsEnable(functionName)) {
             enable = inputPort(HandshakePorts.ENABLE, functionDefinitionAstNode.span).outputWires().single()
         }
-        val outputReadys = if (readyValid) outputAstNodes.associate { it.identifier.value to inputPort(HandshakePorts.ready(it.identifier.value), it.span) } else emptyMap()
-        val inputReadys = if (readyValid) inputAstNodes.associate { it.identifier.value to outputPort(HandshakePorts.ready(it.identifier.value), it.span) } else emptyMap()
+        val outputReadys = if (readyValid) outputPorts.associate { it.name to inputPort(HandshakePorts.ready(it.name), it.ast.span) } else emptyMap()
+        val inputReadys = if (readyValid) inputPorts.associate { it.name to outputPort(HandshakePorts.ready(it.name), it.ast.span) } else emptyMap()
 
-        inputAstNodes.forEach { astNode ->
-            val name = astNode.identifier.value
+        inputPorts.forEach { port ->
+            val name = port.name
             channelSources[module.getInputNode(name).outputWireVectorGroups.single()] = ChannelSource(
-                description = name,
-                span = astNode.span,
+                description = port.display,
+                span = port.ast.span,
                 valid = inputValids.getValue(name).outputWires().single(),
                 ready = inputReadys[name]?.inputWires()?.single(),
                 lasts = inputLasts.getValue(name).map { it.outputWires().single() },
             )
         }
-        outputAstNodes.forEach { astNode ->
-            val name = astNode.identifier.value
+        outputPorts.forEach { port ->
+            val name = port.name
             channelSinks += ChannelSink(
                 groups = module.getOutputNode(name).inputWireVectorGroups,
                 valids = listOf(outputValids.getValue(name).inputWires().single()),
                 ready = outputReadys[name]?.outputWires()?.single(),
-                description = "output '$name'",
+                description = "output '${port.display}'",
                 lasts = outputLasts.getValue(name).map { listOf(it.inputWires().single()) },
             )
         }
@@ -569,11 +577,11 @@ class NodeBuilder(
             .toList()
 
     private fun describeGroup(group: WireVectorGroup<*>) = when (val node = group.parentNode) {
-        is IONode, is PassThroughNode -> node.name()
-        else -> "${node.name()}.${group.identifier}"
+        is IONode, is PassThroughNode -> ChannelArrays.shown(node.name())
+        else -> "${node.name()}.${ChannelArrays.shown(group.identifier)}"
     }
 
-    private fun describe(group: OutputWireVectorGroup) = "${group.parentNode.name()}.${group.identifier}"
+    private fun describe(group: OutputWireVectorGroup) = "${ChannelArrays.shown(group.parentNode.name())}.${ChannelArrays.shown(group.identifier)}"
 
     // The channel (output group) driving this wire, looking back through declared nodes, which are just
     // names for wires; null if the wire is undriven.
@@ -599,9 +607,9 @@ class NodeBuilder(
 
     // A @valid function fires on its one input; firing on several would be a join.
     private fun validateInputCount() {
-        if (protocol == Protocol.VALID && inputAstNodes.size > 1) {
+        if (protocol == Protocol.VALID && inputPorts.size > 1) {
             diagnosticsCollector.reportError(
-                BuilderDiagnosticKind.ValidFunctionHasMultipleInputs(functionName, inputAstNodes.size),
+                BuilderDiagnosticKind.ValidFunctionHasMultipleInputs(functionName, inputPorts.size),
                 functionDefinitionAstNode.span,
             )
         }
@@ -637,12 +645,12 @@ class NodeBuilder(
 
             when (node) {
                 is OutputNode -> diagnosticsCollector.reportError(
-                    BuilderDiagnosticKind.UndrivenOutputPort(node.name(), functionName, stage),
+                    BuilderDiagnosticKind.UndrivenOutputPort(ChannelArrays.shown(node.name()), functionName, stage),
                     span,
                 )
                 is BodyNode -> diagnosticsCollector.reportError(
                     BuilderDiagnosticKind.UndrivenNodeInput(
-                        nodeName = node.name(),
+                        nodeName = ChannelArrays.shown(node.name()),
                         nodeType = node.nodeType(),
                         inputName = undrivenGroup.identifier.takeIf { it != "only" },
                         functionName = functionName,
@@ -675,12 +683,12 @@ class NodeBuilder(
 
         when (node) {
             is OutputNode -> diagnosticsCollector.reportError(
-                BuilderDiagnosticKind.MultiplyDrivenOutputPort(node.name(), functionName),
+                BuilderDiagnosticKind.MultiplyDrivenOutputPort(ChannelArrays.shown(node.name()), functionName),
                 span,
             )
             is BodyNode -> diagnosticsCollector.reportError(
                 BuilderDiagnosticKind.MultiplyDrivenNodeInput(
-                    nodeName = node.name(),
+                    nodeName = ChannelArrays.shown(node.name()),
                     nodeType = node.nodeType(),
                     inputName = group.identifier.takeIf { it != "only" },
                     functionName = functionName,
@@ -697,20 +705,25 @@ class NodeBuilder(
         if (protocol == Protocol.PURE) {
             portDatatypes.filter { !it.datatype.isSingle }.forEach {
                 diagnosticsCollector.reportError(
-                    BuilderDiagnosticKind.MultiBeatPortInPureFunction(functionName, it.name, it.datatype.describe()), it.span,
+                    BuilderDiagnosticKind.MultiBeatPortInPureFunction(functionName, ChannelArrays.shown(it.name), it.datatype.describe()), it.span,
                 )
             }
         }
     }
 
+    private fun registerPortArrays(ports: List<ProgramContext.PortElement>) =
+        ports.filter { it.element != null }.groupBy { it.element!!.array }.forEach { (array, elements) -> channelArrays[array] = elements.map { it.name } }
+
     private fun buildInputNodes() {
-        inputAstNodes.map { astNode ->
+        registerPortArrays(inputPorts)
+        inputPorts.map { port ->
+            val astNode = port.ast
             val datatype = programContext.buildDatatypeWithContext(astNode.datatype, interfaceValuesContext, parameterValuesContext)
-            val interfaceStructure = programContext.channelStructure(datatype, astNode.identifier.value, astNode.span)
-            portDatatypes += PortDatatype(astNode.identifier.value, datatype, isInput = true, astNode.span)
+            val interfaceStructure = programContext.channelStructure(datatype, port.name, astNode.span)
+            portDatatypes += PortDatatype(port.name, datatype, isInput = true, astNode.span)
 
             val node = createInputNode(
-                identifier = astNode.identifier.value,
+                identifier = port.name,
                 outputWireVectorGroupsBuilder = { node ->
                     listOf(
                         buildOutputWireVectorGroups(
@@ -726,13 +739,15 @@ class NodeBuilder(
     }
 
     private fun buildOutputNodes() {
-        outputAstNodes.map { astNode ->
+        registerPortArrays(outputPorts)
+        outputPorts.map { port ->
+            val astNode = port.ast
             val datatype = programContext.buildDatatypeWithContext(astNode.datatype, interfaceValuesContext, parameterValuesContext)
-            val interfaceStructure = programContext.channelStructure(datatype, astNode.identifier.value, astNode.span)
-            portDatatypes += PortDatatype(astNode.identifier.value, datatype, isInput = false, astNode.span)
+            val interfaceStructure = programContext.channelStructure(datatype, port.name, astNode.span)
+            portDatatypes += PortDatatype(port.name, datatype, isInput = false, astNode.span)
 
             val node = createOutputNode(
-                identifier = astNode.identifier.value,
+                identifier = port.name,
                 inputWireVectorGroupsBuilder = { node ->
                     listOf(
                         buildInputWireVectorGroups(
@@ -782,10 +797,21 @@ class NodeBuilder(
         }
     }
 
+    /*
+     * A circuit expression's groups, flattened, and how they divide into group positions: `inputShape` /
+     * `outputShape` hold one entry per position - null for one channel, n for a whole channel array of n, which
+     * fills n entries of the flat list. Null shapes mean every entry is a position of its own. A connection's two
+     * sides must have equal shapes, so a group of channels never fills an array port (type-system.md §1, "channel
+     * arrays").
+     */
     data class IOGroups(
         val inputs: List<WireVectorGroup.Projection<InputWireVector>>,
         val outputs: List<WireVectorGroup.Projection<OutputWireVector>>,
+        val inputShape: List<Int?>? = null,
+        val outputShape: List<Int?>? = null,
     ) {
+        val inputPositions get() = inputShape ?: List(inputs.size) { null }
+        val outputPositions get() = outputShape ?: List(outputs.size) { null }
 
         companion object {
             fun fromWireVectorGroups(
@@ -808,21 +834,22 @@ class NodeBuilder(
     ): IOGroups {
         val groups = connectionExpression.connectedExpression.map { processCircuitGroupExpressionNode(it) }
 
-        groups.zipWithNext()
-            .map { (previous, current) -> previous.outputs to current.inputs }
-            .forEach { (previousOutputs, currentInputs) ->
-                createOutputWireVectorGroupConnections(
-                    previousOutputs = previousOutputs,
-                    currentInputs = currentInputs,
-                    connectionExpression = connectionExpression,
-                )
-            }
+        groups.zipWithNext().forEach { (previous, current) ->
+            checkArrayShapes(previous.outputPositions, current.inputPositions, connectionExpression)
+            createOutputWireVectorGroupConnections(
+                previousOutputs = previous.outputs,
+                currentInputs = current.inputs,
+                connectionExpression = connectionExpression,
+            )
+        }
 
         // A grouped (parenthesized) circuit expression is used as a single node elsewhere, so it
         // needs to expose its own boundary I/O: the first group's inputs and the last group's outputs.
         return IOGroups(
             inputs = groups.first().inputs,
             outputs = groups.last().outputs,
+            inputShape = groups.first().inputShape,
+            outputShape = groups.last().outputShape,
         )
     }
 
@@ -835,6 +862,24 @@ class NodeBuilder(
         return IOGroups(
             inputs = ioGroups.flatMap { it.inputs },
             outputs = ioGroups.flatMap { it.outputs },
+            inputShape = if (ioGroups.all { it.inputShape == null }) null else ioGroups.flatMap { it.inputPositions },
+            outputShape = if (ioGroups.all { it.outputShape == null }) null else ioGroups.flatMap { it.outputPositions },
+        )
+    }
+
+    // Only where either side has an array; channels alone keep the old per-wire checks and their messages.
+    private fun checkArrayShapes(source: List<Int?>, target: List<Int?>, connectionExpression: CircuitConnectionExpressionNode) {
+        if (source.all { it == null } && target.all { it == null } || source == target) return
+        fun describe(shape: List<Int?>): String {
+            val parts = shape.map { if (it == null) "a channel" else "an array of $it" }
+            return when (parts.size) {
+                0 -> "nothing"
+                1 -> parts.single()
+                else -> "a group of " + parts.dropLast(1).joinToString(", ") + " and " + parts.last()
+            }
+        }
+        throw BuilderDiagnosticException(
+            BuilderDiagnosticKind.ArrayShapeMismatch(functionName, describe(source), describe(target)), connectionExpression.span,
         )
     }
 
@@ -922,6 +967,11 @@ class NodeBuilder(
         return when (nodeExpression) {
 
             is DeclaredInterfaceCircuitExpressionNode -> {
+                if (nodeExpression.size != null) {
+                    return declareArray(nodeExpression.identifier.value, nodeExpression.size, nodeExpression.span) { name ->
+                        processCircuitNodeExpressionNode(nodeExpression.copy(identifier = nodeExpression.identifier.copy(value = name), size = null))
+                    }
+                }
                 val structure = programContext.buildInterfaceWithContext(
                     node = nodeExpression.type,
                     interfaceValuesContext = interfaceValuesContext,
@@ -956,6 +1006,11 @@ class NodeBuilder(
             }
 
             is DeclaredDatatypeCircuitExpressionNode -> {
+                if (nodeExpression.size != null) {
+                    return declareArray(nodeExpression.identifier.value, nodeExpression.size, nodeExpression.span) { name ->
+                        processCircuitNodeExpressionNode(nodeExpression.copy(identifier = nodeExpression.identifier.copy(value = name), size = null))
+                    }
+                }
                 val name = nodeExpression.identifier.value
                 val datatype = programContext.buildDatatypeWithContext(nodeExpression.datatype, interfaceValuesContext, parameterValuesContext)
                 val structure = programContext.channelStructure(datatype, name, nodeExpression.span)
@@ -1068,6 +1123,7 @@ class NodeBuilder(
 
             is ReferenceCircuitExpressionNode -> {
                 val name = nodeExpression.identifier.value
+                channelArrays[name]?.let { return referenceArray(nodeExpression, name, it) }
                 val (inputWireVectorGroups, outputWireVectorGroups) = netlistNodes[name]
                     ?.let { it.inputWireVectorGroups to it.outputWireVectorGroups }
                     ?: loweredCalls[name]?.let { it.inputs to it.outputs }
@@ -1085,7 +1141,7 @@ class NodeBuilder(
                     val datatype = (inputWireVectorGroup ?: outputWireVectorGroup)?.let { groupDatatypes[it] }
                     if (datatype != null && !datatype.isSingle) {
                         throw BuilderDiagnosticException(
-                            BuilderDiagnosticKind.AccessorOnMultiBeatChannel(name, datatype.describe()), nodeExpression.span,
+                            BuilderDiagnosticKind.AccessorOnMultiBeatChannel(ChannelArrays.shown(name), datatype.describe()), nodeExpression.span,
                         )
                     }
                 }
@@ -1108,6 +1164,56 @@ class NodeBuilder(
             is ErrorCircuitNodeExpressionNode -> throw IllegalStateException(
                 "Reached NodeBuilder with an error node (${nodeExpression.message}) that should have been caught by semantic analysis - this is a compiler bug"
             )
+        }
+    }
+
+    /*
+     * `declare x[c]: T`: c nodes, `x$0` …, each declared as `declare x$k: T` would be (ChannelArrays); the
+     * declaration as an expression is the whole array, one group position.
+     */
+    private fun declareArray(name: String, size: StaticExpressionNode, span: SourceSpan, declareOne: (String) -> IOGroups): IOGroups {
+        val count = programContext.arraySize(functionName, name, size, parameterValuesContext)
+        val elements = List(count) { ChannelArrays.element(name, it) }
+        channelArrays[name] = elements
+        return wholeArray(elements.map { declareOne(it) })
+    }
+
+    private fun wholeArray(elements: List<IOGroups>) = IOGroups(
+        inputs = elements.flatMap { it.inputs },
+        outputs = elements.flatMap { it.outputs },
+        inputShape = if (elements.all { it.inputs.isEmpty() }) emptyList() else listOf(elements.size),
+        outputShape = if (elements.all { it.outputs.isEmpty() }) emptyList() else listOf(elements.size),
+    )
+
+    /*
+     * A reference to a channel array (type-system.md §1, "channel arrays"): `x` is the whole array, `x[a:b]` a
+     * sub-array (both one group position), and `x[k]` one channel, which any further accessors index as they would
+     * any channel (`x[1][3]`, beat element 3 of channel 1). Indices are static.
+     */
+    private fun referenceArray(reference: ReferenceCircuitExpressionNode, name: String, elements: List<String>): IOGroups {
+        fun index(expression: StaticExpressionNode): Int {
+            val value = StaticExpressionEvaluator.evaluateStaticExpressionWithContext(expression, parameterValuesContext)
+            if (value < BigInteger.ZERO || value >= BigInteger.valueOf(elements.size.toLong())) {
+                throw BuilderDiagnosticException(
+                    BuilderDiagnosticKind.ArrayIndexOutOfRange(functionName, name, value.toString(), elements.size), reference.span,
+                )
+            }
+            return value.toInt()
+        }
+        fun element(elementName: String, singleAccesses: List<SingleAccessOperationNode>, multipleAccess: MultipleAccessOperationNode?) =
+            processCircuitNodeExpressionNode(reference.copy(
+                identifier = reference.identifier.copy(value = elementName), singleAccesses = singleAccesses, multipleAccess = multipleAccess,
+            ))
+
+        return when (val first = reference.singleAccesses.firstOrNull()) {
+            is SingleArrayAccessOperationNode ->
+                element(elements[index(first.index)], reference.singleAccesses.drop(1), reference.multipleAccess)
+            is MemberAccessOperationNode ->
+                throw BuilderDiagnosticException(BuilderDiagnosticKind.ArrayNeedsIndex(functionName, name), reference.span)
+            null -> {
+                val selected = reference.multipleAccess?.let { elements.subList(index(it.startIndex), index(it.endIndex) + 1) } ?: elements
+                wholeArray(selected.map { element(it, emptyList(), null) })
+            }
         }
     }
 
@@ -1249,7 +1355,16 @@ class NodeBuilder(
 
                 validateNoJoin(invocation, inputs.size, callSiteSpan)
                 recordChannels(invocation, isIsland, inputs, outputs, callSiteSpan, (inputHandshake + outputHandshake).associateBy { it.identifier })
-                return IOGroups.fromWireVectorGroups(inputs = inputs, outputs = outputs)
+                val groups = IOGroups.fromWireVectorGroups(inputs = inputs, outputs = outputs)
+                if (node !is ModuleInvocationNode) return groups
+                // A callee with channel arrays: its ports' positions, so a group never fills one.
+                val signature = moduleInstantiationTracker.visitModule(invocation, callSiteSpan)
+                fun data(ports: List<InterfaceDescription>) = ports.filter { !HandshakePorts.isHandshakePort(it.name) }
+                if (signature.input.none { it.element != null } && signature.output.none { it.element != null }) return groups
+                return groups.copy(
+                    inputShape = InterfaceDescription.shapeOf(data(signature.input)),
+                    outputShape = InterfaceDescription.shapeOf(data(signature.output)),
+                )
             }
         }
 
