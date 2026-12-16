@@ -234,14 +234,18 @@ runnable `gapl` binary at `compiler/build/install/gapl/bin/gapl` without buildin
   (`Module.channelLanes`) when their function holds a pipelined loop and keeps one step for them all: the lanes take
   fixed turns (`LaneScheduleFunction`, every max(c, L + 1) cycles), the step's inputs are multiplexed by turn, and
   each lane's control (`IslandControlFunction.lane`) never stalls the step, holding its results in its own registers
-  until taken. It reuses the `Flattener`'s single-call inlining (`inlineInvocation`). Left combinational, with a
+  until taken. Under `@valid` (`ValidDelayFunction.lane`) an item cannot wait by refusing, so it is held until its
+  lane's turn and its result offered a fixed L + P cycles after it arrived; that needs the lanes' items P apart, so
+  `LaneSharing.validLanes` picks the groups before spacings are resolved and adds a loop of interval P to the caller
+  (a `@valid(*)` is raised to P; a `@valid(k)` below P keeps copies). It reuses the `Flattener`'s single-call inlining
+  (`inlineInvocation`). Left combinational, with a
   warning when one misses a target clock: stage instantiations and combinators' function arguments (`trim_last`'s predicate). Protocol'd modules are never
   retimed; a `@pure` root retimes as before. Refused: hierarchical solvers / `--flatten` other than `all`. Designs without a protocol take the old path. `Retimer.registersOffVirtualEdges` moves
   registers a solver leaves on a virtual IO edge (a multi-output module whose outputs sit at different depths) onto
   the real edges beside it; it is a no-op wherever `toModule` used to accept the graph. `IslandRetimingTest` checks
   behaviour latency-insensitively (each design run alone with random gaps and back-pressure, then each output's items
   compared; a spaced `@valid` top gets its items k apart); `../verilator-test/tests/{valid,ready-valid}-retiming`,
-  `ready-valid-loops`, `valid-spacing` and `map-channels-lanes` do the same in hardware.
+  `ready-valid-loops`, `valid-spacing`, `map-channels-lanes` and `map-channels-valid-lanes` do the same in hardware.
 - **Hierarchical retiming has hard cross-flag constraints, driven implicitly by `--flatten`, not
   obviously by anything `--retime`-related.** Any `--flatten` mode other than `all` forces
   `Retimer.Mode.HIERARCHICAL`, which requires `--retiming-solver`/`--retiming-min-clock-period-solver`

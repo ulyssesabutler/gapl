@@ -200,6 +200,69 @@ class ChannelArrayDiagnosticsTest {
         assertIs<BuilderDiagnosticKind.InvalidCombinatorCall>(diagnostics.first().kind)
     }
 
+    // @valid lanes (step 4's fourth part): under @valid an array is one input position, its elements never joined.
+    private val validHelpers = """
+        function inc() i: wire[8] => o: wire[8] {
+            i, literal(8, 1) => add(8) => o;
+        }
+
+        function sum() a: wire[8], b: wire[8] => o: wire[8] {
+            a, b => add(8) => o;
+        }
+
+        function sum_both() i[2]: wire[8] => o: wire[8] {
+            i[0], i[1] => add(8) => o;
+        }
+
+        @valid function lanes() x[2]: wire[8] => y[2]: wire[8] {
+            x => map_channels(inc()@valid) => y;
+        }
+    """.trimIndent()
+
+    @Test
+    fun `a @valid function may take one input array, its lanes separate channels`() {
+        compilesCleanly(validHelpers + """
+
+            @valid function top() i[2]: wire[8] => o[2]: wire[8], p[2]: wire[8] {
+                i => map_channels(inc()@valid) => o;
+                i => lanes() => p;
+            }
+        """.trimIndent())
+    }
+
+    @Test
+    fun `a @valid function still takes one input position`() {
+        val diagnostics = compileFullExpectingDiagnostics(validHelpers + """
+
+            @valid function top() i[2]: wire[8], j: wire[8] => o[2]: wire[8] {
+                i => map_channels(inc()@valid) => o;
+            }
+        """.trimIndent())
+        assertEquals(BuilderDiagnosticKind.ValidFunctionHasMultipleInputs("top", 2), diagnostics.first().kind)
+    }
+
+    @Test
+    fun `joining two elements in a @valid function is a join`() {
+        val diagnostics = compileFullExpectingDiagnostics(validHelpers + """
+
+            @valid function top() i[2]: wire[8] => o: wire[8] {
+                i[0], i[1] => sum()@valid => o;
+            }
+        """.trimIndent())
+        assertEquals(BuilderDiagnosticKind.JoinInValidFunction("top", "sum", 2), diagnostics.first().kind)
+    }
+
+    @Test
+    fun `an island over a function taking an array joins its elements`() {
+        val diagnostics = compileFullExpectingDiagnostics(validHelpers + """
+
+            @valid function top() i[2]: wire[8] => o: wire[8] {
+                i => sum_both()@valid => o;
+            }
+        """.trimIndent())
+        assertEquals(BuilderDiagnosticKind.JoinInValidFunction("top", "sum_both", 2), diagnostics.first().kind)
+    }
+
     @Test
     fun `an undriven element is named as indexed`() {
         val diagnostics = compileFullExpectingDiagnostics("""

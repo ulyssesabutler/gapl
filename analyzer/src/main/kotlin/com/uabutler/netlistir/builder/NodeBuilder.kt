@@ -605,11 +605,12 @@ class NodeBuilder(
         predefinedFunction = function,
     ).also { nodeSpans[it] = span }
 
-    // A @valid function fires on its one input; firing on several would be a join.
+    // A @valid function fires on its one input; firing on several would be a join. An array is one input: its
+    // elements are separate channels, never joined.
     private fun validateInputCount() {
-        if (protocol == Protocol.VALID && inputPorts.size > 1) {
+        if (protocol == Protocol.VALID && inputAstNodes.size > 1) {
             diagnosticsCollector.reportError(
-                BuilderDiagnosticKind.ValidFunctionHasMultipleInputs(functionName, inputPorts.size),
+                BuilderDiagnosticKind.ValidFunctionHasMultipleInputs(functionName, inputAstNodes.size),
                 functionDefinitionAstNode.span,
             )
         }
@@ -1362,18 +1363,18 @@ class NodeBuilder(
                 val (inputs, inputHandshake) = node.inputWireVectorGroups.partition { !HandshakePorts.isHandshakePort(it.identifier) }
                 val (outputs, outputHandshake) = node.outputWireVectorGroups.partition { !HandshakePorts.isHandshakePort(it.identifier) }
 
-                validateNoJoin(invocation, inputs.size, callSiteSpan)
+                // A callee with channel arrays: its ports' positions, so a group never fills one.
+                val signature = (node as? ModuleInvocationNode)?.let { moduleInstantiationTracker.visitModule(invocation, callSiteSpan) }
+                fun data(ports: List<InterfaceDescription>) = ports.filter { !HandshakePorts.isHandshakePort(it.name) }
+                val arrays = signature != null && (signature.input.any { it.element != null } || signature.output.any { it.element != null })
+                val inputShape = if (arrays) InterfaceDescription.shapeOf(data(signature!!.input)) else null
+                // A @valid callee's input array is one position: its elements are never joined. An island's callee
+                // (@pure) takes all its inputs at once, so for it every element counts.
+                validateNoJoin(invocation, if (inputShape != null && !isIsland) inputShape.size else inputs.size, callSiteSpan)
                 recordChannels(invocation, isIsland, inputs, outputs, callSiteSpan, (inputHandshake + outputHandshake).associateBy { it.identifier })
                 val groups = IOGroups.fromWireVectorGroups(inputs = inputs, outputs = outputs)
-                if (node !is ModuleInvocationNode) return groups
-                // A callee with channel arrays: its ports' positions, so a group never fills one.
-                val signature = moduleInstantiationTracker.visitModule(invocation, callSiteSpan)
-                fun data(ports: List<InterfaceDescription>) = ports.filter { !HandshakePorts.isHandshakePort(it.name) }
-                if (signature.input.none { it.element != null } && signature.output.none { it.element != null }) return groups
-                return groups.copy(
-                    inputShape = InterfaceDescription.shapeOf(data(signature.input)),
-                    outputShape = InterfaceDescription.shapeOf(data(signature.output)),
-                )
+                if (!arrays) return groups
+                return groups.copy(inputShape = inputShape!!, outputShape = InterfaceDescription.shapeOf(data(signature!!.output)))
             }
         }
 

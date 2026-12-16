@@ -53,7 +53,8 @@ object HandshakeLowering {
                 val gates = Gates(module, node.name(), node.origin ?: node)
                 val outputs = when (val function = node.predefinedFunction) {
                     is ValidDelayFunction ->
-                        if (function.held) sources.dropLast(1).map { gates.delay(it, function.depth, holdUnless = sources.last()) }
+                        if (function.lane) validLane(gates, function, sources)
+                        else if (function.held) sources.dropLast(1).map { gates.delay(it, function.depth, holdUnless = sources.last()) }
                         else sources.map { gates.delay(it, function.depth) }
                     is IslandControlFunction -> islandControl(gates, function, sources)
                     is LazyForkFunction -> lazyFork(gates, function, sources)
@@ -190,6 +191,35 @@ object HandshakeLowering {
         }
 
         return List(function.inputCount) { fire } + outValid + head.last() + store + gates.constant(true)
+    }
+
+    /*
+     * One `@valid` lane of a shared loop step (see ValidDelayFunction.lane). `waiting` is set by an item arriving off
+     * its turn and cleared by the turn; the item enters on the turn, arriving or waiting, its `last` taken live or as
+     * held. The pipeline of what entered never stalls; the outputs are the arriving item's valid and `last`, delayed
+     * a fixed depth + period.
+     */
+    private fun validLane(gates: Gates, function: ValidDelayFunction, sources: List<OutputWire>): List<OutputWire> {
+        val arrive = sources[0]
+        val lastIn = sources[function.accumulatorLast]
+        val grant = sources[function.grant]
+
+        val (waitingNext, waiting) = gates.register()
+        gates.drive(waitingNext, gates.and(listOf(gates.or(listOf(arrive, waiting)), gates.not(grant))))
+        val (heldLastNext, heldLast) = gates.register()
+        gates.drive(heldLastNext, gates.mux(arrive, heldLast, lastIn))
+        val enter = gates.and(listOf(grant, gates.or(listOf(arrive, waiting))))
+        val enteringLast = gates.mux(waiting, lastIn, heldLast)
+
+        val stages = List(function.depth) { gates.registers(2) }
+        stages.forEachIndexed { k, (next, _) ->
+            val previous = if (k == 0) listOf(enter, enteringLast) else stages[k - 1].second
+            next.indices.forEach { gates.drive(next[it], previous[it]) }
+        }
+        val head = stages.last().second
+
+        val latency = function.depth + function.period
+        return listOf(gates.delay(arrive, latency), gates.delay(lastIn, latency), head[0], head[1], waiting)
     }
 
     /*

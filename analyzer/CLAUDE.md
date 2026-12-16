@@ -265,7 +265,10 @@ Diagnostics show elements as written (`ChannelArrays.shown`: `l$1` is `l[1]`); `
 knowing the positions of the one before it (`upstreamShape`) - and is c ordinary calls of F, `name$0` …, its outputs
 one array per output of F. Those calls' names are recorded in `Module.channelLanes` (metadata every module copy carries,
 like `spacing`: copy it with `copyMetadataFrom`), which is how the compiler's island retiming finds lanes whose loop
-step they may share (an `IslandControlFunction` with `lane` set, taking turns from a `LaneScheduleFunction`).
+step they may share (an `IslandControlFunction` or `ValidDelayFunction` with `lane` set, taking turns from a
+`LaneScheduleFunction`). Under `@valid` an array is one input position: a `@valid` function takes one declared input
+port, array or not, and a call to a `@valid` callee one input position - but an island over a `@pure` callee counts
+every element, since that callee takes them all at once.
 
 A `@valid` function's spacing (`@valid(k)` / `@valid(*)`, `util/Protocol.kt`'s `Spacing`) rides on the netlist as
 `Module.spacing`, which every module copy carries: `simengine`'s `Engine` asserts a top-level `@valid(k)`'s input

@@ -320,6 +320,101 @@ class IslandRetimingTest {
         assertTrue(equivalent(lanesDesign, retimed(5), items = 40, varied = true) >= 2)
     }
 
+    // Step 4, @valid lanes: an item cannot wait for its turn by holding `ready` low, so it is held until its turn and
+    // its result until a fixed L + P cycles after it arrived. @valid(*) is chosen at least P so that lanes can share:
+    // here 5, for q's five lanes, so every other group's items arrive at any phase of their turns.
+    private val validLaneFunctions = """
+        interface word wire[16]
+
+        function deep_sum() b: last(word), s: word => o: word, next: word {
+            b.value, s => add(16) => declare t: word;
+            t, b.value => add(16) => declare u: word;
+            u, s => add(16) => declare v: word;
+            v => next;
+            b.last, v, u => if_else(word) => o;
+        }
+
+        function deep_mix() b: word, a: word => o: word {
+            b, a => add(16) => declare t: word;
+            t, b => add(16) => declare u: word;
+            u, a => bitwise_xor(16) => o;
+        }
+
+        function deep_mix_last() b: last(word), a: word => o: word {
+            b.value, a => add(16) => declare t: word;
+            t, b.value => add(16) => declare u: word;
+            b.last, t, u => if_else(word) => declare w: word;
+            w, a => bitwise_xor(16) => o;
+        }
+
+        function zero() null => o: word {
+            literal(16, 0) => o;
+        }
+
+        @valid(*) function total() i: stream(word) => o: word {
+            i, zero()@valid => fold(word, word, deep_mix()) => o;
+        }
+
+        @valid(*) function total_last() i: stream(word) => o: word {
+            i, zero()@valid => fold_with_last(word, word, deep_mix_last()) => o;
+        }
+
+        @valid(*) function running() i: stream(word) => o: stream(word), f: word {
+            i, zero()@valid => scan(word, word, word, deep_sum()) => o, f;
+        }
+    """.trimIndent()
+
+    private val validLanesDesign = validLaneFunctions + """
+
+        @valid(*) function test() i[5]: stream(word) => p[3]: word, q[5]: word, r[2]: stream(word), f[2]: word, t[2]: word {
+            i[0:2] => map_channels(total()) => p;
+            i => map_channels(total()) => q;
+            i[3:4] => map_channels(running()) => r, f;
+            i[1:2] => map_channels(total_last()) => t;
+        }
+    """.trimIndent()
+
+    // A declared @valid(4) is never raised: three lanes share (a turn every 3), five inside a @valid(*) beneath it
+    // cannot (they would need 5) and stay copies.
+    private val fixedLanesDesign = validLaneFunctions + """
+
+        @valid(*) function inner() x[5]: stream(word) => y[5]: word {
+            x => map_channels(total()) => y;
+        }
+
+        @valid(4) function test() i[5]: stream(word) => p[3]: word, q[5]: word {
+            i[0:2] => map_channels(total()) => p;
+            i => inner() => q;
+        }
+    """.trimIndent()
+
+    private fun stepCalls(module: Module) =
+        module.getBodyNodes().filterIsInstance<ModuleInvocationNode>().groupingBy { it.invocation.gaplFunctionName }.eachCount().filterKeys { it.startsWith("deep") }
+
+    @Test
+    fun `@valid lanes share their loop's step, each item's result offered a fixed latency after it arrived`() {
+        val modules = PassEquivalence.transformed(validLanesDesign, retimed(5))
+        val test = module(modules, "test")
+        assertEquals(Spacing.Chosen(5), test.spacing)
+        assertEquals(mapOf("deep_mix" to 2, "deep_sum" to 1, "deep_mix_last" to 1), stepCalls(test))
+        val schedules = controls(listOf(test)).filterIsInstance<LaneScheduleFunction>().map { it.lanes to it.period }.sortedWith(compareBy({ it.first }, { it.second }))
+        assertEquals(listOf(2 to 3, 2 to 4, 3 to 3, 5 to 5), schedules)
+        val lanes = controls(listOf(test)).filterIsInstance<ValidDelayFunction>().filter { it.lane }
+        assertEquals(12, lanes.size)
+        assertTrue(equivalent(validLanesDesign, retimed(5), items = 60, varied = true) >= 2)
+    }
+
+    @Test
+    fun `a declared @valid(k) is never raised for lanes to share`() {
+        val modules = PassEquivalence.transformed(fixedLanesDesign, retimed(5))
+        val test = module(modules, "test")
+        assertEquals(Spacing.Fixed(4), test.spacing)
+        assertEquals(mapOf("deep_mix" to 1), stepCalls(test))
+        assertEquals(Spacing.Chosen(3), module(modules, "inner").spacing)
+        assertEquals(5, module(modules, "inner").getBodyNodes().filterIsInstance<ModuleInvocationNode>().count { it.invocation.gaplFunctionName == "total" })
+        assertTrue(equivalent(fixedLanesDesign, retimed(5), items = 60, varied = true) >= 2)
+    }
+
     @Test
     fun `coercion C holds its @valid callee's pipeline through island enable`() {
         val modules = PassEquivalence.transformed(loopsDesign, retimed(5))

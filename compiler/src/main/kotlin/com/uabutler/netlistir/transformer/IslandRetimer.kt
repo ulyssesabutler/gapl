@@ -127,6 +127,13 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
             }
         }
 
+        // @valid lanes that will share their loop's step (2d step 4) need their items a turn apart: a loop of that
+        // interval in their caller, so a @valid(*) chooses at least that.
+        val validLanes = LaneSharing.validLanes(protocolModules, underCoercionC)
+        validLanes.forEach { lanes ->
+            loops.getOrPut(lanes.caller) { mutableListOf() } += Loop("the lanes of ${lanes.function}, sharing their step", lanes.period - 1)
+        }
+
         val spacings = resolveSpacings(protocolModules, loops)
 
         // Beneath coercion C, the @valid functions holding a pipeline - a delayed valid, a pipelined callee, or a
@@ -196,7 +203,7 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
             }
         }
         // map_channels' lanes share their loops' pipelined steps (2d step 4).
-        return LaneSharing.share(retimed)
+        return LaneSharing.share(retimed, validLanes)
     }
 
     private data class Loop(val step: String, val latency: Int) {

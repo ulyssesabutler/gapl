@@ -1621,7 +1621,7 @@ sizes; `ArrayIndexOutOfRange`, `ArrayNeedsIndex` (`a.x` on an array), `InvalidAr
 back-pressure per element).
 
 - *Limits, for now.* A `@valid` function still takes at most one input port, so under `@valid` an input array can
-  only be of one; `@valid` lanes (step 4's fourth part) revisit that. A declared call referenced by name exposes
+  only be of one; `@valid` lanes (step 4's fourth part) revisit that. *(Done: an array is one input position, below.)* A declared call referenced by name exposes
   only its first port, as before, so a call with array ports is wired in the expression that makes it. Forks,
   `split` and `concat` keep their per-channel ports until they move onto arrays.
 
@@ -1670,8 +1670,67 @@ takes register bits from 1,727 to 1,243 and adders from 36 to 14. `verilator-tes
 same in hardware: three fold lanes taking turns every 3 cycles and two scan lanes every 4, one slot idle.
 
 - *Not yet:* `@valid` lanes (F's loop under `@valid` is a `ValidDelayFunction`, and `@valid` functions take one
-  input); a loop inside a call F makes, rather than in F itself; turns given by demand rather than fixed slots (a
+  input) *(built next, below)*; a loop inside a call F makes, rather than in F itself; turns given by demand rather than fixed slots (a
   lane with nothing to do still holds its slot); the timing report showing turns.
+
+**Decided 2026-12-16: `@valid` lanes (step 4's fourth part).**
+
+- *An array is one input position under `@valid`.* A `@valid` function, or a call in a `@valid` body, takes at most one
+  input position - one channel or one array - instead of one port. The elements of an array are separate channels and
+  are never joined (the per-call no-join check still holds for each), so the rule's reason - nothing can hold one
+  channel while another catches up - does not apply between them.
+- *Sharing a `@valid` loop's step needs fixed latency.* Under `@valid` a lane cannot wait for its turn by holding
+  `ready` low: its item arrives when it arrives. Each lane's items must be at least P = max(c, L + 1) apart (the rate
+  limit); an item is held until its lane's turn (at most one waits, given the rate limit), and its result until a
+  fixed L + P - 1 cycles after it arrived. The wait depends on when the item arrives - `@valid(k)` is a minimum gap,
+  not a phase - so without re-aligning the results, a lane's outputs could come closer together than its inputs
+  (c = 3, L = 2, k = 4: items at cycles 3 and 7 enter at 4 and 7, results at 6 and 9, only 3 apart).
+- *`@valid(*)` raises its spacing to share.* Where the lanes' spacing comes from a `@valid(*)`, it is chosen at least
+  P, so the lanes share one step at one item per P cycles each rather than keeping c copies at one per L + 1: area
+  over throughput, chosen silently. A declared `@valid(k)` is never changed: its lanes share if k >= P and stay
+  copies otherwise. The alternative - share only where the spacing already allows it, leaving a `@valid(5)` to ask
+  for the trade explicitly - was considered and not taken.
+
+**`@valid` lanes built (2026-12-16, step 4's fourth part).** As decided above.
+
+- *The rule.* `NodeBuilder.validateInputCount` counts declared input ports (an array is one), and a call in a `@valid`
+  body (`validateNoJoin`) counts its callee's input positions - unless the call is an island: a `@pure` callee takes
+  all its inputs at once, so an island over one with an array input joins its elements. Joining two elements
+  (`i[0], i[1] => sum()@valid`) is `JoinInValidFunction` as before.
+- *Planning.* `LaneSharing.validLanes` runs in `IslandRetimer` once loop depths are set and before spacings are chosen:
+  a `@valid` caller's lane group whose F holds a pipelined `@valid` loop (an accumulator's `ValidDelayFunction`, not
+  held) is shared if its caller's spacing can be at least P - a `@valid(k)` with k >= P, or a `@valid(*)` with no
+  smaller `@valid(k)` above it through `@valid(*)` callers (raising it would break that caller). A shared group adds a
+  loop of interval P to its caller, which is how a `@valid(*)` comes to choose at least P. Not beneath coercion C,
+  whose stalls the shared step would have to take (`held` delay lines): those lanes stay copies, logged at info level.
+- *Lane delays.* Each lane's `ValidDelayFunction` becomes a `lane` one with the turns' `period`: `waiting` is set by an
+  item arriving off its turn and cleared by the turn; the item enters on the turn, arriving or waiting; the pipeline
+  of what entered raises `store` (and the item's `last`) as it leaves the step, when the accumulator stores; and its
+  ordinary outputs, `valid` and the item's `last`, come a fixed L + P cycles after the item arrived - P, not P - 1, as a
+  result stored in the last cycle allowed is in its hold register only the cycle after. Things feeding the
+  accumulator are moved to the `store` side, looking through AND gates: a stateful `@valid` function's accumulator
+  fires on `valid` and its `island$$enable`.
+- *Step inputs.* What the item brings (its beat, its `last`) is held in the lane's registers from its arrival and read
+  from there while it waits; the accumulator's state is read live as the item enters, since the lane's last item may
+  store after this one arrived but always before it enters. Results are held from `store` until offered, as under
+  `@ready_valid`.
+
+Checked by `IslandRetimingTest` ("@valid lanes share their loop's step", "a declared @valid(k) is never raised"): under
+`@valid(*)` a five-lane fold group raises the spacing to 5, so the other groups (three- and two-lane folds, a two-lane
+scan with its `last`, `fold_with_last`) see items at every phase of their turns; under `@valid(4)` three lanes share
+and five inside a `@valid(*)` function beneath it stay copies; behaviour against unretimed throughout. Mutations caught:
+a waiting item's inputs read live, the state held from arrival, results offered a cycle early, the accumulator storing
+when the result is offered, items entering only as they arrive, the entering `last` read live, the `@valid(*)` not
+raised. `ChannelArrayDiagnosticsTest` covers the rule; `verilator-test/tests/map-channels-valid-lanes` checks it in
+hardware (four fold lanes and two scan lanes, every 4 cycles, items 4 or more apart at random phases).
+
+On the first test's design (12 lanes in 4 groups, period 5 ns) sharing takes register bits from 1,322 to 1,236 and
+adders from 26 to 9, but multiplexer input bits from 1,320 to 3,126: each lane's held inputs, the choice between held
+and live, and the lane multiplexers. A smaller win than under `@ready_valid` (1,727 to 1,243 registers there), since
+every lane pays for holding its item; it grows with the step's size, which these small steps understate.
+
+- *Not yet:* lanes beneath coercion C (the schedule, the lane delays and the holds would all have to freeze on
+  `island$$enable`); the rest of part 3's list.
 
 ---
 

@@ -327,6 +327,15 @@ data class LiteralFunction(
  * fold or scan's `final` is produced, as the item leaves the step. Port i of the input side pairs with port i of
  * the output side. A [held] delay - in a @valid function a coercion-C island stalls (2d step 2) - takes one more
  * input, `enable`, and shifts only while it is high.
+ *
+ * A [lane] delay (2d step 4, `@valid` lanes of `map_channels`) is a `@valid` loop's whose step is shared with other
+ * lanes', taking turns every [period] cycles: a last input, `grant`, says this lane's turn has come. An item arrives
+ * when it arrives - nothing can hold it back - so it waits for the lane's turn (at most one waits: the lane's items
+ * are at least [period] apart), the compiler holding its inputs to the step meanwhile (`waiting` says to take the held
+ * ones). It enters the step on the turn and leaves `depth` cycles later, raising `store`, with its `last` on
+ * `accumulator_last_store`: when the accumulator stores. The ordinary outputs - `valid`, and the item's `last` for
+ * what it produces - come a fixed `depth + period` cycles after it arrived, whatever it waited, so the lane's outputs
+ * keep its inputs' spacing; the compiler holds the step's results from `store` until then.
  */
 data class ValidDelayFunction(
     val depth: Int,
@@ -334,16 +343,30 @@ data class ValidDelayFunction(
     val island: String? = null,
     val held: Boolean = false,
     val accumulator: Boolean = false,
+    val lane: Boolean = false,
+    val period: Int = 0,
 ): PredefinedFunction(
     inputs = listOf(IO("valid_in", wire())) + List(lastCount) { IO("last_in_$it", wire()) } +
         (if (accumulator) listOf(IO("accumulator_last_in", wire())) else emptyList()) +
-        (if (held) listOf(IO("enable", wire())) else emptyList()),
+        (if (held) listOf(IO("enable", wire())) else emptyList()) +
+        (if (lane) listOf(IO("grant", wire())) else emptyList()),
     outputs = listOf(IO("valid_out", wire())) + List(lastCount) { IO("last_out_$it", wire()) } +
-        (if (accumulator) listOf(IO("accumulator_last_out", wire())) else emptyList()),
+        (if (accumulator) listOf(IO("accumulator_last_out", wire())) else emptyList()) +
+        (if (lane) listOf(IO("store", wire()), IO("accumulator_last_store", wire()), IO("waiting", wire())) else emptyList()),
 ) {
+    init {
+        require(!lane || (accumulator && depth > 0 && lastCount == 0 && !held && period > depth)) {
+            "only an unheld @valid loop's pipelined step is shared among lanes, at least depth + 1 cycles apart"
+        }
+    }
+
     /** The signals delayed: `valid`, the `last` flags, then (accumulators) the item's `last`. */
     val lanes get() = 1 + lastCount + (if (accumulator) 1 else 0)
     val accumulatorLast get() = 1 + lastCount
+    val grant get() = lanes
+    val store get() = lanes
+    val accumulatorLastStore get() = lanes + 1
+    val waiting get() = lanes + 2
 
     // A delayed signal passes through registers, so only depth 0 has combinational paths, each port to its own.
     override val combinationalPaths get() = if (depth == 0) (0 until lanes).associateWith { setOf(it) } else emptyMap()

@@ -1,0 +1,40 @@
+// Stage 2d, step 4: @valid lanes of map_channels share their loop's step. With an add costing 5 and a period of 5
+// (retimed/), deep_mix takes 2 cycles and deep_sum 3. total's four lanes take turns every 4 cycles (one per lane), and
+// so do running's two (L + 1 = 4, two slots idle); @valid(*) is chosen 4 so that they can, where unshared copies
+// would allow 3. An item cannot wait for its turn by refusing it, so each is held until its turn, and its result
+// until a fixed L + 4 cycles after it arrived. The harness keeps items at least 4 apart, with random extra gaps, so
+// they arrive at every phase of their lane's turns.
+interface word wire[16]
+
+// A deep running sum: three dependent adds per beat.
+function deep_sum() b: last(word), s: word => o: word, next: word {
+    b.value, s => add(16) => declare t: word;
+    t, b.value => add(16) => declare u: word;
+    u, s => add(16) => declare v: word;
+    v => next;
+    b.last, v, u => if_else(word) => o;
+}
+
+function deep_mix() b: word, a: word => o: word {
+    b, a => add(16) => declare t: word;
+    t, b => add(16) => declare u: word;
+    u, a => bitwise_xor(16) => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+@valid(*) function total() i: stream(word) => o: word {
+    i, zero()@valid => fold(word, word, deep_mix()) => o;
+}
+
+// Two outputs: the per-beat sums, with their `last`, and the final one.
+@valid(*) function running() i: stream(word) => o: stream(word), f: word {
+    i, zero()@valid => scan(word, word, word, deep_sum()) => o, f;
+}
+
+@valid(*) function test() i[4]: stream(word) => o[4]: word, s[2]: stream(word), f[2]: word {
+    i => map_channels(total()) => o;
+    i[2:3] => map_channels(running()) => s, f;
+}
