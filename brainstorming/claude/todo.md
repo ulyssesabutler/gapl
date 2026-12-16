@@ -46,7 +46,8 @@ What a C-slowed CBC encryption (or MD5) on the merged NetFPGA stream needs beyon
 - **Buffer sizing needs a maximum length**: from a bounded `stream`, or stated; jumbo frames (~9 KB) exceed the
   1.5 KB standard MTU. Overflow under `@ready_valid` stalls, which is correct.
 - **`map_channels` over a several-input F** is open, as for `map_lifecycles`; carry a CBC IV in the packet.
-- **c is written out at the call site** three times (dispatch, map, collect); channel vectors would fix it.
+- **c is written out at the call site** three times (dispatch, map, collect); channel vectors would fix it. *(Being
+  fixed: channel arrays, decided 2026-12-16, are step 4's first piece.)*
 
 ## From the corpus applications (recorded 2026-12-02)
 

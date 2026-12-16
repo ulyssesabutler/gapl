@@ -1275,7 +1275,9 @@ would drop beats.
      done bits per slot); slowing a loop to one item per k cycles is C-slow with one context used, `ready` held low
      between turns.
   3. **`@valid` spacing**: `@valid(k)` / `@valid(*)`, propagation, the too-slow-loop error, the printed top-level k.
-  4. **`map_channels`** on step 2's machinery.
+  4. **`map_channels`** on step 2's machinery. *(2026-12-16, in parts: channel arrays (below, "channel arrays");
+     `map_channels` built by copying F; F's loop step shared across lanes, which take turns, the rest of F copied
+     per lane; `@valid` lanes; in-order `dispatch` / `collect`.)*
 
   `dispatch` / `collect` and a RAM-backed `buffer` do not depend on 2d and can be built alongside, tested in
   `simengine` around c separate calls.
@@ -1553,7 +1555,8 @@ done bits must hold, and slowing a loop to one item per k cycles is C-slow with 
   buffers.
 - *Limitation.* GAPL has no vectors of channels, so c is fixed at the call site (`a, b, c, d => …(F) => w, x, y,
   z`, as `zip` and generated joins already are); a function generic over c cannot declare c channel ports. Channel
-  vectors would be the fix, much smaller than an interleaved datatype.
+  vectors would be the fix, much smaller than an interleaved datatype. *(2026-12-16: superseded - channel arrays,
+  below, are step 4's first piece and `map_channels` takes one.)*
 - *Rejected for now: `interleaved(c, D)`*, a datatype for c channels taking turns beat by beat. Roughly a 3c-sized
   stage: every position-tracking combinator (stage trackers, `in_lifecycle`, coverage, runt checks) made lane-aware
   or made to reject it, plus `simengine`, `simgen` and the harnesses. Worse, "beat j belongs to lane j mod c" is a
@@ -1585,6 +1588,26 @@ done bits must hold, and slowing a loop to one item per k cycles is C-slow with 
   cycles per beat), buffers ≈ k × the maximum packet, doubled for slack, at each end whose output is whole packets.
   Parallel modes (CTR, GCM, CBC decryption) are plain pipelining, with no dispatch or buffers; GCM's GHASH loop
   takes look-ahead. Worked through in `timing-optimizations.md`.
+
+**Decided 2026-12-16: channel arrays, with the dimension on the name.** Step 4 first adds arrays of ports, so that c
+channels are one port and a function can be generic over c; `map_channels` takes them instead of a parameter-
+dependent port count.
+
+- *The dimension goes on the name*, as a Verilog unpacked array: `i[c]: stream(word)` is c channels, each with its
+  own handshake; `i: word[4]` keeps its meaning, one channel of four-word beats. Putting it on the type
+  (`stream(word)[c]`) was rejected: one character's placement from `stream(word[c])`, the opposite meaning, and a
+  bare interface would need `single(word)[c]`. The same on `declare`: `declare lanes[2]: stream(word)`.
+- *At use sites, vector accessors are reused*: `i[0]` is a channel, `i[1:2]` a sub-array, and a whole array is one
+  position in a group (`i => map_channels(per_packet()) => o`, c read from the arrays). What `[k]` selects follows
+  from the declaration; a stream channel cannot be indexed today, so the only overlap is an array of single-beat
+  vector channels, where the channel index comes first (`i[1][3]`, beat element 3 of channel 1, Verilog's unpacked
+  then packed). Indices are static; choosing a channel at run time is `dispatch` / `collect`'s.
+- *A group never fills an array port*: `a, b, c => map_channels(F)` is an error, as a group does not fill a vector
+  port today. The array is declared and wired element by element (`a => lanes[0];`), every element under the
+  ordinary channel rules. An array literal (`[a, b, c]`) can come later if that proves tedious.
+- *Port counts that vary with a parameter* exist today only in built-ins - `fork_eager(T, n)` / `fork_lazy(T, n)`
+  (n outputs), `split(D)` / `concat(D)` (one channel per stage) - and they move onto arrays: a fork returns `o[n]`.
+  A user function cannot have one, and with arrays never needs to.
 
 ---
 
