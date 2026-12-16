@@ -18,6 +18,19 @@ open class Module(
      */
     var spacing: Spacing? = null
 
+    /**
+     * Each `map_channels` call's lanes, by call node name (`m$0`, `m$1`, ...): which calls of one function are lanes of
+     * one array, so the compiler's island retiming may share a loop step among them (2d step 4). Metadata only, carried
+     * by every copy of a module, like [spacing].
+     */
+    var channelLanes: List<List<String>> = emptyList()
+
+    /** Copies [other]'s metadata - [spacing] and [channelLanes] - onto this module. */
+    fun copyMetadataFrom(other: Module) {
+        spacing = other.spacing
+        channelLanes = other.channelLanes
+    }
+
     data class Invocation(
         val gaplFunctionName: String,
         val interfaces: List<InterfaceStructure>,
@@ -80,7 +93,7 @@ open class Module(
     }
 
     fun toMutableModule(): MutableModule {
-        val newModule = MutableModule(invocation).also { it.spacing = spacing }
+        val newModule = MutableModule(invocation).also { it.copyMetadataFrom(this) }
 
         // Accumulate into mutable lists rather than reassigning via `wirePairs += WirePairs(...)`
         // each iteration - WirePairs.plus concatenates immutable lists, so that pattern was

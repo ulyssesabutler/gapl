@@ -4,6 +4,7 @@ import com.uabutler.netlistir.builder.util.HandshakePorts
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.netlist.MutableModule
 import com.uabutler.netlistir.netlist.ModuleInvocationNode
+import com.uabutler.netlistir.netlist.Node
 import com.uabutler.netlistir.netlist.InputWire
 import com.uabutler.netlistir.netlist.OutputWire
 import com.uabutler.netlistir.util.NodeCopier
@@ -32,92 +33,7 @@ class Flattener(val mode: Mode, val keepProtocolBoundaries: Boolean = false): Tr
         val flattenedModules = mutableMapOf<Module.Invocation, MutableModule>()
 
         fun inline(currentModule: MutableModule, inliningModule: MutableModule, node: ModuleInvocationNode) {
-            val invocationIdentifier = node.name()
-
-            // Accumulate into mutable lists rather than reassigning via `wirePairs +=
-            // WirePairs(...)` each iteration - WirePairs.plus concatenates immutable lists, making
-            // that pattern O(n^2) in the inlined module's node/wire count (same bug fixed in
-            // Module.toMutableModule() - see netfpga-perf-analysis investigation). Scoped to one
-            // callee's own size per inlining call here rather than the whole flattened module, so
-            // less severe in practice, but the same fix.
-            val inputWirePairs = mutableListOf<NodeCopier.WirePair<InputWire>>()
-            val outputWirePairs = mutableListOf<NodeCopier.WirePair<OutputWire>>()
-            fun accumulate(pairs: NodeCopier.WirePairs) {
-                inputWirePairs.addAll(pairs.input)
-                outputWirePairs.addAll(pairs.output)
-            }
-
-            // STEP 1a: Create the IO Nodes. We create a PassThrough node for each IO Node in the inlining module
-            Timer.start("Step 1a")
-            val inputNodes = inliningModule.getInputNodes().associate { inputNode ->
-                val createdNode = copyInputNodeToPassThroughNode(inputNode, invocationIdentifier, currentModule)
-                accumulate(createdNode.wirePairs)
-                inputNode.name() to createdNode.node
-            }
-
-            val outputNodes = inliningModule.getOutputNodes().associate { outputNode ->
-                val createdNode = copyOutputNodeToPassThroughNode(outputNode, invocationIdentifier, currentModule)
-                accumulate(createdNode.wirePairs)
-                outputNode.name() to createdNode.node
-            }
-            Timer.stop("Step 1a")
-
-            // STEP 1b: Disconnect the ModuleInvocationNode and connect the new PassThroughNodes for each IO Node
-            //  Note: These will have no equivalent in the "wire pairs" list
-            Timer.start("Step 1b")
-            val inputGroupLookup = node.inputWireVectorGroups.associateBy { it.identifier }
-            inputNodes.keys.forEach { variableName ->
-                val currentGroup = inputGroupLookup[variableName]!!
-                val newNodeGroup = inputNodes[variableName]!!.inputWireVectorGroups.first()
-
-                currentGroup.wires().zip(newNodeGroup.wires()).forEach { (currentWire, newWire) ->
-                    val currentWireSource = currentModule.getConnectionForInputWire(currentWire).source
-                    currentModule.disconnect(currentWire)
-                    currentModule.connect(newWire, currentWireSource)
-                }
-            }
-
-            val outputGroupLookup = node.outputWireVectorGroups.associateBy { it.identifier }
-            outputNodes.keys.forEach { variableName ->
-                val currentGroup = outputGroupLookup[variableName]!!
-                val newNodeGroup = outputNodes[variableName]!!.outputWireVectorGroups.first()
-
-                currentGroup.wires().zip(newNodeGroup.wires()).forEach { (currentWire, newWire) ->
-                    val currentWireConnections = currentModule.getConnectionsForOutputWire(currentWire)
-
-                    currentWireConnections.forEach { connection ->
-                        currentModule.disconnect(connection.sink)
-                        currentModule.connect(connection.sink, newWire)
-                    }
-                }
-            }
-            Timer.stop("Step 1b")
-
-            // Step 2a: Create an identical body node in the current module for each node in the inlining module
-            Timer.start("Step 2a")
-            val bodyNodes = inliningModule.getBodyNodes().map {
-                val createdNode = copyBodyNode(it, invocationIdentifier, currentModule)
-                accumulate(createdNode.wirePairs)
-                createdNode.node
-            }
-
-            val inliningInput = inputWirePairs.associate { it.current to it.inlining }
-            val currentOutput = outputWirePairs.associate { it.inlining to it.current }
-            Timer.stop("Step 2a")
-
-            // Step 2b: Connect each new node in the new module based on the connections in the inlining module
-            Timer.start("Step 2b")
-            (bodyNodes + outputNodes.values).forEach { node ->
-                node.inputWires().forEach { inputWire ->
-                    val correspondingOfCurrentInput = inliningInput[inputWire]!!
-                    val sourceOfCorresponding = inliningModule.getConnectionForInputWire(correspondingOfCurrentInput).source
-                    val correspondingOfSource = currentOutput[sourceOfCorresponding]!!
-                    currentModule.connect(inputWire, correspondingOfSource)
-                }
-            }
-            Timer.stop("Step 2b")
-
-            currentModule.removeNode(node)
+            inlineInvocation(currentModule, inliningModule, node)
         }
 
         fun depthFirstInlineModuleInvocation(node: ModuleInvocationNode) {
@@ -263,3 +179,98 @@ class Flattener(val mode: Mode, val keepProtocolBoundaries: Boolean = false): Tr
 /** Whether [module] has a protocol (`@valid` or `@ready_valid`): handshake ports. */
 fun isProtocolModule(module: Module) =
     (module.getInputNodes() + module.getOutputNodes()).any { HandshakePorts.isHandshakePort(it.name()) }
+
+/**
+ * Inlines one call, [node], of [inliningModule] into [currentModule]: its IO become pass-through nodes and every
+ * body node is copied. Returns each of the callee's body nodes with its copy.
+ */
+fun inlineInvocation(currentModule: MutableModule, inliningModule: MutableModule, node: ModuleInvocationNode): Map<Node, Node> {
+    val invocationIdentifier = node.name()
+
+    // Accumulate into mutable lists rather than reassigning via `wirePairs +=
+    // WirePairs(...)` each iteration - WirePairs.plus concatenates immutable lists, making
+    // that pattern O(n^2) in the inlined module's node/wire count (same bug fixed in
+    // Module.toMutableModule() - see netfpga-perf-analysis investigation). Scoped to one
+    // callee's own size per inlining call here rather than the whole flattened module, so
+    // less severe in practice, but the same fix.
+    val inputWirePairs = mutableListOf<NodeCopier.WirePair<InputWire>>()
+    val outputWirePairs = mutableListOf<NodeCopier.WirePair<OutputWire>>()
+    fun accumulate(pairs: NodeCopier.WirePairs) {
+        inputWirePairs.addAll(pairs.input)
+        outputWirePairs.addAll(pairs.output)
+    }
+
+    // STEP 1a: Create the IO Nodes. We create a PassThrough node for each IO Node in the inlining module
+    Timer.start("Step 1a")
+    val inputNodes = inliningModule.getInputNodes().associate { inputNode ->
+        val createdNode = copyInputNodeToPassThroughNode(inputNode, invocationIdentifier, currentModule)
+        accumulate(createdNode.wirePairs)
+        inputNode.name() to createdNode.node
+    }
+
+    val outputNodes = inliningModule.getOutputNodes().associate { outputNode ->
+        val createdNode = copyOutputNodeToPassThroughNode(outputNode, invocationIdentifier, currentModule)
+        accumulate(createdNode.wirePairs)
+        outputNode.name() to createdNode.node
+    }
+    Timer.stop("Step 1a")
+
+    // STEP 1b: Disconnect the ModuleInvocationNode and connect the new PassThroughNodes for each IO Node
+    //  Note: These will have no equivalent in the "wire pairs" list
+    Timer.start("Step 1b")
+    val inputGroupLookup = node.inputWireVectorGroups.associateBy { it.identifier }
+    inputNodes.keys.forEach { variableName ->
+        val currentGroup = inputGroupLookup[variableName]!!
+        val newNodeGroup = inputNodes[variableName]!!.inputWireVectorGroups.first()
+
+        currentGroup.wires().zip(newNodeGroup.wires()).forEach { (currentWire, newWire) ->
+            val currentWireSource = currentModule.getConnectionForInputWire(currentWire).source
+            currentModule.disconnect(currentWire)
+            currentModule.connect(newWire, currentWireSource)
+        }
+    }
+
+    val outputGroupLookup = node.outputWireVectorGroups.associateBy { it.identifier }
+    outputNodes.keys.forEach { variableName ->
+        val currentGroup = outputGroupLookup[variableName]!!
+        val newNodeGroup = outputNodes[variableName]!!.outputWireVectorGroups.first()
+
+        currentGroup.wires().zip(newNodeGroup.wires()).forEach { (currentWire, newWire) ->
+            val currentWireConnections = currentModule.getConnectionsForOutputWire(currentWire)
+
+            currentWireConnections.forEach { connection ->
+                currentModule.disconnect(connection.sink)
+                currentModule.connect(connection.sink, newWire)
+            }
+        }
+    }
+    Timer.stop("Step 1b")
+
+    // Step 2a: Create an identical body node in the current module for each node in the inlining module
+    Timer.start("Step 2a")
+    val originals = inliningModule.getBodyNodes()
+    val bodyNodes = originals.map {
+        val createdNode = copyBodyNode(it, invocationIdentifier, currentModule)
+        accumulate(createdNode.wirePairs)
+        createdNode.node
+    }
+
+    val inliningInput = inputWirePairs.associate { it.current to it.inlining }
+    val currentOutput = outputWirePairs.associate { it.inlining to it.current }
+    Timer.stop("Step 2a")
+
+    // Step 2b: Connect each new node in the new module based on the connections in the inlining module
+    Timer.start("Step 2b")
+    (bodyNodes + outputNodes.values).forEach { node ->
+        node.inputWires().forEach { inputWire ->
+            val correspondingOfCurrentInput = inliningInput[inputWire]!!
+            val sourceOfCorresponding = inliningModule.getConnectionForInputWire(correspondingOfCurrentInput).source
+            val correspondingOfSource = currentOutput[sourceOfCorresponding]!!
+            currentModule.connect(inputWire, correspondingOfSource)
+        }
+    }
+    Timer.stop("Step 2b")
+
+    currentModule.removeNode(node)
+    return originals.zip(bodyNodes).toMap()
+}

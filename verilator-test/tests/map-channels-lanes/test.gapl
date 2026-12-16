@@ -1,0 +1,37 @@
+// Stage 2d, step 4: map_channels' lanes share their loop's pipelined step. With an add costing 5 and a period of 5
+// (retimed/), deep_mix takes 2 cycles, so total's three lanes take turns at one step every 3 cycles; deep_sum takes
+// 3, so running's two lanes take turns every 4, one slot idle. Unretimed, every lane is its own copy of F.
+interface word wire[16]
+
+// A deep running sum: three dependent adds per beat.
+function deep_sum() b: last(word), s: word => o: word, next: word {
+    b.value, s => add(16) => declare t: word;
+    t, b.value => add(16) => declare u: word;
+    u, s => add(16) => declare v: word;
+    v => next;
+    b.last, v, u => if_else(word) => o;
+}
+
+function deep_mix() b: word, a: word => o: word {
+    b, a => add(16) => declare t: word;
+    t, b => add(16) => declare u: word;
+    u, a => bitwise_xor(16) => o;
+}
+
+function zero() null => o: word {
+    literal(16, 0) => o;
+}
+
+@ready_valid function total() i: stream(word) => o: word {
+    i, zero()@ready_valid => fold(word, word, deep_mix()) => o;
+}
+
+// Two outputs: the per-beat sums, with their `last`, and the final one.
+@ready_valid function running() i: stream(word) => o: stream(word), f: word {
+    i, zero()@ready_valid => scan(word, word, word, deep_sum()) => o, f;
+}
+
+@ready_valid function test() i[3]: stream(word), j[2]: stream(word) => o[3]: word, s[2]: stream(word), f[2]: word {
+    i => map_channels(total()) => o;
+    j => map_channels(running()) => s, f;
+}

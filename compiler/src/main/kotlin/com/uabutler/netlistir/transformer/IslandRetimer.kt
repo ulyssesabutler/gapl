@@ -195,7 +195,8 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
                 module.connect(enableSink, source)
             }
         }
-        return retimed
+        // map_channels' lanes share their loops' pipelined steps (2d step 4).
+        return LaneSharing.share(retimed)
     }
 
     private data class Loop(val step: String, val latency: Int) {

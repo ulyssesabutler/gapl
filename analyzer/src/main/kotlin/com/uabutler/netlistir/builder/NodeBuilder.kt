@@ -1640,6 +1640,7 @@ class NodeBuilder(
             invalid("'${function.gaplFunctionName}' has channel array ports; map_channels applies a function of single channels")
         }
         channelArrays[invocationName] = lanes.indices.map { ChannelArrays.element(invocationName, it) }
+        module.channelLanes += listOf(channelArrays.getValue(invocationName))
 
         return IOGroups(
             inputs = lanes.map { it.inputs.single() },

@@ -28,7 +28,7 @@ object HandshakeLowering {
         get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction ||
             this is AccumulatorFunction || this is StageTrackerFunction || this is ChannelBufferFunction ||
             this is TakeFrontFunction || this is DropFrontFunction || this is SpliceFunction || this is TrimLastFunction ||
-            this is RegroupFunction
+            this is RegroupFunction || this is LaneScheduleFunction
 
     /** Whether [function] is a handshake primitive - one this lowers. */
     fun isHandshakePrimitive(function: PredefinedFunction) = function.isHandshake
@@ -65,6 +65,7 @@ object HandshakeLowering {
                     is SpliceFunction -> splice(gates, function, sources)
                     is TrimLastFunction -> trimLast(gates, function, sources)
                     is RegroupFunction -> regroup(gates, function, sources)
+                    is LaneScheduleFunction -> laneSchedule(gates, function)
                     else -> error("not a handshake primitive: $function")
                 }
 
@@ -75,6 +76,7 @@ object HandshakeLowering {
     // See IslandControlFunction for the behaviour this implements. Returns its outputs, in IO order.
     private fun islandControl(gates: Gates, function: IslandControlFunction, sources: List<OutputWire>): List<OutputWire> {
         if (function.depth > 0) return when {
+            function.lane -> laneControl(gates, function, sources)
             function.accumulator -> pipelinedAccumulatorControl(gates, function, sources)
             function.pipelinedCallee -> pipelinedCalleeControl(gates, function, sources)
             else -> pipelinedIslandControl(gates, function, sources)
@@ -150,6 +152,61 @@ object HandshakeLowering {
 
         val headLasts = head.subList(1 + outputs, 1 + outputs + function.lastCount)
         return List(function.inputCount) { fire } + outValid + headLasts + head.last() + store + enable
+    }
+
+    /*
+     * One lane of a step shared among lanes (2d step 4; see IslandControlFunction.lane). As the accumulator's control,
+     * but the item enters only on `grant`, the pipeline never stalls, and the outputs are offered after the item has
+     * left: a pending bit per output, set as the item leaves if it produces that output, cleared once taken. The lane's
+     * next item waits until nothing is pending - or all that is, is taken as it enters, or a lane at a steady one item
+     * per turn would lose every other turn.
+     */
+    private fun laneControl(gates: Gates, function: IslandControlFunction, sources: List<OutputWire>): List<OutputWire> {
+        val outputs = function.outputCount
+        val inValid = (0 until function.inputCount).map { sources[function.inValid(it)] }
+        val outReady = (0 until outputs).map { sources[function.outReady(it)] }
+        val producedIn = (0 until outputs).map { sources[function.produced(it)] }
+        val accumulatorLastIn = sources[function.accumulatorLastIn]
+        val grant = sources[function.grant]
+
+        val width = 1 + outputs + 1
+        val stages = List(function.depth) { gates.registers(width) }
+        val head = stages.last().second
+        val store = head[0]
+
+        val pending = List(outputs) { gates.register() }
+        val outValid = pending.map { it.second }
+        val taken = outValid.zip(outReady) { v, r -> gates.and(listOf(v, r)) }
+        pending.forEachIndexed { o, (next, current) ->
+            gates.drive(next, gates.or(listOf(gates.and(listOf(store, head[1 + o])), gates.and(listOf(current, gates.not(taken[o]))))))
+        }
+        // Turns come every period >= depth + 1 cycles, so the lane's last item has left by its next turn: no busy bit.
+        val waiting = gates.or(outValid.zip(taken) { v, t -> gates.and(listOf(v, gates.not(t))) })
+        val fire = gates.and(listOf(gates.and(inValid), grant, gates.not(waiting)))
+        val entering = listOf(fire) + producedIn + accumulatorLastIn
+        stages.forEachIndexed { k, (next, _) ->
+            val previous = if (k == 0) entering else stages[k - 1].second
+            next.indices.forEach { gates.drive(next[it], previous[it]) }
+        }
+
+        return List(function.inputCount) { fire } + outValid + head.last() + store + gates.constant(true)
+    }
+
+    /*
+     * A one-hot ring of `period` registers, advancing every cycle. Registers reset to 0, so slot 0's is stored
+     * inverted: all zeros is slot 0's turn.
+     */
+    private fun laneSchedule(gates: Gates, function: LaneScheduleFunction): List<OutputWire> {
+        val ring = List(function.period) { gates.register() }
+        val hot = ring.mapIndexed { k, (_, current) -> if (k == 0) gates.not(current) else current }
+        ring.forEachIndexed { k, (next, _) ->
+            val previous = hot[(k - 1 + function.period) % function.period]
+            gates.drive(next, if (k == 0) gates.not(previous) else previous)
+        }
+        val select = (0 until LaneScheduleFunction.selectBits(function.lanes)).map { bit ->
+            gates.or((0 until function.lanes).filter { (it shr bit) and 1 == 1 }.map { hot[it] })
+        }
+        return hot.take(function.lanes) + select
     }
 
     /*

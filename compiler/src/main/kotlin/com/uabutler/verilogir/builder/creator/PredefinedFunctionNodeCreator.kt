@@ -35,6 +35,7 @@ import com.uabutler.netlistir.util.ChannelBufferFunction
 import com.uabutler.netlistir.util.DropFrontFunction
 import com.uabutler.netlistir.util.SpliceFunction
 import com.uabutler.netlistir.util.RegroupFunction
+import com.uabutler.netlistir.util.LaneScheduleFunction
 import com.uabutler.netlistir.util.TrimLastFunction
 import com.uabutler.netlistir.util.TakeFrontFunction
 import com.uabutler.netlistir.util.SimulationAssertFunction
@@ -563,7 +564,7 @@ object PredefinedFunctionNodeCreator {
             LogicalNotFunction -> add(unaryFunction(node))
             is ValidDelayFunction, is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction, is StageTrackerFunction,
             is SimulationAssertFunction, is ChannelBufferFunction, is TakeFrontFunction, is DropFrontFunction,
-            is SpliceFunction, is TrimLastFunction, is RegroupFunction -> throw IllegalStateException(
+            is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction -> throw IllegalStateException(
                 "Handshake primitives are expanded by HandshakeLowering before Verilog emission - this is a compiler bug"
             )
         }

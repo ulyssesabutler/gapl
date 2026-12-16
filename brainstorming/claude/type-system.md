@@ -1356,7 +1356,9 @@ netlist port (as 3c.3's), so `simengine` needs nothing new. Findings:
   timing report.
 - *Contexts.* Built for one. More (`map_channels`, step 4) needs per-lane state - c registers and a mux, or C-slow's
   ring with a bypass carrying an idle slot's state - plus per-lane lifecycle flags and a slot counter. Nothing can
-  produce c > 1 yet, so that code would have no test; it is step 4's first piece.
+  produce c > 1 yet, so that code would have no test; it is step 4's first piece. *(Built in step 4's third part as
+  lanes taking fixed turns at one shared step, each lane keeping its own control and accumulator: "lanes share F's
+  loop step", below.)*
 - *Coercion C.* `IslandRetimer` finds the `@valid` functions beneath a coercion that hold a pipeline (a delayed
   `valid`, a pipelined callee, or a callee that does), gives each an `island$$enable` if it has none, makes its
   `valid` delay lines `held` (shifting only on it), and wires every pipelined callee's and held callee's enable from
@@ -1619,7 +1621,7 @@ sizes; `ArrayIndexOutOfRange`, `ArrayNeedsIndex` (`a.x` on an array), `InvalidAr
 back-pressure per element).
 
 - *Limits, for now.* A `@valid` function still takes at most one input port, so under `@valid` an input array can
-  only be of one; `@valid` lanes (step 4's third part) revisit that. A declared call referenced by name exposes
+  only be of one; `@valid` lanes (step 4's fourth part) revisit that. A declared call referenced by name exposes
   only its first port, as before, so a call with array ports is wired in the expression that makes it. Forks,
   `split` and `concat` keep their per-channel ports until they move onto arrays.
 
@@ -1635,6 +1637,41 @@ the compiler's corpus test also runs retimed.
 
 - *Not yet:* `map_channels` must be wired from one array (`x => map_channels(F)`), not stand first in an expression
   or share its group; sharing F's loop among the lanes is the third part.
+
+**Lanes share F's loop step (2026-12-16, step 4's third part).** Under `--retime`, after every island has its
+latency, `LaneSharing` (run by `IslandRetimer`) looks at each `map_channels` call's lanes - the builder records them
+as `Module.channelLanes`, metadata every module copy carries. If F holds a pipelined loop directly (an accumulator's
+`IslandControlFunction` over a step call, depth L > 0), the c calls are inlined into the caller and one step is kept:
+
+- *Turns.* A `LaneScheduleFunction` (a one-hot ring) grants the lanes one cycle each every P = max(c, L + 1) cycles,
+  and gives the granted lane's number to a multiplexer per step input. L + 1 so a lane's item has left before its next
+  turn - one item per lane in flight with no busy bit; c so every lane gets one. With c <= L + 1 no lane is slower
+  than its own copy would be; with more, each lane gets one item per c cycles instead of L + 1, and the step is busy
+  every cycle.
+- *Lane controls.* Each lane's control becomes a `lane` one: its item enters only on a grant, the pipeline never
+  stalls (`enable` is 1, the shared step's `island$$enable` with it), and as the item leaves the step's outputs are
+  held in that lane's own registers, offered from then on by a pending bit per output. The accumulator takes the
+  step's outputs directly, storing in that very cycle; a scan's output `last` (the control's accumulator `last`) is
+  held like the outputs. The lane's next item waits until nothing is pending, or what is, is taken that cycle -
+  without that, a lane at one item per turn would lose every other turn.
+- *No head-of-line blocking.* A lane whose result is not taken skips its turns; the step keeps serving the others.
+  Stalling the shared step instead would let one lane's consumer hold up every lane - and deadlock a consumer that
+  joins two lanes' results, one waiting on the other's item stuck behind it.
+- *Everything else in F is copied per lane* (accumulator, seed, control), as inlining does; F's module goes once
+  nothing calls it. A lane group whose F has no pipelined loop directly in it stays c calls (logged at info level).
+
+Checked by `IslandRetimingTest` ("map_channels' lanes share their loop's pipelined step"): folds with an idle slot
+(c = 2, L = 2) and with c > L + 1 (c = 5), a two-output scan over three lanes (L = 3), `fold_with_last`,
+`standing_scan` (L = 1, P = 2), and two lanes' results joined by one consumer - one step per group, F inlined away,
+the schedules' periods, and behaviour against the unretimed design with random gaps and back-pressure. Mutations
+caught: grants ignored, a lane firing while its result waits, crossed multiplexer inputs, the accumulator fed the held
+outputs, a period below L + 1, and a scan's `last` not held. On that design (16 lanes in 6 groups, period 5 ns) sharing
+takes register bits from 1,727 to 1,243 and adders from 36 to 14. `verilator-test/tests/map-channels-lanes` does the
+same in hardware: three fold lanes taking turns every 3 cycles and two scan lanes every 4, one slot idle.
+
+- *Not yet:* `@valid` lanes (F's loop under `@valid` is a `ValidDelayFunction`, and `@valid` functions take one
+  input); a loop inside a call F makes, rather than in F itself; turns given by demand rather than fixed slots (a
+  lane with nothing to do still holds its slot); the timing report showing turns.
 
 ---
 

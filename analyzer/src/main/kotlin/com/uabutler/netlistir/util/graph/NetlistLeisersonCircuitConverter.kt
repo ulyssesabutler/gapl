@@ -315,7 +315,7 @@ object NetlistLeisersonCircuitConverter {
         }
 
         // First, create the new module
-        val newModule = MutableModule(oldModule.invocation).also { it.spacing = oldModule.spacing }
+        val newModule = MutableModule(oldModule.invocation).also { it.copyMetadataFrom(oldModule) }
 
         // Next, create copies of the input, output, and non-register body nodes.
         // Maps of old to new

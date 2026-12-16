@@ -263,7 +263,9 @@ connection whose sides differ in shape - a group of channels against an array po
 Diagnostics show elements as written (`ChannelArrays.shown`: `l$1` is `l[1]`); `simgen` names them `l_0`.
 `map_channels(F)` (`NodeBuilder.lowerMapChannels`) takes its count from the array wired into it - each group is built
 knowing the positions of the one before it (`upstreamShape`) - and is c ordinary calls of F, `name$0` …, its outputs
-one array per output of F.
+one array per output of F. Those calls' names are recorded in `Module.channelLanes` (metadata every module copy carries,
+like `spacing`: copy it with `copyMetadataFrom`), which is how the compiler's island retiming finds lanes whose loop
+step they may share (an `IslandControlFunction` with `lane` set, taking turns from a `LaneScheduleFunction`).
 
 A `@valid` function's spacing (`@valid(k)` / `@valid(*)`, `util/Protocol.kt`'s `Spacing`) rides on the netlist as
 `Module.spacing`, which every module copy carries: `simengine`'s `Engine` asserts a top-level `@valid(k)`'s input

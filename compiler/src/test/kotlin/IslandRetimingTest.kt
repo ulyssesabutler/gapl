@@ -2,9 +2,11 @@ import com.uabutler.Compiler
 import com.uabutler.InvalidCompilerOptionsException
 import com.uabutler.netlistir.builder.util.HandshakePorts
 import com.uabutler.netlistir.netlist.Module
+import com.uabutler.netlistir.netlist.ModuleInvocationNode
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import com.uabutler.netlistir.transformer.Flattener
 import com.uabutler.netlistir.util.IslandControlFunction
+import com.uabutler.netlistir.util.LaneScheduleFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.netlistir.util.isRegister
 import com.uabutler.simengine.Engine
@@ -232,6 +234,92 @@ class IslandRetimingTest {
         assertTrue(equivalent(loopsDesign, retimed(5), varied = true) >= 3)
     }
 
+    // Step 4: map_channels over loops - the lanes share each loop's pipelined step. At period 5 deep_mix takes two
+    // cycles, a turn every 3 - two lanes leave a slot idle, five take turns every 5 - deep_sum three, every 4, and
+    // deep_total one, every 2.
+    private val lanesDesign = """
+        interface word wire[16]
+
+        function deep_sum() b: last(word), s: word => o: word, next: word {
+            b.value, s => add(16) => declare t: word;
+            t, b.value => add(16) => declare u: word;
+            u, s => add(16) => declare v: word;
+            v => next;
+            b.last, v, u => if_else(word) => o;
+        }
+
+        function deep_mix() b: word, a: word => o: word {
+            b, a => add(16) => declare t: word;
+            t, b => add(16) => declare u: word;
+            u, a => bitwise_xor(16) => o;
+        }
+
+        function deep_mix_last() b: last(word), a: word => o: word {
+            b.value, a => add(16) => declare t: word;
+            t, b.value => add(16) => declare u: word;
+            b.last, t, u => if_else(word) => declare w: word;
+            w, a => bitwise_xor(16) => o;
+        }
+
+        function zero() null => o: word {
+            literal(16, 0) => o;
+        }
+
+        function pair_sum() a: word, b: word => o: word {
+            a, b => add(16) => o;
+        }
+
+        function deep_total() b: word, s: word => o: word, next: word {
+            b, s => add(16) => declare t: word;
+            t, s => add(16) => next;
+            t => o;
+        }
+
+        @ready_valid function total() i: stream(word) => o: word {
+            i, zero()@ready_valid => fold(word, word, deep_mix()) => o;
+        }
+
+        @ready_valid function total_last() i: stream(word) => o: word {
+            i, zero()@ready_valid => fold_with_last(word, word, deep_mix_last()) => o;
+        }
+
+        // Two outputs: the per-beat sums, with their `last`, and the final one.
+        @ready_valid function running() i: stream(word) => o: stream(word), f: word {
+            i, zero()@ready_valid => scan(word, word, word, deep_sum()) => o, f;
+        }
+
+        @ready_valid function standing() i: infinite(word) => o: infinite(word) {
+            i, zero()@ready_valid => standing_scan(word, word, word, deep_total()) => o;
+        }
+
+        @ready_valid function test() a[2]: stream(word), b[5]: stream(word), c[3]: stream(word), d[2]: stream(word), e[2]: stream(word), h[2]: infinite(word) => p[2]: word, q[5]: word, r[3]: stream(word), f[3]: word, s: word, t[2]: word, u[2]: infinite(word) {
+            a => map_channels(total()) => p;
+            b => map_channels(total()) => q;
+            c => map_channels(running()) => r, f;
+            // Coupled consumers: one join over both lanes' results, so a lane whose result waits must not stall the other.
+            d => map_channels(total()) => declare g[2]: word;
+            g[0], g[1] => pair_sum()@ready_valid => s;
+            e => map_channels(total_last()) => t;
+            h => map_channels(standing()) => u;
+        }
+    """.trimIndent()
+
+    @Test
+    fun `map_channels' lanes share their loop's pipelined step, taking turns`() {
+        val modules = PassEquivalence.transformed(lanesDesign, retimed(5))
+        val test = module(modules, "test")
+        val steps = test.getBodyNodes().filterIsInstance<ModuleInvocationNode>().groupingBy { it.invocation.gaplFunctionName }.eachCount()
+        // One step per map_channels call, not one per lane; the lanes' functions are inlined away.
+        assertEquals(mapOf("deep_mix" to 3, "deep_sum" to 1, "deep_mix_last" to 1, "deep_total" to 1), steps.filterKeys { it.startsWith("deep") })
+        assertTrue(modules.none { it.invocation.gaplFunctionName in setOf("total", "running", "total_last", "standing") })
+        val schedules = controls(listOf(test)).filterIsInstance<LaneScheduleFunction>().map { it.lanes to it.period }.sortedWith(compareBy({ it.first }, { it.second }))
+        assertEquals(listOf(2 to 2, 2 to 3, 2 to 3, 2 to 3, 3 to 4, 5 to 5), schedules)
+        val lanes = controls(listOf(test)).filterIsInstance<IslandControlFunction>().filter { it.lane }
+        assertEquals(16, lanes.size)
+        assertEquals(listOf(1, 2, 3), lanes.map { it.depth }.distinct().sorted())
+        assertTrue(equivalent(lanesDesign, retimed(5), items = 40, varied = true) >= 2)
+    }
+
     @Test
     fun `coercion C holds its @valid callee's pipeline through island enable`() {
         val modules = PassEquivalence.transformed(loopsDesign, retimed(5))
@@ -438,7 +526,7 @@ class IslandRetimingTest {
         assertTrue(expected.beats.values.any { it.isNotEmpty() }, "no output ever carried an item - the test drives nothing")
         // A dedicated design's every output must vary, or a broken pipeline could match a constant (a fold whose step
         // maps a zero seed to zero once hid every fold here).
-        if (varied) expected.beats.forEach { (output, want) -> assertTrue(want.toSet().size > 1, "$output carried only ${want.toSet()}") }
+        if (varied) expected.beats.forEach { (output, want) -> assertTrue(want.toSet().size > 1, "$output carried only ${want.toSet()}; all: ${expected.beats.mapValues { it.value.size }}") }
         expected.beats.forEach { (output, want) ->
             val got = actual.beats.getValue(output)
             val common = minOf(want.size, got.size)

@@ -375,6 +375,16 @@ data class ValidDelayFunction(
  * `callee_valid` outputs (an input's valid, unless that gap is still running), so the callee never sees an item
  * early. `callee_valid` depends only on the input's valid and registers - not on `enable`, which depends on what the
  * callee produces - since a frozen callee ignores its valids anyway.
+ *
+ * A [lane] control (2d step 4, `map_channels`) is a pipelined accumulator's control whose step is shared with other
+ * lanes': a last input, `grant`, says this lane's turn has come, and the item enters only then. The shared step never
+ * stalls - one lane's slow output must not hold up the others' items behind it - so the pipeline advances every
+ * cycle and `enable` is 1: as the item leaves (`store`), what it produces is captured outside the control (the
+ * compiler holds the step's outputs per lane) and the control offers it from then on. `accumulator_last_out` stays
+ * the leaving item's, for the accumulator; the compiler holds it for any other reader (a scan's output `last`). An
+ * accumulator's island relays no flags of its own (`lastCount` is 0).
+ * The lane takes its next item only once those are all taken (perhaps that cycle), so the capture never overwrites
+ * one still waiting. Turns are at least depth + 1 cycles apart, so one item per lane is in flight with no busy bit.
  */
 data class IslandControlFunction(
     val inputCount: Int,
@@ -385,12 +395,14 @@ data class IslandControlFunction(
     val island: String? = null,
     val accumulator: Boolean = false,
     val spacing: Int = 1,
+    val lane: Boolean = false,
 ): PredefinedFunction(
     inputs = List(inputCount) { IO("in_valid_$it", wire()) } +
         List(outputCount) { IO("out_ready_$it", wire()) } +
         (if (producedByCallee) List(outputCount) { IO("produced_$it", wire()) } else emptyList()) +
         List(lastCount) { IO("last_in_$it", wire()) } +
-        (if (accumulator) listOf(IO("accumulator_last_in", wire())) else emptyList()),
+        (if (accumulator) listOf(IO("accumulator_last_in", wire())) else emptyList()) +
+        (if (lane) listOf(IO("grant", wire())) else emptyList()),
     outputs = List(inputCount) { IO("in_ready_$it", wire()) } + List(outputCount) { IO("out_valid_$it", wire()) } +
         List(lastCount) { IO("last_out_$it", wire()) } +
         (if (accumulator) listOf(IO("accumulator_last_out", wire()), IO("store", wire())) else emptyList()) +
@@ -400,6 +412,7 @@ data class IslandControlFunction(
     init {
         require(!accumulator || producedByCallee) { "an accumulator's control reads what each item produces" }
         require(spacing == 1 || (producedByCallee && !accumulator && depth > 0)) { "only a pipelined coercion C spaces its callee's items" }
+        require(!lane || (accumulator && depth > 0 && lastCount == 0)) { "only a pipelined accumulator's step is shared among lanes" }
     }
 
     val pipelinedCallee get() = producedByCallee && !accumulator
@@ -409,6 +422,7 @@ data class IslandControlFunction(
     fun produced(o: Int) = inputCount + outputCount + o
     fun lastIn(k: Int) = inputCount + outputCount + (if (producedByCallee) outputCount else 0) + k
     val accumulatorLastIn get() = lastIn(lastCount)
+    val grant get() = accumulatorLastIn + 1
     fun inReady(i: Int) = i
     fun outValid(o: Int) = inputCount + o
     fun lastOut(k: Int) = inputCount + outputCount + k
@@ -426,6 +440,11 @@ data class IslandControlFunction(
         return buildMap {
             if (depth > 0) {
                 when {
+                    lane -> {
+                        (0 until inputCount).forEach { put(inValid(it), allInReady) }
+                        (0 until outputCount).forEach { put(outReady(it), allInReady) }
+                        put(grant, allInReady)
+                    }
                     accumulator -> {
                         (0 until inputCount).forEach { put(inValid(it), allInReady) }
                         (0 until outputCount).forEach { put(outReady(it), setOf(enable, store)) }
@@ -496,6 +515,29 @@ data class StageTrackerFunction(
  * and the item it holds leaves in the same cycle, and offers the item it holds. The only combinational path is
  * `out_ready` to `in_ready`.
  */
+/**
+ * The turns of `lanes` lanes sharing one pipelined step (2d step 4, `map_channels`): a ring of `period` slots, one
+ * per cycle, slot k granted to lane k (`grant_k`), the slots past the last lane idle; `select` is the granted lane's
+ * number, for the step's input multiplexer. No inputs; registered outputs, so no combinational paths.
+ */
+data class LaneScheduleFunction(
+    val lanes: Int,
+    val period: Int,
+): PredefinedFunction(
+    inputs = emptyList(),
+    outputs = List(lanes) { IO("grant_$it", wire()) } + listOf(IO("select", wireVector(selectBits(lanes)))),
+) {
+    init {
+        require(lanes >= 2 && period >= lanes) { "a schedule has at least two lanes and a slot for each" }
+    }
+
+    override val combinationalPaths get() = emptyMap<Int, Set<Int>>()
+
+    companion object {
+        fun selectBits(lanes: Int) = maxOf(1, 32 - Integer.numberOfLeadingZeros(lanes - 1))
+    }
+}
+
 data class ChannelBufferFunction(
     val width: Int,
 ): PredefinedFunction(
