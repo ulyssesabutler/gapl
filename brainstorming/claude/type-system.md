@@ -1578,7 +1578,7 @@ done bits must hold, and slowing a loop to one item per k cycles is C-slow with 
   parameters: `dispatch` in turn, to the least-loaded lane, or by key (a flow hash); `collect` in input order or as
   lifecycles finish. In turn for both keeps order with no bookkeeping; least-loaded dispatch with in-order collect
   needs `collect` to read the order `dispatch` chose. Design still open, including whether buffering lives in them
-  or in explicit `buffer(n)`s.
+  or in explicit `buffer(n)`s. *(Settled 2026-12-16 for in-turn: "`dispatch` and `collect`", below.)*
 - *Rejected: `map_lifecycles(D, F, c)`*, a count on `map_lifecycles` with dispatch, buffers and collect built
   inside. A mapping combinator's function argument describes one item, and this form hides that c lifecycles run
   in one shared, C-slowed F; the parallel structure should be visible.
@@ -1731,6 +1731,57 @@ every lane pays for holding its item; it grows with the step's size, which these
 
 - *Not yet:* lanes beneath coercion C (the schedule, the lane delays and the holds would all have to freeze on
   `island$$enable`); the rest of part 3's list.
+
+**Decided 2026-12-16: `dispatch` and `collect` (step 4's fifth part).** In-turn only, around `map_channels`:
+
+```
+@ready_valid function lane() i: stream(axi_beat) => o: stream(axi_beat) {
+    i => buffer(...) => per_packet() => o;
+}
+...
+i => dispatch(infinite(stream(axi_beat)), 8) => declare l[8]: stream(axi_beat);
+l => map_channels(lane()) => declare r[8]: stream(axi_beat);
+r => collect(infinite(stream(axi_beat))) => o;
+```
+
+- *`dispatch` hands out lifecycles; a lane carries one lifecycle's datatype.* Over a channel of D (a top-level
+  `stream(word)`, repetition implicit) each D lifecycle goes to a lane, and the lanes are D; over `infinite(D)` - one
+  lifecycle that never ends, with no flag of its own - its D lifecycles do, the level under `infinite`, and the lanes
+  are again D. `collect(E)` gives E, and `collect(infinite(E))` wraps the lanes' E lifecycles back up. The datatype
+  parameter says which, as for `split` / `concat`, whose stage channels carry the stage's datatype, not
+  `infinite(stage)`: a port's datatype is one lifecycle, repetition implicit.
+- *Why not lanes of the input's datatype* (`infinite(stream(axi_beat))` in, c of the same out). Its typing rule is
+  simpler, and any function over the whole `infinite` channel drops in as a lane unchanged. But a lane typed
+  `infinite(…)` claims to be the never-ending lifecycle when it is a subsequence of it; F over `infinite` may hold
+  state across packets, drop or merge them, so `collect`'s one-to-one assumption is not visible in F's type, and F's
+  result could depend on which packets its lane happened to get; and every lane needs a `map_lifecycles`. With lanes
+  of D, `dispatch → map_channels(F) → collect` reads as `map_lifecycles` c at a time - what the rejected
+  `map_lifecycles(D, F, c)` meant, its structure visible - and F is the per-packet function the NetFPGA kernels
+  already separate out. What `dispatch` breaks up is exactly the `infinite` wrapper, which `collect` restores; a lane
+  of D promises nothing about how its lifecycles relate.
+- *One lifecycle out per lifecycle in.* In-order `collect` takes lane after lane, one output lifecycle each, so F must
+  produce exactly one per input lifecycle - the same contract `map_lifecycles` already relies on (it calls F and shifts
+  the flags). Assumed, not checked; whether and how to check it is a TODO (`todo.md`) for both.
+- *`@ready_valid` only.* In turn, both ends are a lane pointer and multiplexers: `dispatch` gives its input's `ready`
+  the current lane's and moves on as a lifecycle's last beat is taken; `collect` holds every other lane's `ready` low
+  and moves on as the current lane's lifecycle ends. Nothing is stored for correctness, and nothing deadlocks: a lane
+  waiting its turn at `collect` only stops taking its own input. Under `@valid`, a lane whose lifecycle finishes
+  early would have to be stored until the earlier ones finish, without bound unless lengths are; whether a
+  minimum-bandwidth contract could make `@valid` safe is a TODO.
+- *Buffers are explicit*: a `buffer` in each lane, written by the user (the first stage of the lane's function above),
+  not built into `dispatch` / `collect`. Without them nothing runs in parallel - `dispatch` waits on lane 0 until it
+  has taken the whole packet, at the loop's rate - so for chained work each lane needs about two packets; a
+  RAM-backed `buffer` is its own step.
+- *c is a parameter of `dispatch`* (`dispatch(D, c)`): there is no array upstream to read it from. `collect` reads it
+  from the array wired into it, as `map_channels` does.
+- *One combinator per policy, built when needed.* Plain `dispatch` / `collect` are in turn, the pair that keeps order
+  with no bookkeeping. Other policies differ in more than a name - by key needs a function from item to lane,
+  least-loaded needs the lanes' loads, and with in-order `collect` it needs the order `dispatch` chose - so each will
+  have its own name and parameters (`dispatch_by_key(D, c, hash)`), rather than a policy code (GAPL has no enums) or
+  a chooser function (in turn and least-loaded need state a user function cannot see).
+- *Not supported:* dispatching the inner level of `stream(stream(X))`. The outer `last` rides on a beat only one lane
+  gets, so it would have to travel around the lanes to `collect` (a bit per lifecycle in flight). The outer level
+  dispatches like any top-level stream.
 
 ---
 

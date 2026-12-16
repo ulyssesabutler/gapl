@@ -37,6 +37,13 @@ What a C-slowed CBC encryption (or MD5) on the merged NetFPGA stream needs beyon
 `scan` today.
 
 - **`dispatch` and `collect`**: designed but for their policies; start with in-turn for both, which keeps order free.
+  *(In-turn designed in full 2026-12-16: `type-system.md`, "`dispatch` and `collect`".)*
+- **Check the one-lifecycle-out-per-lifecycle-in contract?** In-order `collect` and `map_lifecycles` both assume F
+  produces exactly one output lifecycle per input lifecycle; neither checks it. Decide whether to enforce it (by type,
+  by a simulation assertion, or not at all) and how. (Raised 2026-12-16.)
+- **A minimum-bandwidth contract for `@valid` `collect`?** In-order `collect` is `@ready_valid` only: under `@valid` a
+  lane finishing early must be stored until the earlier lanes finish, without bound. Consider whether a contract on
+  each lane's rate (or bounded lengths) would make a `@valid` `collect` safe and worth having. (Raised 2026-12-16.)
 - **A RAM-backed `buffer`.** Each lane needs about 2 × the maximum packet; at 9 KB jumbo frames and c ≈ 10, a
   register `buffer` would need more flip-flops than the SUME's FPGA has. The "deep use" it was waiting for.
 - **`map_channels`**, on 2d's context machinery. Until then `dispatch`/`collect` can be tested in `simengine` around
