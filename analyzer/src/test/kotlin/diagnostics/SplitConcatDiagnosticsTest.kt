@@ -45,10 +45,10 @@ class SplitConcatDiagnosticsTest {
     // ---- accepted ----
 
     @Test
-    fun `split works under both protocols, its outputs typed by their stages`() {
+    fun `split works under both protocols, its outputs keeping step with its input`() {
         build("""
             $types
-            @valid function f() i: infinite(packet) => h: hdr0, b: stream(beat) {
+            @valid function f() i: infinite(packet) => h: infinite(hdr0), b: infinite(stream(beat)) {
                 i => split(infinite(packet)) => h, b;
             }
         """.trimIndent(), "f")
@@ -64,8 +64,8 @@ class SplitConcatDiagnosticsTest {
     fun `concat, to_stream and buffer under @ready_valid`() {
         val module = build("""
             $types
-            @ready_valid function f() h: hdr0, b: stream(beat), k: beat => o: infinite(packet), s: stream(beat) {
-                h => buffer(hdr0, 3) => declare held: hdr0;
+            @ready_valid function f() h: infinite(hdr0), b: infinite(stream(beat)), k: beat => o: infinite(packet), s: stream(beat) {
+                h => buffer(infinite(hdr0), 3) => declare held: infinite(hdr0);
                 held, b => concat(infinite(packet)) => o;
                 k => to_stream(beat) => s;
             }
@@ -75,6 +75,24 @@ class SplitConcatDiagnosticsTest {
     }
 
     // ---- rejected ----
+
+    @Test
+    fun `split over infinite gives a never-ending lifecycle of each stage, not one stage for the whole run`() {
+        val split = singleError<BuilderDiagnosticKind.DatatypeMismatch>("""
+            $types
+            @ready_valid function f() i: infinite(packet) => h: hdr0, b: infinite(stream(beat)) {
+                i => split(infinite(packet)) => h, b;
+            }
+        """.trimIndent())
+        assertEquals("infinite(hdr0)", split.sourceDatatype)
+        val concat = singleError<BuilderDiagnosticKind.DatatypeMismatch>("""
+            $types
+            @ready_valid function f() h: hdr0, b: infinite(stream(beat)) => o: infinite(packet) {
+                h, b => concat(infinite(packet)) => o;
+            }
+        """.trimIndent())
+        assertEquals("infinite(hdr0)", concat.targetDatatype)
+    }
 
     @Test
     fun `concat and buffer need @ready_valid`() {

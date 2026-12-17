@@ -38,8 +38,8 @@ What a C-slowed CBC encryption (or MD5) on the merged NetFPGA stream needs beyon
 
 - **`dispatch` and `collect`**: designed but for their policies; start with in-turn for both, which keeps order free.
   *(In-turn designed in full 2026-12-16: `type-system.md`, "`dispatch` and `collect`".)*
-- **Check the one-lifecycle-out-per-lifecycle-in contract?** In-order `collect` and `map_lifecycles` both assume F
-  produces exactly one output lifecycle per input lifecycle; neither checks it. Decide whether to enforce it (by type,
+- **Check the one-lifecycle-out-per-lifecycle-in contract?** In-order `collect` assumes each lane gives one output D
+  per input D, and `map_lifecycles` that F gives one output lifecycle per input lifecycle; neither checks it. Decide whether to enforce it (by type,
   by a simulation assertion, or not at all) and how. (Raised 2026-12-16.)
 - **A minimum-bandwidth contract for `@valid` `collect`?** In-order `collect` is `@ready_valid` only: under `@valid` a
   lane finishing early must be stored until the earlier lanes finish, without bound. Consider whether a contract on

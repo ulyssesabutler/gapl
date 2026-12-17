@@ -960,7 +960,7 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
 
   | combinator | call | ports |
   |---|---|---|
-  | `split` | `i => split(infinite(packet)) => h0, h1, body;` | one output per stage, in order, each its stage's datatype |
+  | `split` | `i => split(infinite(packet)) => h0, h1, body;` | one output per stage, in order, each its stage's datatype (inside `infinite` for an `infinite` input, since 2026-12-16) |
   | `concat` | `h0, h1, body => concat(infinite(packet)) => o;` | one input per stage, in order |
   | `to_stream` | `x => to_stream(T) => s;` | `single(T)` → `stream(T)` |
   | `take_front` | `s => take_front(byte[32], 42) => h;` | `stream(V)` → `stream(V)` |
@@ -992,7 +992,8 @@ Each with sim-test and Verilator fixtures, analyzer tests, a mutant or two, and 
   both protocols. *`concat(D)`* is the output side: each stage's lifecycle taken from its channel in turn, laid onto
   the base and selected one-hot; the other channels wait, so `@ready_valid` only. Both take D as a `seq` or
   `infinite(seq)` and hold a tracker (so a `@valid` caller of `split` gets `island$$enable`).
-- *A stage's channel carries the stage's own datatype* — `split(infinite(packet))` gives `hdr0`, `hdr1` and
+- *(Superseded 2026-12-16, "`split` and `concat` keep step": the channels are now `infinite(hdr0)` and so on.)*
+  *A stage's channel carries the stage's own datatype* — `split(infinite(packet))` gives `hdr0`, `hdr1` and
   `stream(beat)`, not `infinite(hdr0)` and so on: a port's datatype is one lifecycle, repetition implicit, as for a
   top-level `stream(word)` or `scan`'s `final`. Typed `infinite(…)`, a header channel could not enter an island.
 - *`to_stream(T)`*: the same channel with `last` tied high, either protocol. *`buffer(D, n)`*: n
@@ -1578,7 +1579,8 @@ done bits must hold, and slowing a loop to one item per k cycles is C-slow with 
   parameters: `dispatch` in turn, to the least-loaded lane, or by key (a flow hash); `collect` in input order or as
   lifecycles finish. In turn for both keeps order with no bookkeeping; least-loaded dispatch with in-order collect
   needs `collect` to read the order `dispatch` chose. Design still open, including whether buffering lives in them
-  or in explicit `buffer(n)`s. *(Settled 2026-12-16 for in-turn: "`dispatch` and `collect`", below.)*
+  or in explicit `buffer(n)`s. *(Settled 2026-12-16 for in-turn: "`dispatch` and `collect`", below; lanes keep the
+  input's datatype.)*
 - *Rejected: `map_lifecycles(D, F, c)`*, a count on `map_lifecycles` with dispatch, buffers and collect built
   inside. A mapping combinator's function argument describes one item, and this form hides that c lifecycles run
   in one shared, C-slowed F; the parallel structure should be visible.
@@ -1732,42 +1734,42 @@ every lane pays for holding its item; it grows with the step's size, which these
 - *Not yet:* lanes beneath coercion C (the schedule, the lane delays and the holds would all have to freeze on
   `island$$enable`); the rest of part 3's list.
 
-**Decided 2026-12-16: `dispatch` and `collect` (step 4's fifth part).** In-turn only, around `map_channels`:
+**Decided 2026-12-16: `dispatch` and `collect` (step 4's fifth part).** In-turn only, around `map_channels`. *(Revised
+the same day from lanes of one lifecycle's datatype; see the last two bullets.)*
 
 ```
-@ready_valid function lane() i: stream(axi_beat) => o: stream(axi_beat) {
-    i => buffer(...) => per_packet() => o;
+@ready_valid function lane() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
+    i => buffer(...) => map_lifecycles(infinite(stream(axi_beat)), per_packet()) => o;
 }
 ...
-i => dispatch(infinite(stream(axi_beat)), 8) => declare l[8]: stream(axi_beat);
-l => map_channels(lane()) => declare r[8]: stream(axi_beat);
+i => dispatch(infinite(stream(axi_beat)), 8) => declare l[8]: infinite(stream(axi_beat));
+l => map_channels(lane()) => declare r[8]: infinite(stream(axi_beat));
 r => collect(infinite(stream(axi_beat))) => o;
 ```
 
-- *`dispatch` hands out lifecycles; a lane carries one lifecycle's datatype.* Over a channel of D (a top-level
-  `stream(word)`, repetition implicit) each D lifecycle goes to a lane, and the lanes are D; over `infinite(D)` - one
-  lifecycle that never ends, with no flag of its own - its D lifecycles do, the level under `infinite`, and the lanes
-  are again D. `collect(E)` gives E, and `collect(infinite(E))` wraps the lanes' E lifecycles back up. The datatype
-  parameter says which, as for `split` / `concat`, whose stage channels carry the stage's datatype, not
-  `infinite(stage)`: a port's datatype is one lifecycle, repetition implicit.
-- *Why not lanes of the input's datatype* (`infinite(stream(axi_beat))` in, c of the same out). Its typing rule is
-  simpler, and any function over the whole `infinite` channel drops in as a lane unchanged. But a lane typed
-  `infinite(…)` claims to be the never-ending lifecycle when it is a subsequence of it; F over `infinite` may hold
-  state across packets, drop or merge them, so `collect`'s one-to-one assumption is not visible in F's type, and F's
-  result could depend on which packets its lane happened to get; and every lane needs a `map_lifecycles`. With lanes
-  of D, `dispatch → map_channels(F) → collect` reads as `map_lifecycles` c at a time - what the rejected
-  `map_lifecycles(D, F, c)` meant, its structure visible - and F is the per-packet function the NetFPGA kernels
-  already separate out. What `dispatch` breaks up is exactly the `infinite` wrapper, which `collect` restores; a lane
-  of D promises nothing about how its lifecycles relate.
-- *One lifecycle out per lifecycle in.* In-order `collect` takes lane after lane, one output lifecycle each, so F must
-  produce exactly one per input lifecycle - the same contract `map_lifecycles` already relies on (it calls F and shifts
-  the flags). Assumed, not checked; whether and how to check it is a TODO (`todo.md`) for both.
+- *A lane has the input's datatype, and keeps step with it.* Over a top-level D (`stream(word)`, repetition
+  implicit), each D lifecycle goes whole to one lane - a demultiplexer, one lifecycle out per lifecycle in. Over
+  `infinite(D)` - one lifecycle that never ends - each lane gets one never-ending lifecycle too, a fork whose branches
+  each take every c-th D. `dispatch` switches lanes only at a D's end (the level under `infinite`, as the datatype
+  parameter says). `collect(D)` is the reverse: c channels of D into one.
+- *Why not lanes of one lifecycle's datatype* (`infinite(D)` in, c of D out; considered first). F would be the
+  per-packet function itself and the one-to-one contract `map_lifecycles`' own - but the signature `infinite(D) =>
+  D[c]` would say one D per lane for the whole run, when each lane carries unboundedly many: it unwraps `infinite`
+  rather than keeping step, which no other combinator does (once `split` / `concat` were fixed the same day: "`split`
+  and `concat` keep step", below). It would also be non-uniform, a top-level `stream(word)` giving `stream(word)`
+  lanes but `infinite(stream(word))` giving `stream(word)` too. A lane typed `infinite(D)` claims nothing false: an
+  in-turn subsequence of a never-ending run is itself one. What it gives up is that a lane's consecutive items were
+  not adjacent in the original - a matter of meaning, as with any `fork`.
+- *One lifecycle out per lifecycle in.* In-order `collect` takes lane after lane, one output D lifecycle each, so F
+  must produce exactly one per input D lifecycle. Written as `map_lifecycles` over a per-packet function, as above,
+  it does; a general F over `infinite` could hold state across packets, drop or merge them, and its type would not
+  say. Assumed, not checked; whether and how to check it is a TODO (`todo.md`), shared with `map_lifecycles`.
 - *`@ready_valid` only.* In turn, both ends are a lane pointer and multiplexers: `dispatch` gives its input's `ready`
-  the current lane's and moves on as a lifecycle's last beat is taken; `collect` holds every other lane's `ready` low
-  and moves on as the current lane's lifecycle ends. Nothing is stored for correctness, and nothing deadlocks: a lane
-  waiting its turn at `collect` only stops taking its own input. Under `@valid`, a lane whose lifecycle finishes
-  early would have to be stored until the earlier ones finish, without bound unless lengths are; whether a
-  minimum-bandwidth contract could make `@valid` safe is a TODO.
+  the current lane's and moves on as a D's last beat is taken; `collect` holds every other lane's `ready` low and
+  moves on as the current lane's D ends. Nothing is stored for correctness, and nothing deadlocks: a lane waiting its
+  turn at `collect` only stops taking its own input. Under `@valid`, a lane whose D finishes early would have to be
+  stored until the earlier ones finish, without bound unless lengths are; whether a minimum-bandwidth contract could
+  make `@valid` safe is a TODO.
 - *Buffers are explicit*: a `buffer` in each lane, written by the user (the first stage of the lane's function above),
   not built into `dispatch` / `collect`. Without them nothing runs in parallel - `dispatch` waits on lane 0 until it
   has taken the whole packet, at the loop's rate - so for chained work each lane needs about two packets; a
@@ -1780,8 +1782,17 @@ r => collect(infinite(stream(axi_beat))) => o;
   have its own name and parameters (`dispatch_by_key(D, c, hash)`), rather than a policy code (GAPL has no enums) or
   a chooser function (in turn and least-loaded need state a user function cannot see).
 - *Not supported:* dispatching the inner level of `stream(stream(X))`. The outer `last` rides on a beat only one lane
-  gets, so it would have to travel around the lanes to `collect` (a bit per lifecycle in flight). The outer level
-  dispatches like any top-level stream.
+  gets, so every other lane's outer lifecycle would never end. The outer level dispatches like any top-level stream.
+
+**Changed 2026-12-16: `split` and `concat` keep step.** `split(infinite(packet))` now gives `infinite(hdr0)`,
+`infinite(hdr1)` and `infinite(stream(beat))`, and `concat(infinite(packet))` takes them; `split(packet)` is unchanged,
+one lifecycle of each stage per packet. Typed `hdr0`, a stage channel said one header for the whole run while
+carrying one per packet - the unwrapping found while deciding `dispatch`. The 3e choice was pragmatic (an island could
+not take an `infinite(hdr1)` channel), and that remains so, deliberately: an island runs its callee once per item, and
+an `infinite(hdr1)` channel is one lifecycle, so per-item work on one is `map(infinite(hdr1), hdr1, swap())`, two
+stage channels are joined by `zip` and a `map` over the `pair`, and `to_stream` per header is
+`map_lifecycles(infinite(beat), to_stream(beat))`. The `split-concat` fixture (sim-test and Verilator) is rewritten
+so; its wires are unchanged, since `infinite` adds no flag. `SplitConcatDiagnosticsTest` pins the rule both ways.
 
 ---
 

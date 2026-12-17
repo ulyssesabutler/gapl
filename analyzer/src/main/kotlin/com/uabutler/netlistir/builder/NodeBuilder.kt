@@ -1924,8 +1924,10 @@ class NodeBuilder(
      * split(D): a seq into one channel per stage (type-system.md §1, 3e design) - map_stages' input side with no
      * calls. A tracker routes each beat to its stage's channel, projected onto the stage's beat; under @ready_valid
      * the input takes the active channel's ready. D is a seq or infinite(seq), so the seq's own flags are at depth
-     * 0, and a stage's flags are the channel's from there down. Each output carries its stage's datatype - one
-     * lifecycle of it per seq, repetition implicit, as for any port.
+     * 0, and a stage's flags are the channel's from there down. Each output keeps step with the input: split(packet)
+     * gives one lifecycle of each stage per packet, split(infinite(packet)) one never-ending lifecycle of each stage
+     * (`infinite(hdr0)`, not `hdr0`, which would claim one hdr0 for the whole run). See type-system.md, "split and
+     * concat keep step".
      */
     private fun lowerSplit(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
         fun invalid(reason: String): Nothing =
@@ -1934,7 +1936,7 @@ class NodeBuilder(
         if (coercion != null) invalid("split takes its caller's protocol, so it is never marked with one")
 
         val input = (invocation.parameters[0] as DatatypeParameterValue).value
-        val (seq, _) = StageLayout.unwrap(input)!!
+        val (seq, wrapping) = StageLayout.unwrap(input)!!
         val kinds = StageLayout.streamStages(seq).getOrElse { invalid(it.message!!) }
         val readyValid = protocol == Protocol.READY_VALID
 
@@ -1951,7 +1953,7 @@ class NodeBuilder(
             loweredCallOutputs += out
             connectWires(out.inputWires(), stageBits(inBase.outputWires(), stage, seq.base) ?: invalid("stage '$stageName' is not a view of ${seq.name}'s base"))
             val group = out.outputWireVectorGroups.single()
-            groupDatatypes[group] = stage
+            groupDatatypes[group] = StageLayout.rewrap(stage, wrapping)
             val (readySink, ready) = if (readyValid) bitRelay(callSiteSpan) else null to null
             ready?.let { readies += andGate(it, outputBit(tracker, k), callSiteSpan) }
             channelSources[group] = ChannelSource(
@@ -1971,7 +1973,8 @@ class NodeBuilder(
     /*
      * concat(D): one channel per stage into a seq (type-system.md §1, 3e design) - map_stages' output side with no
      * calls. A tracker takes each stage's lifecycle from its channel in turn, laid onto the seq's base; the other
-     * channels wait, which is a join, so @ready_valid only.
+     * channels wait, which is a join, so @ready_valid only. Each input keeps step with the output, as for split:
+     * concat(infinite(packet)) takes `infinite(hdr0)` and so on.
      */
     private fun lowerConcat(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
         fun invalid(reason: String): Nothing =
@@ -1982,7 +1985,7 @@ class NodeBuilder(
         }
 
         val output = (invocation.parameters[0] as DatatypeParameterValue).value
-        val (seq, _) = StageLayout.unwrap(output)!!
+        val (seq, wrapping) = StageLayout.unwrap(output)!!
         val kinds = StageLayout.streamStages(seq).getOrElse { invalid(it.message!!) }
 
         val outBase = conversionPassThrough(seq.base, callSiteSpan)
@@ -1999,7 +2002,7 @@ class NodeBuilder(
         val inputs = seq.stages.mapIndexed { k, (stageName, stage) ->
             val stageIn = conversionPassThrough(stageBeat(stage)!!.structure, callSiteSpan)
             val group = stageIn.inputWireVectorGroups.single()
-            groupDatatypes[group] = stage
+            groupDatatypes[group] = StageLayout.rewrap(stage, wrapping)
             val (validSink, valid) = bitRelay(callSiteSpan)
             val lasts = lastRelays(stage.lastCount, callSiteSpan)
             channelSinks += ChannelSink(

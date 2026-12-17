@@ -16,6 +16,10 @@ object StageLayout {
         else -> null
     }
 
+    /** [datatype] inside the same wrappers [unwrap] found around a `seq`, outermost first. */
+    fun rewrap(datatype: Datatype, wrapping: List<Boolean>): Datatype =
+        wrapping.foldRight(datatype) { stream, inner -> if (stream) Datatype.Stream(inner) else Datatype.Infinite(inner) }
+
     /** The depth of the `seq`'s own flags: how many `stream`s enclose it. */
     fun depth(wrapping: List<Boolean>) = wrapping.count { it }
 
