@@ -104,7 +104,7 @@ class HierarchicalRetimer(
 
         val clockPeriod = targetClockPeriod ?: findMinimumClockPeriod(solver, solver.problem)
         val retimedProblem = solver.solveOrNull(clockPeriod)
-            ?: throw RetimingInfeasibleException("No feasible hierarchical retiming found for clock period $clockPeriod")
+            ?: throw RetimingInfeasibleException("No feasible hierarchical retiming found with ${PropagationDelay.nanoseconds(clockPeriod)} ns of logic per stage")
 
         hierarchicalGraphs.forEach { original ->
             val invocation = original.value.invocation

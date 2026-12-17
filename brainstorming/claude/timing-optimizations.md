@@ -282,3 +282,38 @@ measured on an Artix-7 (xc7a200t), not the SUME's Virtex-7 (xc7vx690t-3). The pr
   routed out of context on the SUME's part, `report_timing` split into clock-to-out, logic, routing and setup.
   It also measures what the old probe left at the 1 ns default (multiplexers, a register's enable).
 - *Then* `netfpga/delay.yaml` is regenerated from it and 2d's netfpga numbers measured again.
+
+### Built 2026-12-17: the delay model, remeasured
+
+Units and composition in the compiler (picoseconds; `registerOverhead` and `margin` per path); the probe in
+`netfpga/delaymodel/` (README there), its runs in `results/`; `netfpga/delay.yaml` generated from them.
+
+- *The probe.* 93 GAPL functions (register, operator, register) at several sizes, compiled by `gapl`, placed and
+  routed together out of context on the SUME's part at 2.5 ns and 10 ns; the **best** of the two, what Vivado achieves
+  when it has to - under a loose constraint it places lazily, and taking the worst priced a 256-output demux at 7.2 ns
+  (4.0 when pushed), making bloom-filter's 9 ns retiming infeasible. A bare register-to-register path needs 0.56 ns:
+  the **register overhead**. Beyond it: a LUT-level bitwise or logical operator ~0.1-0.2 ns (the old model: 4), a
+  32-bit add 0.86 (5), a 256-input mux 2.7 (the 1 ns default, too low), a 256-entry lookup table 0.7, a shift by a
+  literal 0.
+- *Constants.* A mux whose data inputs are all literals is priced as a lookup table by selector bits (`lookup`); a
+  shift by a literal as wiring (`constantShift`). Only a model listing them does so, so every other model's output is
+  unchanged.
+- *Two lookup bugs fixed.* Comparisons were sized by their one-bit result, so every compare got the 8-bit price; and
+  the slice search compared the wrong way, which only one-slice entries (all of the old file's) survived.
+- *Calibration* (SUME, Vivado 2020.1, out of context, ports registered):
+
+  | design | model, margin 1 | Vivado needs | routing share | margin implied |
+  |---|---|---|---|---|
+  | AES unretimed | 14.5 ns logic + 0.56 | 19.7 ns (37 levels) | 88% | 1.32 |
+  | AES retimed to 4 ns | ≤ 3.44 ns logic + 0.56 | 4.16 ns (9 levels) | 82% | 1.05 |
+  | AES retimed to 4 ns, margin 1.35 | ≤ 2.55 ns logic + 0.56 | **3.84 ns: met** | 81% | - |
+  | CRC32 unretimed | tens of ns | 2.1 ns (3 levels) | 83% | - |
+
+  (old model: AES 243 ns, CRC32 1412 ns). The margin is routing in a real design, which a probe placed alone cannot
+  see. **Margin 1.35**, covering both AES figures, checked by retiming AES to 4 ns and meeting it. (A first pass took
+  each probe's worst run and needed 1.65; the best run is the better measure, above.)
+- *Not captured: linear logic.* CRC32 collapses to 3 LUT levels, which no per-operator sum sees; passes 2 and 3 do not
+  help (todo.md, "Collapse linear (XOR) logic before retiming"). The model is pessimistic there, so retiming adds stages
+  it did not need.
+- *Not yet:* more calibration designs (MD5, a `@ready_valid` kernel with its control, CMS); the margin may differ for
+  them. 2d's netfpga numbers, measured again with this model.

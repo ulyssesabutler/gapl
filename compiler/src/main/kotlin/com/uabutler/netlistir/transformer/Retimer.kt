@@ -241,10 +241,16 @@ class Retimer(
 
     private fun transformAll(original: List<MutableModule>): List<MutableModule> {
         if (maintainTiming) throw Exception("Maintain timing is not supported yet")
-        return when (retimingSolverId) {
-            RetimingSolverId.PER_PORT_HIERARCHICAL_MINIMAL_REGISTER ->
-                PerPortHierarchicalRetimer(original).retimeAll(delay, logicBudget)
-            else -> HierarchicalRetimer(original).retimeAll(delay, logicBudget)
+        return try {
+            when (retimingSolverId) {
+                RetimingSolverId.PER_PORT_HIERARCHICAL_MINIMAL_REGISTER ->
+                    PerPortHierarchicalRetimer(original).retimeAll(delay, logicBudget)
+                else -> HierarchicalRetimer(original).retimeAll(delay, logicBudget)
+            }
+        } catch (e: RetimingInfeasibleException) {
+            if (targetClockPeriod == null) throw e
+            throw RetimingInfeasibleException("${e.message} (clock period $targetClockPeriodText, less the delay model's " +
+                "register overhead, divided by its margin)")
         }
     }
 

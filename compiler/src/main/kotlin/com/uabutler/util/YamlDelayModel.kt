@@ -20,6 +20,10 @@ import com.uabutler.netlistir.util.LogicalNotFunction
 import com.uabutler.netlistir.util.LogicalOrFunction
 import com.uabutler.netlistir.util.MultiAdditionFunction
 import com.uabutler.netlistir.util.MultiplicationFunction
+import com.uabutler.netlistir.util.BooleanComparison
+import com.uabutler.netlistir.util.DemuxFunction
+import com.uabutler.netlistir.util.MuxFunction
+import com.uabutler.netlistir.util.PriorityFunction
 import com.uabutler.netlistir.util.NotEqualsFunction
 import com.uabutler.netlistir.util.PredefinedFunction
 import com.uabutler.netlistir.util.RegisterFunction
@@ -59,8 +63,8 @@ class YamlDelayModel(file: File): PropagationDelay {
             val index = sortedSlices.binarySearch {
                 when {
                     it.bitWidthRange.contains(bitWidth) -> 0
-                    it.bitWidthRange.last < bitWidth -> 1
-                    else -> -1
+                    it.bitWidthRange.last < bitWidth -> -1  // the slice lies below: look right
+                    else -> 1
                 }
             }
 
@@ -77,6 +81,13 @@ class YamlDelayModel(file: File): PropagationDelay {
     override val registerOverhead: Int
     override val margin: Double
 
+    /**
+     * What synthesis makes of an operator on constants, if the model says: a mux whose data inputs are all literals is
+     * a lookup table, by selector width (`lookup`); a shift by a literal amount is wiring (`constantShift`, by width).
+     * Absent, such an operator is priced as any other.
+     */
+    private val special = mutableMapOf<String, OperatorDelayModel>()
+
     init {
         val yaml = Yaml()
         val content = yaml.load<Map<String, Any>>(file.inputStream())
@@ -92,10 +103,10 @@ class YamlDelayModel(file: File): PropagationDelay {
         content.forEach { (key, value) ->
             if (key !in setOf("default", "registerOverhead", "margin")) {
                 try {
-                    val functionClass = stringToPredefinedFunction(key)
                     @Suppress("UNCHECKED_CAST")
                     val operatorModel = parseOperatorModel(value as Map<String, Any>)
-                    (delayModel as MutableMap)[functionClass] = operatorModel
+                    if (key in setOf("lookup", "constantShift")) special[key] = operatorModel
+                    else (delayModel as MutableMap)[stringToPredefinedFunction(key)] = operatorModel
                 } catch (e: Exception) {
                     throw Exception("Error parsing delay model for function '$key': ${e.message}")
                 }
@@ -156,8 +167,30 @@ class YamlDelayModel(file: File): PropagationDelay {
             "multiplication" -> MultiplicationFunction::class
             "leftShift" -> LeftShiftFunction::class
             "rightShift" -> RightShiftFunction::class
+            "mux" -> MuxFunction::class
+            "demux" -> DemuxFunction::class
+            "priority" -> PriorityFunction::class
+            "literal" -> LiteralFunction::class
             else -> throw Exception("Unknown function type: $value")
         }
+    }
+
+    /**
+     * What an operator's `widths` slices are indexed by: its operand width (a comparison's output is one bit whatever it
+     * compares), a mux's inputs, a demux's outputs, a priority's conditions, else its output width.
+     */
+    private fun size(function: PredefinedFunction, node: Node): Int = when (function) {
+        is BooleanComparison -> function.size
+        is MuxFunction -> function.inputCount
+        is DemuxFunction -> function.outputCount
+        is PriorityFunction -> function.conditionalCount
+        else -> node.outputWires().size
+    }
+
+    /** Whether every wire of [node]'s input group [group] is driven by a literal. */
+    private fun literalInputs(node: Node, group: Int): Boolean = node.inputWireVectorGroups[group].wires().all { wire ->
+        val source = node.parentModule.getConnectionForInputWireOrNull(wire)?.source
+        (source?.parentWireVector?.parentGroup?.parentNode as? PredefinedFunctionNode)?.predefinedFunction is LiteralFunction
     }
 
     override fun forNode(node: Node): Int {
@@ -171,8 +204,17 @@ class YamlDelayModel(file: File): PropagationDelay {
             return addition * (32 - Integer.numberOfLeadingZeros(function.operandCount - 1))
         }
 
+        special["lookup"]?.let { lookup ->
+            if (function is MuxFunction && literalInputs(node, 1)) return lookup.getDelay(function.selectorSize)
+        }
+        special["constantShift"]?.let { shift ->
+            if ((function is LeftShiftFunction || function is RightShiftFunction) && literalInputs(node, 1)) {
+                return shift.getDelay(node.outputWires().size)
+            }
+        }
+
         val operatorDelayModel = delayModel[node.predefinedFunction::class]
 
-        return operatorDelayModel?.getDelay(node.outputWires().size) ?: default
+        return operatorDelayModel?.getDelay(size(function, node)) ?: default
     }
 }

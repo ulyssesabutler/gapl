@@ -40,7 +40,7 @@ class PerPortHierarchicalRetimer(
         val clockPeriod = targetClockPeriod ?: findMinimumClockPeriod(solver, solver.problem)
         val retimedProblem = solver.solveOrNull(clockPeriod)
             ?: throw RetimingInfeasibleException(
-                "No feasible per-port hierarchical retiming found for clock period $clockPeriod"
+                "No feasible per-port hierarchical retiming found with ${PropagationDelay.nanoseconds(clockPeriod)} ns of logic per stage"
             )
 
         printStats(graphs, solver)

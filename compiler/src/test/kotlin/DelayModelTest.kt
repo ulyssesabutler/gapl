@@ -1,4 +1,6 @@
+import com.uabutler.Analyzer
 import com.uabutler.Compiler
+import com.uabutler.netlistir.analysis.TimingAnalysis
 import com.uabutler.RetimingInfeasibleException
 import com.uabutler.util.Logger
 import com.uabutler.util.PropagationDelay
@@ -78,6 +80,89 @@ class DelayModelTest {
         // Once per path, not per add: 2 ns × 1.2 + 0.25 ns = 2.65 ns fits, though two adds each paying both would not.
         assertTrue(compile(model("addition:\n  default: 1\ndefault: 0\nregisterOverhead: 0.25\nmargin: 1.2\n"), 2650)
             .contains("module test"))
+    }
+
+    private val priced = """
+        mux:
+          default: 2
+        lookup:
+          default: 0.5
+        leftShift:
+          default: 1
+        constantShift:
+          default: 0
+        lessThan:
+          widths:
+            - index: 1
+              until: 9
+              delay: 0.3
+          default: 0.9
+        default: 0
+    """
+
+    /** The critical path of [body], in a function `test() s: wire[2], x: wire[16], y: wire[16]`, under [yaml]. */
+    private fun criticalPath(yaml: String, outputs: String, body: String): Int {
+        val m = model(yaml)
+        val gapl = "function test() s: wire[2], x: wire[16], y: wire[16] => $outputs {\n$body\n}"
+        val analysis = Analyzer.analyzeFull(gapl, PassEquivalence.options().copy(includeStdLib = false).analyzerOptions)
+        assertTrue(analysis.diagnostics.isEmpty(), analysis.diagnostics.joinToString())
+        val module = Compiler.runNetlistTransformers(analysis.modules!!, PassEquivalence.options {
+            it.copy(includeStdLib = false, delayModel = m)
+        }).single { it.invocation.gaplFunctionName == "test" }
+        return TimingAnalysis(module, m).criticalPath()!!.arrival
+    }
+
+    private val table = """
+        declare table: wire[16][4];
+        literal(16, 1) => table[0];
+        literal(16, 2) => table[1];
+        literal(16, 4) => table[2];
+        literal(16, 8) => table[3];
+    """.trimIndent()
+
+    @Test
+    fun `a mux over literals is a lookup table, a mux over anything else is not`() {
+        assertEquals(500, criticalPath(priced, "o: wire[16]", "$table\ns, table => mux(wire[16], 4, 2) => o;"))
+        assertEquals(2000, criticalPath(priced, "o: wire[16]",
+            "declare data: wire[16][4];\nx => data[0];\ny => data[1];\nx => data[2];\ny => data[3];\n" +
+                "s, data => mux(wire[16], 4, 2) => o;"))
+        // Without a `lookup` entry, priced as any mux: an older model keeps its meaning.
+        assertEquals(2000, criticalPath("mux:\n  default: 2\ndefault: 0\n", "o: wire[16]",
+            "$table\ns, table => mux(wire[16], 4, 2) => o;"))
+    }
+
+    @Test
+    fun `a shift by a literal is wiring, a shift by a wire is not`() {
+        assertEquals(0, criticalPath(priced, "o: wire[16]", "x, literal(16, 3) => left_shift(16) => o;"))
+        assertEquals(1000, criticalPath(priced, "o: wire[16]", "x, y => left_shift(16) => o;"))
+    }
+
+    @Test
+    fun `each size finds its own slice among several`() {
+        val slices = """
+            mux:
+              widths:
+                - index: 1
+                  until: 3
+                  delay: 0.1
+                - index: 3
+                  until: 5
+                  delay: 0.2
+                - index: 5
+                  until: 17
+                  delay: 0.3
+              default: 0.4
+            default: 0
+        """
+        fun mux(n: Int, s: Int) = criticalPath(slices, "o: wire[16]",
+            "declare data: wire[16][$n];\n" + (0 until n).joinToString("\n") { "x => data[$it];" } +
+                "\nliteral($s, 0) => declare sel: wire[$s];\nsel, data => mux(wire[16], $n, $s) => o;")
+        assertEquals(listOf(100, 200, 300, 400), listOf(mux(2, 1), mux(4, 2), mux(16, 4), mux(32, 5)))
+    }
+
+    @Test
+    fun `a comparison is sized by what it compares, not its one-bit result`() {
+        assertEquals(900, criticalPath(priced, "o: wire", "x, y => less_than(16) => o;"))
     }
 
     @Test

@@ -10,18 +10,26 @@ Passes 1–4 and 10 of `timing-optimizations.md` are built, behind flags. What i
 - **Measure in Vivado.** Synthesise `layer2-md5-stream` with and without `--reassociate`, `--multi-operand-add` and
   `--max-fanout` and compare post-route slack. Nothing yet shows the passes help on the real tool, which reassociates
   some logic itself within a combinational cone.
-- **Measure `multiAddition`** (a three-operand add) with the `netfpga/src/delaymodel` probe and replace the estimate
+- *(Done 2026-12-17: measured by `netfpga/delaymodel`'s probe.)* **Measure `multiAddition`** (a three-operand add) with the `netfpga/src/delaymodel` probe and replace the estimate
   in `netfpga/delay.yaml`; until then, `--multi-operand-add`'s decisions rest on a guess.
 - **The delay model sums register-to-register measurements**, each including a clock-to-out and a setup, so a long
   chain is over-counted. Fine for ranking, wrong for absolute bounds; a per-operator combinational delay plus one
-  register overhead would fix it. *(Decided 2026-12-17: timing-optimizations.md, "the delay model, remeasured and
-  composed per path".)*
+  register overhead would fix it. *(Done 2026-12-17: timing-optimizations.md, "the delay model, remeasured". Its
+  margin rests on AES alone; calibrate on MD5, a `@ready_valid` kernel and CMS too.)*
 - **The report should name the call site.** Every copy of an inlined operation shows its function's line; the
   64 MD5 rounds are indistinguishable. Keep the call chain alongside `Node.origin`.
 - **Report in the editor** (option 3 of "Making the trade-offs visible"): LSP hints on a function with its loop
   bound and critical-path share — needs the analysis reachable from `lsp`, which does not depend on `compiler`.
 - **Pass 2 only removes whole operators.** Narrowing (an add whose low bits are known zero) is left to synthesis; it
   matters only if our own analysis needs it.
+- **Collapse linear (XOR) logic before retiming** (found calibrating the delay model, 2026-12-17). Unretimed CRC32
+  is a chain of 288 XORs and 256 two-input muxes; Vivado maps it to 3 LUT levels (2.1 ns), the model sums 1129 ns,
+  and passes 2 and 3 change nothing - the muxes split the XOR runs, and the shifts mix bit positions, which pass 3's
+  word-level trees cannot follow. Two new transformers, flagged, before `Retimer`: (1) `s ? (x ^ K) : x` with K
+  constant becomes `x ^ (s & K)`, so per bit `x[j] ^ s` or wiring; (2) bit-level XOR flattening: each output bit of a
+  linear cone is the XOR of a fixed set of input bits, rebuilt as a balanced tree (CRC32: ~130 inputs per bit, 7
+  two-input levels, 3 LUT levels). It matters beyond the model: retiming otherwise pipelines the 288-deep chain, and
+  Vivado cannot rebalance across the registers it adds. Applies to CRC32, AES MixColumns, MD5's F/G/H/I.
 - **Pass 3 leaves subtraction alone.** `a - b + c` could become `a + (c - b)` or an add of a negation.
 - **Pass 3 re-runs the timing analysis after every rebuilt tree** — quadratic in the worst case; incremental arrival
   updates if a design has thousands of trees.

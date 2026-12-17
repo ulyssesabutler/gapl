@@ -1461,7 +1461,8 @@ netlist port (as 3c.3's), so `simengine` needs nothing new. Findings:
   on these kernels that over-counts by **7-10×**: AES 243 model-ns against 23 ns on the board, MD5 1541 against a
   213 ns clock (the board's slowest, so the true figure is lower still). Every latency, II and register count in the
   table is that much too large. Fixing the model (a combinational delay per operator plus one register overhead per
-  path, which needs the Vivado probe rerun) comes before any of these numbers mean anything absolute.
+  path, which needs the Vivado probe rerun) comes before any of these numbers mean anything absolute. *(Done 2026-12-17:
+  timing-optimizations.md, "the delay model, remeasured"; the table above is the old model's.)*
 - *Feed-forward kernels gain as intended*: one beat per cycle at the target clock, where unretimed MD5 takes one per
   213 ns. *Loops cannot*: II ≈ the loop's delay / period + 1, so per beat a retimed loop is no faster than the
   unretimed one at its slow clock (MD5-stream: 169 × 10 ns, with an accurate model about 22-25 × 10 ns, against
