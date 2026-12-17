@@ -115,10 +115,12 @@ class Gapl : CliktCommand(name = "gapl") {
 
     private val retimingClockPeriod: Int by option(
         "--retiming-clock-period",
-        help = "Target clock period for retiming: \"min\" or a positive integer. Defaults to min.",
+        help = "Target clock period for retiming, in nanoseconds (decimals allowed, to the picosecond), or " +
+            "\"min\". Defaults to min.",
     ).convert { raw ->
         if (raw.equals("min", ignoreCase = true)) MIN_CLOCK_PERIOD
-        else raw.toIntOrNull()?.takeIf { it > 0 } ?: fail("must be \"min\" or a positive integer")
+        else raw.toBigDecimalOrNull()?.movePointRight(3)?.takeIf { it.signum() > 0 && it.stripTrailingZeros().scale() <= 0 }
+            ?.intValueExact() ?: fail("must be \"min\" or a positive number of nanoseconds, to the picosecond")
     }.default(MIN_CLOCK_PERIOD)
 
     private val retimingSolver: RetimingSolverId? by option(

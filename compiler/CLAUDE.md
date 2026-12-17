@@ -130,7 +130,13 @@ bottom-up, coordinated across the call graph).
 The delay model: `PropagationDelay` (interface, actually defined in
 `../analyzer/src/main/kotlin/com/uabutler/util/PropagationDelay.kt` since the graph-conversion code
 that consumes it lives there too) is implemented here by `util/YamlDelayModel.kt`, a snakeyaml-based
-parser for `--retime`'s YAML file — maps operator names to per-bit-width delay values. Flow:
+parser for `--retime`'s YAML file — maps operator names to per-bit-width delay values. **Units:** the YAML and
+`--retiming-clock-period` are nanoseconds (decimals allowed); inside the compiler every delay and period is an `Int`
+of **picoseconds** (`Compiler.Options.retimingClockPeriod` too, so tests passing one directly pass picoseconds). The
+YAML's top-level `registerOverhead` (ns) and `margin` (a factor) are paid once per register-to-register path:
+`Retimer.logicBudget` = (period − overhead) / margin is what the solvers retime to, and
+`PropagationDelay.periodFor` is what the timing report and warnings print. Both default to nothing, so a model of
+whole nanoseconds without them behaves exactly as before. Flow:
 `--retime FILE` → `GAPL.kt` → `YamlDelayModel` → `Compiler.Options.retime` → `Retimer` →
 `NetlistLeisersonCircuitConverter.fromModule` (analyzer-side) assigns per-node combinational-delay
 weights when building the graph.

@@ -25,10 +25,12 @@ class TimingReport(
 
     fun render(modules: List<Module>): String = buildString {
         appendLine("GAPL timing report")
-        appendLine("Delays are the delay model's, summed register to register. A loop's iteration bound is its")
-        appendLine("combinational delay divided by the registers on it: no retiming can make the clock period")
-        appendLine("shorter than the largest bound. Submodule calls are opaque - compile with --flatten all")
-        appendLine("(the default) to time through them.")
+        appendLine("Delays are the delay model's combinational delays in ns, summed register to register. A path")
+        appendLine("of delay D needs a clock period of D x margin + register overhead. A loop's iteration bound is")
+        appendLine("its combinational delay divided by the registers on it: no retiming can make the clock period")
+        appendLine("shorter than the largest bound's. Submodule calls are opaque - compile with --flatten all (the")
+        appendLine("default) to time through them.")
+        appendLine("This model: margin x${delay.margin}, register overhead ${ns(delay.registerOverhead)} ns.")
         modules.forEach { appendLine(); append(renderModule(it)) }
     }
 
@@ -40,7 +42,8 @@ class TimingReport(
         if (critical == null) {
             appendLine("  no combinational paths")
         } else {
-            appendLine("  critical path: ${critical.arrival}, into ${describeNode(critical.endpoint)}")
+            appendLine("  critical path: ${ns(critical.arrival)} ns (a clock period of ${ns(delay.periodFor(critical.arrival))} ns), " +
+                "into ${describeNode(critical.endpoint)}")
             appendBreakdown(critical.steps.map { it.pin.node }, analysis)
             appendSteps(critical.steps)
         }
@@ -49,17 +52,22 @@ class TimingReport(
         if (loops.isEmpty()) {
             appendLine("  loops: none - every path can be pipelined")
         } else {
-            appendLine("  loops: ${loops.size}; the clock period cannot go below ${format(loops.first().bound)}")
+            val bound = loops.first().bound
+            appendLine("  loops: ${loops.size}; the clock period cannot go below " +
+                "${ns(delay.periodFor(Math.ceil(bound).toInt()))} ns (bound ${format(bound)} ns)")
             loops.forEachIndexed { i, loop ->
                 val registers = loop.registers.joinToString(", ") { "${operator(it)} at ${location(it)}" }
-                appendLine("  loop ${i + 1}: bound ${format(loop.bound)} = ${loop.delay} / ${loop.registers.size} register(s) ($registers)")
+                appendLine("  loop ${i + 1}: bound ${format(loop.bound)} ns = ${ns(loop.delay)} / ${loop.registers.size} register(s) ($registers)")
                 appendBreakdown(loop.path.map { it.pin.node }, analysis)
                 appendSteps(loop.path)
             }
         }
     }
 
-    private fun format(value: Double) = if (value == Math.floor(value)) value.toLong().toString() else "%.2f".format(value)
+    /** A delay or bound in picoseconds, as nanoseconds to the picosecond. */
+    private fun format(picoseconds: Double) = ns(Math.round(picoseconds))
+
+    private fun ns(picoseconds: Number) = PropagationDelay.nanoseconds(picoseconds)
 
     private fun StringBuilder.appendBreakdown(nodes: List<Node>, analysis: TimingAnalysis) {
         val byOperator = nodes
@@ -68,15 +76,15 @@ class TimingReport(
             .map { (name, group) -> Triple(name, group.size, group.sumOf { analysis.nodeDelay(it) }) }
             .sortedByDescending { it.third }
         if (byOperator.isEmpty()) return
-        appendLine("    by operator: " + byOperator.joinToString(", ") { (name, count, total) -> "$name x$count = $total" })
+        appendLine("    by operator: " + byOperator.joinToString(", ") { (name, count, total) -> "$name x$count = ${ns(total)}" })
     }
 
     private fun StringBuilder.appendSteps(steps: List<TimingAnalysis.PathStep>) {
-        appendLine("    %8s  %6s  %-20s  %s".format("arrival", "delay", "operator", "source"))
+        appendLine("    %8s  %7s  %-20s  %s".format("arrival", "delay", "operator", "source"))
         steps.forEach { step ->
-            appendLine("    %8d  %6s  %-20s  %s".format(
-                step.arrival,
-                if (step.delay > 0) "+${step.delay}" else "",
+            appendLine("    %8s  %7s  %-20s  %s".format(
+                ns(step.arrival),
+                if (step.delay > 0) "+${ns(step.delay)}" else "",
                 operator(step.pin.node),
                 location(step.pin.node),
             ).trimEnd())

@@ -260,3 +260,25 @@ all 64 rounds show the same line in `md5_iteration`; telling round 17 from round
 Vivado: the delay model sums register-to-register measurements (so it over-counts long chains), the three-operand
 add's delay is an unmeasured estimate, and whether Vivado honours `max_fanout` on a port, or already reassociates
 what pass 3 does, is unknown. `todo.md`, "From the timing passes", lists what to measure.
+
+### Decided 2026-12-17: the delay model, remeasured and composed per path
+
+`netfpga/delay.yaml` over-counts by about 7-10× (type-system.md, "2d measured on the netfpga apps"), for three
+reasons: each entry is a whole register-to-register path (clock-to-out, routing, the operator, setup), so a chain of
+N operators pays N register overheads where the hardware pays one; each carries 25% headroom and is rounded up to a
+whole nanosecond (`bitwise_or(8)` measured 1.9-2.9 ns, stored as 4), compounding along the chain; and it was
+measured on an Artix-7 (xc7a200t), not the SUME's Virtex-7 (xc7vx690t-3). The probe design behind it
+(`netfpga/src/delaymodel`) was never committed.
+
+- *Units.* Delays and clock periods are integers in **picoseconds** inside the compiler (the solvers need
+  integers). The YAML takes nanoseconds and accepts decimals (`0.43`); `--retiming-clock-period` does too. A file or
+  flag of whole nanoseconds means what it meant, so existing output is unchanged.
+- *Composition.* An operator's entry is its **combinational delay** alone. The YAML gives, once for the whole model,
+  a **register overhead** (`registerOverhead`: clock-to-out plus setup) and a **margin** (`margin`, a factor on a
+  path's summed delay). A clock period P fits a path of delay D when D × margin + overhead ≤ P, so retiming works to a
+  logic budget of (P − overhead) / margin, and the timing report gives the period a path needs. Both default to
+  nothing (0, 1), so an old file keeps its meaning. Headroom is applied once per path, not per operator.
+- *The probe, committed this time:* a small registered module per operator and width, synthesised, placed and
+  routed out of context on the SUME's part, `report_timing` split into clock-to-out, logic, routing and setup.
+  It also measures what the old probe left at the 1 ns default (multiplexers, a register's enable).
+- *Then* `netfpga/delay.yaml` is regenerated from it and 2d's netfpga numbers measured again.

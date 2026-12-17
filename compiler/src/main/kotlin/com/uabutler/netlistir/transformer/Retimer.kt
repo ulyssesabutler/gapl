@@ -36,6 +36,22 @@ class Retimer(
     val maintainTiming: Boolean,
 ): Transformer {
 
+    /**
+     * The combinational delay a register-to-register path may have at [targetClockPeriod], after the delay model's
+     * register overhead and margin: what the solvers retime to.
+     */
+    val logicBudget: Int? = targetClockPeriod?.let { period ->
+        delay.logicBudget(period).also {
+            if (it <= 0) throw RetimingInfeasibleException(
+                "Clock period ${PropagationDelay.nanoseconds(period)} ns leaves no time for logic after the delay " +
+                    "model's register overhead (${PropagationDelay.nanoseconds(delay.registerOverhead)} ns)"
+            )
+        }
+    }
+
+    /** [targetClockPeriod] for messages: "5 ns". */
+    val targetClockPeriodText: String? get() = targetClockPeriod?.let { "${PropagationDelay.nanoseconds(it)} ns" }
+
     enum class Mode(val mode: String) {
         MONOLITH("monolith"),
         HIERARCHICAL("hierarchical"),
@@ -201,13 +217,13 @@ class Retimer(
         val edgeSourceBits = MinimalRegisterSolver.Companion::netlistEdgeSourceBits
         val searchSolver = buildMonolithicSolver(minClockPeriodSolverId, problem, edgeSourceBits)
         val finalSolver = buildMonolithicSolver(retimingSolverId, problem, edgeSourceBits)
-        val clockPeriod = targetClockPeriod ?: findMinimumClockPeriod(searchSolver, problem)
+        val clockPeriod = logicBudget ?: findMinimumClockPeriod(searchSolver, problem)
 
         Logger.trace { "Retiming will use clock period of $clockPeriod" }
         Logger.trace { "Retiming will use ${finalSolver::class.simpleName} solver" }
 
         val retimed = finalSolver.solveOrNull(clockPeriod)?.graph ?: throw RetimingInfeasibleException(
-            "No feasible retiming found for clock period $clockPeriod using solver ${retimingSolverId.id}"
+            "No feasible retiming found for clock period $targetClockPeriodText using solver ${retimingSolverId.id}"
         )
         recordGraphStats("Retimed", retimed)
         return NetlistLeisersonCircuitConverter.toModule(registersOffVirtualEdges(retimed)).also {
@@ -227,8 +243,8 @@ class Retimer(
         if (maintainTiming) throw Exception("Maintain timing is not supported yet")
         return when (retimingSolverId) {
             RetimingSolverId.PER_PORT_HIERARCHICAL_MINIMAL_REGISTER ->
-                PerPortHierarchicalRetimer(original).retimeAll(delay, targetClockPeriod)
-            else -> HierarchicalRetimer(original).retimeAll(delay, targetClockPeriod)
+                PerPortHierarchicalRetimer(original).retimeAll(delay, logicBudget)
+            else -> HierarchicalRetimer(original).retimeAll(delay, logicBudget)
         }
     }
 

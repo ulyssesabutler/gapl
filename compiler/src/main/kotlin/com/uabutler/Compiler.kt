@@ -51,6 +51,7 @@ object Compiler {
         val constantSimplification: Boolean,
         val includeStdLib: Boolean,
         val retime: PropagationDelay?,
+        /** In picoseconds, like the delay model's delays ([PropagationDelay]). */
         val retimingClockPeriod: Int?,
         val retimingSolverId: RetimingSolverId?,
         val retimingMinClockPeriodSolverId: RetimingSolverId?,

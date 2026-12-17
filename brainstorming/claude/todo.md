@@ -14,7 +14,8 @@ Passes 1–4 and 10 of `timing-optimizations.md` are built, behind flags. What i
   in `netfpga/delay.yaml`; until then, `--multi-operand-add`'s decisions rest on a guess.
 - **The delay model sums register-to-register measurements**, each including a clock-to-out and a setup, so a long
   chain is over-counted. Fine for ranking, wrong for absolute bounds; a per-operator combinational delay plus one
-  register overhead would fix it.
+  register overhead would fix it. *(Decided 2026-12-17: timing-optimizations.md, "the delay model, remeasured and
+  composed per path".)*
 - **The report should name the call site.** Every copy of an inlined operation shows its function's line; the
   64 MD5 rounds are indistinguishable. Keep the call chain alongside `Node.origin`.
 - **Report in the editor** (option 3 of "Making the trade-offs visible"): LSP hints on a function with its loop

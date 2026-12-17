@@ -18,6 +18,7 @@ import com.uabutler.netlistir.util.PredefinedFunction
 import com.uabutler.netlistir.util.RegisterFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.netlistir.util.isRegister
+import com.uabutler.util.PropagationDelay
 import com.uabutler.util.Logger
 import com.uabutler.util.Spacing
 import java.math.BigInteger
@@ -239,12 +240,12 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
                     val k = declared.cycles
                     loops[invocation].orEmpty().filter { it.interval > k }.forEach { loop ->
                         problems += "the loop over ${loop.step} in $name takes ${loop.interval} cycles per item at clock " +
-                            "period ${retimer.targetClockPeriod}, but $name is ${spacingName(k)} - make $name @ready_valid, " +
+                            "period ${retimer.targetClockPeriodText}, but $name is ${spacingName(k)} - make $name @ready_valid, " +
                             "shorten ${loop.step}, lengthen the clock period, or declare @valid(${loop.interval}) (or @valid(*))"
                     }
                     callees.filter { (_, c) -> c > k }.forEach { (callee, c) ->
                         problems += "$name is ${spacingName(k)} but calls ${callee.gaplFunctionName}, which is @valid(*) and " +
-                            "chose $c at clock period ${retimer.targetClockPeriod} - declare @valid($c) or more on $name, or @valid(*)"
+                            "chose $c at clock period ${retimer.targetClockPeriodText} - declare @valid($c) or more on $name, or @valid(*)"
                     }
                     k
                 }
@@ -276,12 +277,13 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
 
     /** Warns when a module left unretimed cannot meet the target clock on its own. */
     private fun warnIfTooSlow(module: MutableModule) {
-        val period = retimer.targetClockPeriod ?: return
+        val budget = retimer.logicBudget ?: return
         val delay = retimer.combinationalDelay(module)
-        if (delay > period) {
+        if (delay > budget) {
             Logger.warn {
-                "${module.invocation.gaplFunctionName} is left combinational and its delay $delay exceeds the clock period " +
-                    "$period: only an island over a call is pipelined, not a combinator's function (trim_last's " +
+                "${module.invocation.gaplFunctionName} is left combinational and needs a clock period of " +
+                    "${PropagationDelay.nanoseconds(retimer.delay.periodFor(delay))} ns, more than " +
+                    "${retimer.targetClockPeriodText}: only an island over a call is pipelined, not a combinator's function (trim_last's " +
                     "predicate, a stage)"
             }
         }

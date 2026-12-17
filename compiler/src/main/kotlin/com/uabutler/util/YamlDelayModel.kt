@@ -29,6 +29,11 @@ import org.yaml.snakeyaml.Yaml
 import java.io.File
 import kotlin.reflect.KClass
 
+/**
+ * `--retime` / `--delay-model`'s YAML: per operator, a delay by output width (`widths` slices, then `default`); a
+ * top-level `default` for every other node; and, once for the model, `registerOverhead` and `margin`
+ * ([PropagationDelay]). Delays are nanoseconds, decimals allowed, held as whole picoseconds.
+ */
 class YamlDelayModel(file: File): PropagationDelay {
 
     private data class Slice(
@@ -69,17 +74,23 @@ class YamlDelayModel(file: File): PropagationDelay {
 
     private val delayModel: Map<KClass<out PredefinedFunction>, OperatorDelayModel> = mutableMapOf()
     private val default: Int
+    override val registerOverhead: Int
+    override val margin: Double
 
     init {
         val yaml = Yaml()
         val content = yaml.load<Map<String, Any>>(file.inputStream())
         
         // Parse the default value for the entire model
-        default = content["default"] as? Int ?: 0
-        
+        default = picoseconds(content["default"]) ?: 0
+        registerOverhead = picoseconds(content["registerOverhead"]) ?: 0
+        margin = (content["margin"] as? Number)?.toDouble() ?: 1.0
+        require(registerOverhead >= 0) { "Delay model registerOverhead must not be negative" }
+        require(margin >= 1.0) { "Delay model margin must be at least 1" }
+
         // Parse each function's delay model
         content.forEach { (key, value) ->
-            if (key != "default") {
+            if (key !in setOf("default", "registerOverhead", "margin")) {
                 try {
                     val functionClass = stringToPredefinedFunction(key)
                     @Suppress("UNCHECKED_CAST")
@@ -93,7 +104,7 @@ class YamlDelayModel(file: File): PropagationDelay {
     }
     
     private fun parseOperatorModel(modelData: Map<String, Any>): OperatorDelayModel {
-        val defaultDelay = modelData["default"] as? Int ?: 0
+        val defaultDelay = picoseconds(modelData["default"]) ?: 0
         val slices = mutableListOf<Slice>()
 
         @Suppress("UNCHECKED_CAST")
@@ -102,7 +113,7 @@ class YamlDelayModel(file: File): PropagationDelay {
         for (sliceData in widthsData) {
             val index = sliceData["index"] as Int
             val until = sliceData["until"] as? Int
-            val delay = sliceData["delay"] as Int
+            val delay = picoseconds(sliceData["delay"]) ?: throw Exception("a width slice has no delay")
             
             val range = if (until != null) {
                 IntRange(index, until - 1) // until is exclusive in the range
@@ -114,6 +125,14 @@ class YamlDelayModel(file: File): PropagationDelay {
         }
         
         return OperatorDelayModel(slices, defaultDelay)
+    }
+
+    /** A YAML number of nanoseconds, as whole picoseconds. */
+    private fun picoseconds(value: Any?): Int? = when (value) {
+        null -> null
+        is Number -> java.math.BigDecimal(value.toString()).movePointRight(3)
+            .setScale(0, java.math.RoundingMode.HALF_UP).intValueExact()
+        else -> throw Exception("expected a number of nanoseconds, got '$value'")
     }
 
     private fun stringToPredefinedFunction(value: String): KClass<out PredefinedFunction> {

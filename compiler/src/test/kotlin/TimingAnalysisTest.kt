@@ -123,7 +123,7 @@ class TimingAnalysisTest {
             }
         """.trimIndent()
         val report = assertNotNull(Compiler.compileWithReport(gapl, options(timingReport = true)).timingReport)
-        assertContains(report, "loop 1: bound 5")
+        assertContains(report, "loop 1: bound 0.005 ns")  // the test model's delays are picoseconds
         assertContains(report, "line 3 in test | r, i => add(8) => declare a: wire[8];")
     }
 
