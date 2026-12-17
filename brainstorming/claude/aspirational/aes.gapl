@@ -96,7 +96,7 @@ external @ready_valid function aes_ctr_kernel()                // INVENTED: `ext
      */
 
     to_header => take_front(58) => declare header: stream(axi_beat);     // headers + IV, unchanged
-    header, o_payload => concat() => o;                        // byte-packing concat (ISSUE 5)
+    header, o_payload => join_stages() => o;                        // byte-packing concat (ISSUE 5)
 }
 
 // One beat = two counter blocks: keystream = AES(IV + 2k) || AES(IV + 2k + 1), XORed into the data.

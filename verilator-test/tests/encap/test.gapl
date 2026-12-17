@@ -24,7 +24,7 @@ function no_bytes() b: beat => e: boolean {
     h2 => map(stream(beat), boolean[32], keep_of()) => declare hk: stream(boolean[32]);
     p2 => map(stream(beat), boolean[32], keep_of()) => declare pk: stream(boolean[32]);
     hk, pk => splice(stream(boolean[32]), 14) => declare k: stream(boolean[32]);
-    d, k => zip(stream(wire[256]), stream(boolean[32])) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
+    d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
         => trim_last(stream(beat), no_bytes()) => o;
 }
 
@@ -33,7 +33,7 @@ function no_bytes() b: beat => e: boolean {
     i => fork_eager(stream(beat), 2) => declare a: stream(beat), declare b: stream(beat);
     a => map(stream(beat), wire[256], data_of()) => drop_front(wire[256], 112) => declare d: stream(wire[256]);
     b => map(stream(beat), boolean[32], keep_of()) => drop_front(boolean[32], 14) => declare k: stream(boolean[32]);
-    d, k => zip(stream(wire[256]), stream(boolean[32])) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
+    d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
         => trim_last(stream(beat), no_bytes()) => o;
 }
 

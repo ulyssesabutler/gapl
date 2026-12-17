@@ -129,7 +129,7 @@ datatype ipv4_frame of axi_beat seq {
 // map_stages(D, E, { I, O -> f(I, O) })     f generic over `I: stage of D`, `O: stage of E`
 //     i: D => o: E, stage k of D through f's instantiation for stage k, pairwise.
 // scan_stages(D, E, S, { I, O -> f(I, O) }, init)   ISSUE 4: what f's ports are is undecided
-// concat(...)                   (3e) channels => one seq;      split(D)  (3e) seq => one channel per stage
+// join_stages(...)                   (3e) channels => one seq;      split_stages(D)  (3e) seq => one channel per stage
 // regroup(in_bytes, out_bytes)  (3e) i: stream(beat(in)) => o: stream(beat(out))
 // fork_eager(D, n), fork_lazy(D, n)   explicit forks, @ready_valid only
 // zip, align, merge, select     rate-relationship family (type-system.md §6), undesigned beyond contracts

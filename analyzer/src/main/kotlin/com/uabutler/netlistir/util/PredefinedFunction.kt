@@ -114,8 +114,10 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST,
                 PredefinedFunctionNames.STANDING_SCAN,
                 PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.MAP_CHANNELS, PredefinedFunctionNames.DISCARD, PredefinedFunctionNames.MAP_STAGES,
-                PredefinedFunctionNames.SCAN_STAGES, PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
-                PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER, PredefinedFunctionNames.ZIP,
+                PredefinedFunctionNames.SCAN_STAGES, PredefinedFunctionNames.SPLIT_STAGES, PredefinedFunctionNames.JOIN_STAGES,
+                PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER,
+                PredefinedFunctionNames.SPLIT_FIELDS_EAGER, PredefinedFunctionNames.SPLIT_FIELDS_LAZY, PredefinedFunctionNames.JOIN_FIELDS,
+                PredefinedFunctionNames.SPLIT_ELEMENTS_EAGER, PredefinedFunctionNames.SPLIT_ELEMENTS_LAZY, PredefinedFunctionNames.JOIN_ELEMENTS,
                 PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
                 PredefinedFunctionNames.TRIM_LAST, PredefinedFunctionNames.REGROUP ->
                     throw IllegalStateException(

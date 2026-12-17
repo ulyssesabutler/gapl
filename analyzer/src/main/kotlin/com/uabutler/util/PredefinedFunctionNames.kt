@@ -53,16 +53,24 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     // 3d design). Lowered by NodeBuilder to a pass-through whose input is consumed and whose `ready` is 1.
     DISCARD("discard"),
 
-    // Output structure (type-system.md §1, 3e design): a seq into one channel per stage and back, a single as a
-    // one-beat stream, and an n-item FIFO.
-    SPLIT("split"),
-    CONCAT("concat"),
+    // The split / join family (type-system.md, "variable port counts live only in a family of splits and joins"): the
+    // only built-ins whose port count follows a parameter, each named by what it splits over, D always the combined
+    // side. A seq into one channel per stage and back (3e); a record's fields and a vector's elements, side by side.
+    SPLIT_STAGES("split_stages"),
+    JOIN_STAGES("join_stages"),
+    SPLIT_FIELDS_EAGER("split_fields_eager"),
+    SPLIT_FIELDS_LAZY("split_fields_lazy"),
+    JOIN_FIELDS("join_fields"),
+    SPLIT_ELEMENTS_EAGER("split_elements_eager"),
+    SPLIT_ELEMENTS_LAZY("split_elements_lazy"),
+    JOIN_ELEMENTS("join_elements"),
+
+    // Output structure (type-system.md §1, 3e design): a single as a one-beat stream, and an n-item FIFO.
     TO_STREAM("to_stream"),
     BUFFER("buffer"),
 
-    // Lane-level realignment (type-system.md §1, 3e design): keep-agnostic, zero-filling, and a beat-wise zip to
-    // rejoin a beat's fields after realigning each.
-    ZIP("zip"),
+    // Lane-level realignment (type-system.md §1, 3e design): keep-agnostic and zero-filling; a beat's fields, realigned
+    // each, are rejoined with join_fields.
     TAKE_FRONT("take_front"),
     DROP_FRONT("drop_front"),
     SPLICE("splice"),

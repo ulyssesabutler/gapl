@@ -40,10 +40,12 @@ class ProgramContext(program: ProgramNode) {
     /** A `@valid` function's declared spacing (`Spacing.NONE` for plain `@valid`), null for any other protocol. */
     fun spacingOf(functionName: String): Spacing? = functionSpacings[functionName]
 
-    /** A function's layer-3 protocol. Primitives are @pure, except the explicit forks, which only make sense in @ready_valid. */
+    /** A function's layer-3 protocol. Primitives are @pure, except the explicit forks and the splits that copy as forks do, which only make sense in @ready_valid. */
     fun protocolOf(functionName: String): Protocol = functionProtocols[functionName]
         ?: when (PredefinedFunctionNames.from(functionName)) {
-            PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY -> Protocol.READY_VALID
+            PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY,
+            PredefinedFunctionNames.SPLIT_FIELDS_EAGER, PredefinedFunctionNames.SPLIT_FIELDS_LAZY,
+            PredefinedFunctionNames.SPLIT_ELEMENTS_EAGER, PredefinedFunctionNames.SPLIT_ELEMENTS_LAZY -> Protocol.READY_VALID
             else -> Protocol.PURE
         }
 
@@ -333,10 +335,10 @@ class ProgramContext(program: ProgramNode) {
     private fun instantiationHoldsState(instantiation: InstantiationNode): Boolean {
         val name = instantiation.definitionIdentifier.value
         return when (PredefinedFunctionNames.from(name)) {
-            // map_stages, scan_stages, split and concat hold their stage trackers.
+            // map_stages, scan_stages, split_stages and join_stages hold their stage trackers.
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST,
             PredefinedFunctionNames.STANDING_SCAN, PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES,
-            PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT,
+            PredefinedFunctionNames.SPLIT_STAGES, PredefinedFunctionNames.JOIN_STAGES,
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
             PredefinedFunctionNames.TRIM_LAST, PredefinedFunctionNames.REGROUP -> true
             PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.MAP_CHANNELS -> instantiation.genericParameters
@@ -689,8 +691,8 @@ class ProgramContext(program: ProgramNode) {
                 }
                 return Module.Invocation(functionName, interfaces, listOf(DatatypeParameterValue(input), DatatypeParameterValue(output)) + instantiations)
             }
-            PredefinedFunctionNames.SPLIT, PredefinedFunctionNames.CONCAT -> {
-                // split(D) / concat(D): a seq, or a seq inside infinite (type-system.md §1, 3e design). Not inside a
+            PredefinedFunctionNames.SPLIT_STAGES, PredefinedFunctionNames.JOIN_STAGES -> {
+                // split_stages(D) / join_stages(D): a seq, or a seq inside infinite (type-system.md §1, 3e design). Not inside a
                 // stream, whose flags would have to be routed past every stage's channel.
                 fun invalidCall(reason: String): Nothing =
                     throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
@@ -782,35 +784,26 @@ class ProgramContext(program: ProgramNode) {
                 }
                 return Module.Invocation(functionName, interfaces, beats.map { DatatypeParameterValue(it) })
             }
-            PredefinedFunctionNames.ZIP -> {
-                // zip(A, B): two channels of the same lifecycle structure, beat k with beat k, as pair(A, B) beats.
+            PredefinedFunctionNames.SPLIT_FIELDS_EAGER, PredefinedFunctionNames.SPLIT_FIELDS_LAZY, PredefinedFunctionNames.JOIN_FIELDS,
+            PredefinedFunctionNames.SPLIT_ELEMENTS_EAGER, PredefinedFunctionNames.SPLIT_ELEMENTS_LAZY, PredefinedFunctionNames.JOIN_ELEMENTS -> {
+                // split_fields_*(D) / join_fields(D), split_elements_*(D) / join_elements(D): D the combined channel's
+                // datatype, its beats a record (or a vector), each part a channel of D's lifecycle over the part's beat
+                // (SplitJoinParts). Written with an interface, D is one beat of it. The count and D ride as fork's do.
                 fun invalidCall(reason: String): Nothing =
                     throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
-                val usage = "expected zip(A, B): the two channels' datatypes"
-                val (first, second) = when {
-                    interfaces.size == 2 && parameterValues.isEmpty() -> interfaces.mapIndexed { k, structure ->
-                        Datatype.Beat(structure, null, describeInterface(node.genericInterfaces[k].value, structure))
-                    }.let { it[0] to it[1] }
-                    interfaces.isEmpty() && parameterValues.size == 2 ->
-                        ((parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)) to
-                            ((parameterValues[1] as? DatatypeParameterValue)?.value ?: invalidCall(usage))
+                val fields = SplitJoinParts.byFields(PredefinedFunctionNames.from(functionName))!!
+                val shape = if (fields) "a record, like pair(A, B)" else "a vector, like word[4]"
+                val usage = "expected $functionName(D): the combined channel's datatype, its beats $shape"
+                val datatype = when {
+                    interfaces.size == 1 && parameterValues.isEmpty() ->
+                        Datatype.Beat(interfaces[0], null, describeInterface(node.genericInterfaces[0].value, interfaces[0]))
+                    interfaces.isEmpty() && parameterValues.size == 1 -> (parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
                     else -> invalidCall(usage)
                 }
-                fun sameShape(a: Datatype, b: Datatype): Boolean = when {
-                    a is Datatype.Beat && b is Datatype.Beat -> true
-                    a is Datatype.Stream && b is Datatype.Stream -> sameShape(a.inner, b.inner)
-                    a is Datatype.Infinite && b is Datatype.Infinite -> sameShape(a.inner, b.inner)
-                    a is Datatype.Repeat && b is Datatype.Repeat -> a.count == b.count && sameShape(a.inner, b.inner)
-                    else -> false
-                }
-                if (!sameShape(first, second)) {
-                    invalidCall("A and B must have the same lifecycle structure over their beats, but they are ${first.describe()} and ${second.describe()}")
-                }
-                val pairStructure = RecordInterfaceStructure(linkedMapOf("first" to first.base!!, "second" to second.base!!))
-                val output = first.withBeat(Datatype.Beat(pairStructure, null, "pair(${first.describe()}, ${second.describe()})"))
+                if (datatype.containsSeq || datatype.base == null) invalidCall("$usage, but it is ${datatype.describe()}")
+                val parts = SplitJoinParts.of(datatype, fields) ?: invalidCall("$usage, but its beats are not")
                 return Module.Invocation(
-                    functionName, listOf(pairStructure),
-                    listOf(DatatypeParameterValue(first), DatatypeParameterValue(second), DatatypeParameterValue(output)),
+                    functionName, listOf(datatype.base!!), listOf(IntegerParameterValue(parts.size.toBigInteger()), DatatypeParameterValue(datatype)),
                 )
             }
             PredefinedFunctionNames.DISCARD -> {

@@ -32,7 +32,7 @@ interface backend_table backend[16]
     i: ipv4_frame
         => o: ipv4_frame
 {
-    i => split(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
+    i => split_stages(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
     h0 => buffer(1) => declare h0_held: eth_ipv4_beat0;        // INVENTED (ISSUE 26)
 
     h0_held, h1, table => rewrite_headers()@ready_valid => declare r0: eth_ipv4_beat0, declare r1: ipv4_beat1;
@@ -42,7 +42,7 @@ interface backend_table backend[16]
      * `table` is lifted too, demanding one table per frame. It must stay un-lifted: `always`-clocked.
      */
 
-    r0, r1, body => concat() => o;                             // 3e concatenation, stage-aligned this time
+    r0, r1, body => join_stages() => o;                             // 3e concatenation, stage-aligned this time
     /*
      * Unlike md5.gapl's concat, this one is beat-aligned — every stage is a whole number of beats — so it is
      * the plain sequencer §6 (B) describes, no byte packing. Rate contract: one of each per frame => one frame.

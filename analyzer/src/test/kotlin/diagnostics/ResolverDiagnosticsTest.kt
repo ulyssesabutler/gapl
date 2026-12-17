@@ -18,13 +18,13 @@ class ResolverDiagnosticsTest {
     @Test
     fun `a definition named like a built-in is rejected as a clash, not a redeclaration`() {
         val topLevel = compileExpectingDiagnostics("""
-            function split() i: wire => o: wire { i => o; }
+            function split_stages() i: wire => o: wire { i => o; }
         """.trimIndent())
-        assertEquals("split", assertIs<ResolverDiagnosticKind.BuiltInNameClash>(topLevel.single().kind).name)
+        assertEquals("split_stages", assertIs<ResolverDiagnosticKind.BuiltInNameClash>(topLevel.single().kind).name)
 
-        // Locals too: resolution looks built-ins up first, so a node named `zip` could never be used.
+        // Locals too: resolution looks built-ins up first, so a node named `join_fields` could never be used.
         val local = compileExpectingDiagnostics("""
-            function f() i: wire => o: wire { i => declare zip: wire; zip => o; }
+            function f() i: wire => o: wire { i => declare join_fields: wire; join_fields => o; }
         """.trimIndent())
         assertIs<ResolverDiagnosticKind.BuiltInNameClash>(local.first().kind)
 

@@ -1,0 +1,45 @@
+interface two { a: byte; b: byte; }
+
+function inc() i: byte => o: byte {
+    i, literal(8, 1) => add(8) => o;
+}
+
+function flip() i: byte => o: byte {
+    i, literal(8, 255) => bitwise_xor(8) => o;
+}
+
+@ready_valid function incs() i: stream(byte) => o: stream(byte) {
+    i => buffer(stream(byte), 1) => map(stream(byte), byte, inc()) => o;
+}
+
+// The split / join family's side-by-side members (type-system.md, "variable port counts live only in a family of
+// splits and joins"), each split taken apart, its parts on paths of different latencies, and joined back: a record's
+// fields, eager over packets and lazy over single beats; a vector's elements, lazy over packets through
+// map_channels and eager over single beats. A lazy split's outputs are valid only when every branch is ready, and a
+// join's inputs ready only when every branch is valid, so branches rejoining from a lazy split each pass a buffer
+// (a combinational loop otherwise, as for fork_lazy).
+@ready_valid function test() f: stream(two), g: two, e: stream(byte[4]), h: byte[4]
+    => fo: stream(two), go: two, eo: stream(byte[4]), ho: byte[4]
+{
+    f => split_fields_eager(stream(two)) => declare fa: stream(byte), declare fb: stream(byte);
+    fa => map(stream(byte), byte, inc()) => declare fa2: stream(byte);
+    fb => buffer(stream(byte), 2) => map(stream(byte), byte, flip()) => declare fb2: stream(byte);
+    fa2, fb2 => join_fields(stream(two)) => fo;
+
+    g => split_fields_lazy(two) => declare ga: byte, declare gb: byte;
+    ga => buffer(byte, 1) => inc()@ready_valid => declare ga2: byte;
+    gb => buffer(byte, 3) => declare gb2: byte;
+    ga2, gb2 => join_fields(two) => go;
+
+    e => split_elements_lazy(stream(byte[4])) => declare el[4]: stream(byte);
+    el => map_channels(incs()) => declare el2[4]: stream(byte);
+    el2 => join_elements(stream(byte[4])) => eo;
+
+    h => split_elements_eager(byte[4]) => declare hl[4]: byte;
+    declare hm[4]: byte;
+    hl[0] => hm[0];
+    hl[1] => buffer(byte, 1) => hm[1];
+    hl[2] => buffer(byte, 2) => hm[2];
+    hl[3] => inc()@ready_valid => flip()@ready_valid => hm[3];
+    hm => join_elements(byte[4]) => ho;
+}

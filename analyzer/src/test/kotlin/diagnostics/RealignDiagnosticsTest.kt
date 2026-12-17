@@ -50,25 +50,25 @@ class RealignDiagnosticsTest {
             @ready_valid function f() i: stream(byte[4]) => o: stream(pair(byte[4], byte[4])) {
                 i => fork_eager(stream(byte[4]), 2) => declare a: stream(byte[4]), declare b: stream(byte[4]);
                 a => drop_front(byte[4], 5) => declare d: stream(byte[4]);
-                d, b => zip(stream(byte[4]), stream(byte[4])) => o;
+                d, b => join_fields(stream(pair(byte[4], byte[4]))) => o;
             }
         """.trimIndent())
     }
 
     @Test
-    fun `zip takes two streams from a function's own ports`() {
+    fun `join_fields takes two streams from a function's own ports`() {
         compiles("""
             @ready_valid function f() i: stream(byte[4]), j: stream(wire[8]) => o: stream(pair(byte[4], wire[8])) {
-                i, j => zip(stream(byte[4]), stream(wire[8])) => o;
+                i, j => join_fields(stream(pair(byte[4], wire[8]))) => o;
             }
         """.trimIndent())
     }
 
     @Test
-    fun `zip pairs any lifecycle structure, including single beats`() {
+    fun `join_fields pairs any lifecycle structure, including single beats`() {
         compiles("""
             @ready_valid function f() a: wire[4], b: byte => o: pair(wire[4], byte) {
-                a, b => zip(wire[4], byte) => o;
+                a, b => join_fields(pair(wire[4], byte)) => o;
             }
         """.trimIndent())
     }
@@ -165,10 +165,15 @@ class RealignDiagnosticsTest {
     }
 
     @Test
-    fun `zip's channels must have the same lifecycle structure`() {
-        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+    fun `join_fields' channels each have D's lifecycle`() {
+        singleError<BuilderDiagnosticKind.DatatypeMismatch>("""
             @ready_valid function f() a: stream(byte), b: infinite(byte) => o: stream(pair(byte, byte)) {
-                a, b => zip(stream(byte), infinite(byte)) => o;
+                a, b => join_fields(stream(pair(byte, byte))) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @ready_valid function f() a: stream(byte), b: stream(byte) => o: stream(byte[2]) {
+                a, b => join_fields(stream(byte[2])) => o;
             }
         """.trimIndent())
     }

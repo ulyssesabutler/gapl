@@ -36,11 +36,11 @@ function classify(n: integer) k: key_bits, rules: rule[n] => a: action {
  * ------------------------------------------------------------------------------------------------------ */
 
 @ready_valid function classify_frame(n: integer) rules: single(rule[n]), i: ipv4_frame => o: ipv4_frame {
-    i => split(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
+    i => split_stages(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
     h0 => buffer(1) => declare h0_held: eth_ipv4_beat0;        // ISSUE 26
     h0_held, h1, rules => decide(n)@ready_valid => declare r0: eth_ipv4_beat0, declare r1: ipv4_beat1,
                                                    declare verdict: action;
-    r0, r1, body => concat() => declare rebuilt: ipv4_frame;
+    r0, r1, body => join_stages() => declare rebuilt: ipv4_frame;
 
     rebuilt, verdict => keep_unless_dropped() => o;            // INVENTED: a lifecycle filter
     /*

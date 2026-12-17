@@ -55,7 +55,7 @@ function key_of() h0: eth_ipv4_beat0, h1: ipv4_beat1 => k: five_tuple {
  * the cost visible (goal 7); the first is what the analysis makes possible.
  */
 @ready_valid function parse_key_split() i: ipv4_frame => k: five_tuple {
-    i => split(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
+    i => split_stages(ipv4_frame) => declare h0: eth_ipv4_beat0, declare h1: ipv4_beat1, declare body: stream(payload_beat);
     body => discard();                                         // INVENTED: an explicit sink. ISSUE 27
     h0 => buffer(1) => declare h0_held: eth_ipv4_beat0;        // INVENTED: a one-beat FIFO (ISSUE 26)
     h0_held, h1 => key_of()@ready_valid => k;                  // the join, at an island (coercion B)

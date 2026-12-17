@@ -288,10 +288,14 @@ hand `scan_stages`' state between stages through `ChannelBufferFunction`s; a sta
 `map` to an island over its step; `scan`/`fold`/`fold_with_last`/`standing_scan` to an island plus an `AccumulatorFunction`
 (a handshake primitive, expanded by `HandshakeLowering`), whose second input port is the seed — a channel taken
 once per lifecycle, gated by the accumulator's `in_lifecycle` output (stage 3d.1) — and `scan` has a second
-output, `final`; `discard` to a pass-through sink whose `ready` is 1; `map_lifecycles` invokes its function as any
-call and then shifts that call's channel flags down a depth. The output-structure combinators (3e) are lowered the
-same way: `split` / `concat` are `lowerStages`' two halves with no calls, `to_stream` and `zip` are plain wiring
-around a handshake, and `buffer`, `take_front`, `drop_front`, `splice`, `trim_last` and `regroup` are each a
+output, `final`; `discard` to a pass-through sink whose `ready` is 1; `map_lifecycles` invokes its function (one
+input, one output) as any call and then shifts that call's channel flags down a depth. **The split / join family** is the
+only place a port count varies with a parameter (type-system.md, "variable port counts live only in a family of splits
+and joins"), D always the combined side, wrapping included: `fork_eager` / `fork_lazy`; `split_stages` / `join_stages`
+(`lowerSplitStages` / `lowerJoinStages`, `lowerStages`' two halves with no calls); `split_fields_*` / `split_elements_*`,
+lowered as forks whose branches each take one part's bits (`SplitJoinParts`; `split_elements` gives an array); and
+`join_fields` / `join_elements` (`lowerJoinParts`, an `IslandControlFunction` join; `join_elements` takes an array).
+The output-structure combinators (3e) are lowered the same way: `to_stream` is plain wiring around a handshake, and `buffer`, `take_front`, `drop_front`, `splice`, `trim_last` and `regroup` are each a
 handshake primitive (`ChannelBufferFunction`, `TakeFrontFunction`, …) expanded by `HandshakeLowering`. The lane-level
 ones work on any vector `T[w]`, finding each lane's bits with `ViewLayout.selectedBits`, and read no field: `keep`
 is the user's to realign alongside `data`. A `@valid` function that holds state gets an

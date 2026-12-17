@@ -47,7 +47,7 @@ function ks_seed() null => o: wire[32] { literal(32, 12345) => o; }
     // Recombine: the payload spliced back behind its headers, the beat rebuilt, the empty last beat trimmed.
     hd, cd => splice(stream(wire[256]), 336) => declare d: stream(wire[256]);
     hk, pk => splice(stream(boolean[32]), 42) => declare k: stream(boolean[32]);
-    d, k => zip(stream(wire[256]), stream(boolean[32])) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
+    d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
         => trim_last(stream(beat), no_bytes()) => o;
 }
 

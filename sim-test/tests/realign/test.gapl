@@ -13,7 +13,7 @@ function rebuild() p: pair(wire[256], boolean[32]) => b: beat {
     i => fork_eager(stream(beat), 2) => declare a: stream(beat), declare b: stream(beat);
     a => map(stream(beat), wire[256], data_of()) => drop_front(wire[256], BITS) => declare d: stream(wire[256]);
     b => map(stream(beat), boolean[32], keep_of()) => drop_front(boolean[32], BYTES) => declare k: stream(boolean[32]);
-    d, k => zip(stream(wire[256]), stream(boolean[32])) => map(stream(pair(wire[256], boolean[32])), beat, rebuild()) => o;
+    d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild()) => o;
 }
 
 // The same with take_front: the first 14 bytes, the rest of the frame dropped.
@@ -21,7 +21,7 @@ function rebuild() p: pair(wire[256], boolean[32]) => b: beat {
     i => fork_eager(stream(beat), 2) => declare a: stream(beat), declare b: stream(beat);
     a => map(stream(beat), wire[256], data_of()) => take_front(wire[256], BITS) => declare d: stream(wire[256]);
     b => map(stream(beat), boolean[32], keep_of()) => take_front(boolean[32], BYTES) => declare k: stream(boolean[32]);
-    d, k => zip(stream(wire[256]), stream(boolean[32])) => map(stream(pair(wire[256], boolean[32])), beat, rebuild()) => o;
+    d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild()) => o;
 }
 
 // Stage 3e.2 (type-system.md §1, 3e design): byte-level Ethernet decapsulation - the payload past byte 14 and the

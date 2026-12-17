@@ -17,7 +17,7 @@ function key_of() x: pair(hdr0, hdr1) => k: beat {
 }
 
 // Stage 3e.1 (type-system.md §1, 3e design): split, concat and buffer, under @ready_valid.
-// Each stage's channel keeps step with the packets: split(infinite(packet)) gives one never-ending lifecycle of each
+// Each stage's channel keeps step with the packets: split_stages(infinite(packet)) gives one never-ending lifecycle of each
 // stage, so per-item work on one is a map, and two are joined with zip.
 @ready_valid function test() i: infinite(packet), x: infinite(hdr0), y: infinite(hdr1), z: infinite(stream(beat))
     => o: infinite(packet), bodies: infinite(stream(beat)), keys: infinite(stream(beat)), w: infinite(packet)
@@ -25,24 +25,24 @@ function key_of() x: pair(hdr0, hdr1) => k: beat {
     i => fork_eager(infinite(packet), 3) => declare a: infinite(packet), declare b: infinite(packet), declare c: infinite(packet);
 
     // Decapsulation: the headers dropped, the bodies kept.
-    a => split(infinite(packet)) => declare a0: infinite(hdr0), declare a1: infinite(hdr1), declare a2: infinite(stream(beat));
+    a => split_stages(infinite(packet)) => declare a0: infinite(hdr0), declare a1: infinite(hdr1), declare a2: infinite(stream(beat));
     a0 => discard(infinite(hdr0));
     a1 => discard(infinite(hdr1));
     a2 => bodies;
 
     // A round trip: split, transform one stage, concatenate again.
-    b => split(infinite(packet)) => declare b0: infinite(hdr0), declare b1: infinite(hdr1), declare b2: infinite(stream(beat));
+    b => split_stages(infinite(packet)) => declare b0: infinite(hdr0), declare b1: infinite(hdr1), declare b2: infinite(stream(beat));
     b1 => map(infinite(hdr1), hdr1, swap()) => declare swapped: infinite(hdr1);
-    b0, swapped, b2 => concat(infinite(packet)) => o;
+    b0, swapped, b2 => join_stages(infinite(packet)) => o;
 
     // A join of two stages split apart: h0 waits in a buffer until h1 arrives.
-    c => split(infinite(packet)) => declare c0: infinite(hdr0), declare c1: infinite(hdr1), declare c2: infinite(stream(beat));
+    c => split_stages(infinite(packet)) => declare c0: infinite(hdr0), declare c1: infinite(hdr1), declare c2: infinite(stream(beat));
     c2 => discard(infinite(stream(beat)));
     c0 => buffer(infinite(hdr0), 1) => declare held: infinite(hdr0);
-    held, c1 => zip(infinite(hdr0), infinite(hdr1)) => declare both: infinite(pair(hdr0, hdr1));
+    held, c1 => join_fields(infinite(pair(hdr0, hdr1))) => declare both: infinite(pair(hdr0, hdr1));
     both => map(infinite(pair(hdr0, hdr1)), beat, key_of()) => declare key: infinite(beat);
     key => map_lifecycles(infinite(beat), to_stream(beat)) => keys;    // each key as a one-beat stream
 
     // Encapsulation from independent channels: concat takes a header, a header, then a body, in that order.
-    x, y, z => concat(infinite(packet)) => w;
+    x, y, z => join_stages(infinite(packet)) => w;
 }

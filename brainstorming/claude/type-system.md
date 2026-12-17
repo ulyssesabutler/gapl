@@ -1845,9 +1845,30 @@ they map over:
   the bundle (`zip` the headers, then F) moves the exception into the joiner rather than removing it, and a header
   and a body differ in shape, so it would need a new broadcasting joiner. A multi-input `map_lifecycles` as the one
   join would leave the `stream` outer question above to answer first.
-- *Not built.* The renames (about 12 `zip` lines and 25 `split` / `concat`, aspirational files included; `fork_`
+- *Built 2026-12-17*, all but the lifecycle pair (next): see "The split / join family built", below. *(Was: not
+  built.)* The renames (about 12 `zip` lines and 25 `split` / `concat`, aspirational files included; `fork_`
   is unchanged), the new splits and `join_elements`, `zip`'s reshaping into `join_fields(D)`, and `map_lifecycles`'
   one-output rule. `dispatch` / `collect` are to be built as `split_lifecycles` / `join_lifecycles`.
+
+**The split / join family built (2026-12-17)**, but for `split_lifecycles` / `join_lifecycles`. `split` / `concat` are
+`split_stages` / `join_stages`, unchanged but for their names. `zip(A, B)` is `join_fields(D)`: one input per field of
+D's record, each D's lifecycle over the field's beat, the same `IslandControlFunction` join, its wires laid as `zip`'s
+were (the `realign`, `encap` and `payload-xform` fixtures, sim-test and Verilator, are rewritten to it).
+`join_elements(D)` is the same over a vector's elements, taking an array. `split_fields_*` / `split_elements_*` are
+forks whose branches each take one part's bits, so eager is the identity island and lazy `LazyForkFunction`, and
+`split_elements` gives an array. `SplitJoinParts` finds a part's bits (`ViewLayout.selectedBits`; a vector of records
+lays its fields out field-major, so an element's bits are not contiguous) and names its datatype (an element of
+`byte[4]` is `byte`, a field of `pair(a, b)` reads `pair(a, b).first`). `map_lifecycles` rejects a function of more
+than one output. `make_pair`'s comment points at `join_fields`.
+
+- *A lazy split feeding a join* is a combinational loop - the split's outputs are valid only when every branch is
+  ready, the join's inputs ready only when every branch is valid - unless each branch passes a register (a `buffer`)
+  first, as for `fork_lazy`. The loop check reports it; the eager forms do not have it.
+- *Verified.* `SplitJoinDiagnosticsTest` (shapes, keep-step types, arrays never groups, records and vectors only,
+  `@ready_valid` only, the one-output lift) and `sim-test/tests/split-join` (all six members, random gaps and
+  back-pressure, packets and single beats, each part on a path of its own latency); a mutant reversing the elements on
+  both sides is caught. Simulation only for the new splits and `join_elements`: Verilator covers `join_fields`
+  through the rewritten `zip` fixtures, and the rest lower to the same fork wiring and join control.
 
 ---
 

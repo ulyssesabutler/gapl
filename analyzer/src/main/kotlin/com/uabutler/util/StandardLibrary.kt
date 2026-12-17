@@ -115,7 +115,7 @@ function ${StandardLibraryFunctions.UNPAIR.identifier}(
     i.first, i.second => operation => o;
 }
 
-// The single-item counterpart of zip: called as a @ready_valid island (`a, b => make_pair(T, U)@ready_valid`),
+// What join_fields(pair(T, U)) does for single beats: called as a @ready_valid island (`a, b => make_pair(T, U)@ready_valid`),
 // it waits for one item on each input and emits them as a pair. The join comes from the coercion; this is
 // just the wiring.
 function ${StandardLibraryFunctions.MAKE_PAIR.identifier}(T: interface, U: interface) a: T, b: U => o: pair(T, U) {

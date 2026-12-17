@@ -1339,11 +1339,11 @@ class NodeBuilder(
             PredefinedFunctionNames.DISCARD -> return lowerDiscard(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.MAP_STAGES -> return lowerStages(invocation, callSiteSpan, coercion, state = null)
             PredefinedFunctionNames.SCAN_STAGES -> return lowerStages(invocation, callSiteSpan, coercion, state = invocation.interfaces.single())
-            PredefinedFunctionNames.SPLIT -> return lowerSplit(invocation, callSiteSpan, coercion)
-            PredefinedFunctionNames.CONCAT -> return lowerConcat(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.SPLIT_STAGES -> return lowerSplitStages(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.JOIN_STAGES -> return lowerJoinStages(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TO_STREAM -> return lowerToStream(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.BUFFER -> return lowerBuffer(invocation, callSiteSpan, coercion)
-            PredefinedFunctionNames.ZIP -> return lowerZip(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.JOIN_FIELDS, PredefinedFunctionNames.JOIN_ELEMENTS -> return lowerJoinParts(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT -> return lowerFront(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.SPLICE -> return lowerSplice(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TRIM_LAST -> return lowerTrimLast(invocation, callSiteSpan, coercion)
@@ -1356,7 +1356,9 @@ class NodeBuilder(
             PredefinedFunctionNames.PROJECT -> lowerProject(invocation, callSiteSpan)
             PredefinedFunctionNames.OVERLAY -> lowerOverlay(invocation, callSiteSpan)
             PredefinedFunctionNames.ZEROS -> lowerZeros(invocation, callSiteSpan)
-            PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY -> lowerFork(invocation, callSiteSpan)
+            PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.FORK_LAZY,
+            PredefinedFunctionNames.SPLIT_FIELDS_EAGER, PredefinedFunctionNames.SPLIT_FIELDS_LAZY,
+            PredefinedFunctionNames.SPLIT_ELEMENTS_EAGER, PredefinedFunctionNames.SPLIT_ELEMENTS_LAZY -> lowerFork(invocation, callSiteSpan)
             else -> {
                 val node = createNodeFromFunctionInvocation(invocationName, invocation, callSiteSpan)
                 // A protocol'd callee's handshake ports are wired by wireValidChannels, never by the user.
@@ -1383,7 +1385,10 @@ class NodeBuilder(
         loweredCalls[invocationName] = lowered
         loweredCallInputs += lowered.inputs.map { it.parentNode }
         loweredCallOutputs += lowered.outputs.map { it.parentNode }
-        return IOGroups.fromWireVectorGroups(inputs = lowered.inputs, outputs = lowered.outputs)
+        val groups = IOGroups.fromWireVectorGroups(inputs = lowered.inputs, outputs = lowered.outputs)
+        // split_elements gives an array, o[n]; fork and split_fields give a group, one position per output.
+        val splitsElements = SplitJoinParts.byFields(PredefinedFunctionNames.from(invocation.gaplFunctionName)) == false
+        return if (splitsElements) groups.copy(outputShape = listOf(lowered.outputs.size)) else groups
     }
 
     /*
@@ -1406,9 +1411,9 @@ class NodeBuilder(
         when {
             isIsland -> channelIslands += ChannelIsland(inputs, outputs, callSiteSpan, calleeValids = handshake.takeIf { calleeProtocol == Protocol.VALID })
             calleeProtocol != protocol -> {} // an illegal call, already reported
-            PredefinedFunctionNames.from(calleeName) == PredefinedFunctionNames.FORK_EAGER ->
+            PredefinedFunctionNames.from(calleeName) in EAGER_FORKS ->
                 channelIslands += ChannelIsland(inputs, outputs, callSiteSpan, lastCount = forkDatatype(invocation)?.lastCount ?: 0)
-            PredefinedFunctionNames.from(calleeName) == PredefinedFunctionNames.FORK_LAZY ->
+            PredefinedFunctionNames.from(calleeName) in LAZY_FORKS ->
                 lazyForks += LazyFork(inputs.single(), outputs, callSiteSpan, lastCount = forkDatatype(invocation)?.lastCount ?: 0)
             else -> {
                 handshake[HandshakePorts.ENABLE]?.let { calleeEnable ->
@@ -1501,22 +1506,32 @@ class NodeBuilder(
 
     // fork_eager(T, n) / fork_lazy(T, n): n copies of the input. Only the wiring for now - the handshake
     // that distinguishes eager from lazy arrives with @ready_valid's lowering (stage 2c).
+    /*
+     * fork_*(D, n), and the splits that copy as a fork does - split_fields_*(D) and split_elements_*(D), each branch
+     * taking one part's bits (SplitJoinParts) rather than all of them. The handshake is the fork's: eager an identity
+     * island, lazy its own control (recordChannels).
+     */
     private fun lowerFork(invocation: Module.Invocation, callSiteSpan: SourceSpan): LoweredCall {
         val structure = invocation.interfaces[0]
         val branchCount = (invocation.parameters[0] as IntegerParameterValue).value.intValueExact()
         val source = conversionPassThrough(structure, callSiteSpan)
         val sourceWires = source.outputWireVectorGroups.single().wires()
+        val datatype = forkDatatype(invocation)
+        val parts = SplitJoinParts.byFields(PredefinedFunctionNames.from(invocation.gaplFunctionName))?.let { SplitJoinParts.of(datatype!!, it)!! }
 
-        val branches = List(branchCount) { conversionPassThrough(structure, callSiteSpan) }
-        branches.forEach { branch ->
-            branch.inputWireVectorGroups.single().wires().zip(sourceWires).forEach { (branchWire, sourceWire) ->
+        val branches = List(branchCount) { k -> conversionPassThrough(parts?.get(k)?.structure ?: structure, callSiteSpan) }
+        branches.forEachIndexed { k, branch ->
+            val taken = parts?.get(k)?.bits?.map { sourceWires[it] } ?: sourceWires
+            branch.inputWireVectorGroups.single().wires().zip(taken).forEach { (branchWire, sourceWire) ->
                 module.connect(branchWire, sourceWire)
             }
         }
 
-        forkDatatype(invocation)?.let { datatype ->
-            groupDatatypes[source.inputWireVectorGroups.single()] = datatype
-            branches.forEach { groupDatatypes[it.outputWireVectorGroups.single()] = datatype }
+        datatype?.let {
+            groupDatatypes[source.inputWireVectorGroups.single()] = it
+            branches.forEachIndexed { k, branch ->
+                groupDatatypes[branch.outputWireVectorGroups.single()] = parts?.get(k)?.let { part -> SplitJoinParts.datatype(it, part) } ?: it
+            }
         }
 
         return LoweredCall(source.inputWireVectorGroups, branches.flatMap { it.outputWireVectorGroups })
@@ -1593,6 +1608,11 @@ class NodeBuilder(
         val outputs = groups.outputs.map { it.sourceGroup as OutputWireVectorGroup }
         if (inputs.size != 1) {
             invalid("'${lifted.gaplFunctionName}' must take exactly one input channel, but takes ${inputs.size}")
+        }
+        // One output too (type-system.md, "variable port counts live only in a family of splits and joins"): every
+        // port count that varies stays in that family. A scan lifted keeps `o` and discards `final` inside a wrapper.
+        if (outputs.size != 1) {
+            invalid("'${lifted.gaplFunctionName}' must produce exactly one output channel, but produces ${outputs.size}")
         }
 
         fun datatypeOf(group: WireVectorGroup<*>) = groupDatatypes[group] ?: Datatype.Beat(group.gaplStructure, null, "a single beat")
@@ -1921,19 +1941,19 @@ class NodeBuilder(
         (ready ?: enable)?.let { andGate(valid, it, span) } ?: valid
 
     /*
-     * split(D): a seq into one channel per stage (type-system.md §1, 3e design) - map_stages' input side with no
+     * split_stages(D): a seq into one channel per stage (type-system.md §1, 3e design) - map_stages' input side with no
      * calls. A tracker routes each beat to its stage's channel, projected onto the stage's beat; under @ready_valid
      * the input takes the active channel's ready. D is a seq or infinite(seq), so the seq's own flags are at depth
-     * 0, and a stage's flags are the channel's from there down. Each output keeps step with the input: split(packet)
-     * gives one lifecycle of each stage per packet, split(infinite(packet)) one never-ending lifecycle of each stage
+     * 0, and a stage's flags are the channel's from there down. Each output keeps step with the input: split_stages(packet)
+     * gives one lifecycle of each stage per packet, split_stages(infinite(packet)) one never-ending lifecycle of each stage
      * (`infinite(hdr0)`, not `hdr0`, which would claim one hdr0 for the whole run). See type-system.md, "split and
      * concat keep step".
      */
-    private fun lowerSplit(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+    private fun lowerSplitStages(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
         fun invalid(reason: String): Nothing =
-            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("split", reason), callSiteSpan)
-        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - split needs a @valid or @ready_valid caller")
-        if (coercion != null) invalid("split takes its caller's protocol, so it is never marked with one")
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("split_stages", reason), callSiteSpan)
+        if (protocol == Protocol.PURE) invalid("'$functionName' is @pure - split_stages needs a @valid or @ready_valid caller")
+        if (coercion != null) invalid("split_stages takes its caller's protocol, so it is never marked with one")
 
         val input = (invocation.parameters[0] as DatatypeParameterValue).value
         val (seq, wrapping) = StageLayout.unwrap(input)!!
@@ -1966,22 +1986,22 @@ class NodeBuilder(
         val inReady = if (readyValid) orGate(readies, callSiteSpan) else null
         module.connect(inputBit(tracker, 0), trackerFire(inValid, inReady, callSiteSpan))
         inLasts.forEachIndexed { d, (_, last) -> module.connect(inputBit(tracker, 1 + d), last) }
-        channelSinks += ChannelSink(listOf(inputGroup), listOf(inValidSink), inReady, "the input of split", inLasts.map { listOf(it.first) })
+        channelSinks += ChannelSink(listOf(inputGroup), listOf(inValidSink), inReady, "the input of split_stages", inLasts.map { listOf(it.first) })
         return IOGroups.fromWireVectorGroups(inputs = listOf(inputGroup), outputs = outputs)
     }
 
     /*
-     * concat(D): one channel per stage into a seq (type-system.md §1, 3e design) - map_stages' output side with no
+     * join_stages(D): one channel per stage into a seq (type-system.md §1, 3e design) - map_stages' output side with no
      * calls. A tracker takes each stage's lifecycle from its channel in turn, laid onto the seq's base; the other
      * channels wait, which is a join, so @ready_valid only. Each input keeps step with the output, as for split:
-     * concat(infinite(packet)) takes `infinite(hdr0)` and so on.
+     * join_stages(infinite(packet)) takes `infinite(hdr0)` and so on.
      */
-    private fun lowerConcat(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+    private fun lowerJoinStages(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
         fun invalid(reason: String): Nothing =
-            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("concat", reason), callSiteSpan)
-        if (coercion != null) invalid("concat takes its caller's protocol, so it is never marked with one")
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("join_stages", reason), callSiteSpan)
+        if (coercion != null) invalid("join_stages takes its caller's protocol, so it is never marked with one")
         if (protocol != Protocol.READY_VALID) {
-            invalid("'$functionName' is $protocol - concat waits on each stage's channel in turn, a join, which needs @ready_valid")
+            invalid("'$functionName' is $protocol - join_stages waits on each stage's channel in turn, a join, which needs @ready_valid")
         }
 
         val output = (invocation.parameters[0] as DatatypeParameterValue).value
@@ -2006,7 +2026,7 @@ class NodeBuilder(
             val (validSink, valid) = bitRelay(callSiteSpan)
             val lasts = lastRelays(stage.lastCount, callSiteSpan)
             channelSinks += ChannelSink(
-                listOf(group), listOf(validSink), andGate(outReady, active[k], callSiteSpan), "stage '$stageName' of concat",
+                listOf(group), listOf(validSink), andGate(outReady, active[k], callSiteSpan), "stage '$stageName' of join_stages",
                 lasts.map { listOf(it.first) },
             )
             valids += andGate(valid, active[k], callSiteSpan)
@@ -2092,42 +2112,47 @@ class NodeBuilder(
     }
 
     /*
-     * zip(A, B): two channels joined beat by beat into pair(A, B) beats (type-system.md §1, 3e design) - an island
-     * over pure wiring, so @ready_valid only. The output's flags are A's; B's are taken and dropped, its beats being
-     * paired one for one (the rate contract |a| = |b|, unchecked).
+     * join_fields(D) / join_elements(D) (type-system.md, "variable port counts live only in a family of splits and
+     * joins"): one channel per part - a record's fields, or a vector's elements as an array i[n] - joined item by item
+     * into D, each part's bits laid where SplitJoinParts puts them. The parts' lifecycles must match beat for beat (a
+     * rate contract, unchecked); the output carries the first part's flags. A join, so @ready_valid only.
      */
-    private fun lowerZip(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+    private fun lowerJoinParts(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        val name = invocation.gaplFunctionName
         fun invalid(reason: String): Nothing =
-            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("zip", reason), callSiteSpan)
-        if (coercion != null) invalid("zip takes its caller's protocol, so it is never marked with one")
-        if (protocol != Protocol.READY_VALID) invalid("'$functionName' is $protocol - zip joins two channels, which needs @ready_valid")
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(name, reason), callSiteSpan)
+        if (coercion != null) invalid("$name takes its caller's protocol, so it is never marked with one")
+        if (protocol != Protocol.READY_VALID) invalid("'$functionName' is $protocol - $name joins channels, which needs @ready_valid")
 
-        val (first, second, output) = invocation.parameters.map { (it as DatatypeParameterValue).value }
-        val inFirst = conversionPassThrough(first.base!!, callSiteSpan)
-        val inSecond = conversionPassThrough(second.base!!, callSiteSpan)
-        val paired = conversionPassThrough(invocation.interfaces.single(), callSiteSpan)
-        loweredCallOutputs += paired
-        connectWires(paired.inputWires(), inFirst.outputWires() + inSecond.outputWires())
-        val inputs = listOf(inFirst, inSecond).map { it.inputWireVectorGroups.single() }
-        val outputGroup = paired.outputWireVectorGroups.single()
-        groupDatatypes[inputs[0]] = first
-        groupDatatypes[inputs[1]] = second
-        groupDatatypes[outputGroup] = output
+        val datatype = (invocation.parameters[1] as DatatypeParameterValue).value
+        val fields = SplitJoinParts.byFields(PredefinedFunctionNames.from(name))!!
+        val parts = SplitJoinParts.of(datatype, fields)!!
+        val passes = parts.map { conversionPassThrough(it.structure, callSiteSpan) }
+        val joined = conversionPassThrough(datatype.base!!, callSiteSpan)
+        loweredCallOutputs += joined
+        val joinedWires = joined.inputWires()
+        val inputs = parts.zip(passes).map { (part, pass) ->
+            connectWires(part.bits.map { joinedWires[it] }, pass.outputWires())
+            pass.inputWireVectorGroups.single().also { groupDatatypes[it] = SplitJoinParts.datatype(datatype, part) }
+        }
+        val outputGroup = joined.outputWireVectorGroups.single()
+        groupDatatypes[outputGroup] = datatype
 
-        val function = IslandControlFunction(2, 1, producedByCallee = false)
+        val function = IslandControlFunction(parts.size, 1, producedByCallee = false)
         val control = createHandshakeNode(function, callSiteSpan)
-        val flags = listOf(lastRelays(first.lastCount, callSiteSpan), lastRelays(second.lastCount, callSiteSpan))
+        val flags = inputs.map { lastRelays(datatype.lastCount, callSiteSpan) }
         inputs.forEachIndexed { k, group ->
             channelSinks += ChannelSink(
                 listOf(group), listOf(inputBit(control, function.inValid(k))), outputBit(control, function.inReady(k)),
-                "input ${k + 1} of zip", flags[k].map { listOf(it.first) },
+                "${if (fields) "field '${parts[k].name}'" else "element ${parts[k].name}"} of $name", flags[k].map { listOf(it.first) },
             )
         }
         channelSources[outputGroup] = ChannelSource(
             describe(outputGroup), callSiteSpan, outputBit(control, function.outValid(0)), inputBit(control, function.outReady(0)),
             flags[0].map { it.second },
         )
-        return IOGroups.fromWireVectorGroups(inputs = inputs, outputs = listOf(outputGroup))
+        val groups = IOGroups.fromWireVectorGroups(inputs = inputs, outputs = listOf(outputGroup))
+        return if (fields) groups else groups.copy(inputShape = listOf(inputs.size))
     }
 
     /*
@@ -2518,3 +2543,12 @@ class NodeBuilder(
     }
 
 }
+
+// The forks and the splits that copy as forks do (type-system.md, "variable port counts live only in a family of splits
+// and joins"): an eager one is the identity island, a lazy one has its own control.
+private val EAGER_FORKS = setOf(
+    PredefinedFunctionNames.FORK_EAGER, PredefinedFunctionNames.SPLIT_FIELDS_EAGER, PredefinedFunctionNames.SPLIT_ELEMENTS_EAGER,
+)
+private val LAZY_FORKS = setOf(
+    PredefinedFunctionNames.FORK_LAZY, PredefinedFunctionNames.SPLIT_FIELDS_LAZY, PredefinedFunctionNames.SPLIT_ELEMENTS_LAZY,
+)

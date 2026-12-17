@@ -49,13 +49,13 @@ class SplitConcatDiagnosticsTest {
         build("""
             $types
             @valid function f() i: infinite(packet) => h: infinite(hdr0), b: infinite(stream(beat)) {
-                i => split(infinite(packet)) => h, b;
+                i => split_stages(infinite(packet)) => h, b;
             }
         """.trimIndent(), "f")
         build("""
             $types
             @ready_valid function f() i: packet => h: hdr0, b: stream(beat) {
-                i => split(packet) => h, b;
+                i => split_stages(packet) => h, b;
             }
         """.trimIndent(), "f")
     }
@@ -66,7 +66,7 @@ class SplitConcatDiagnosticsTest {
             $types
             @ready_valid function f() h: infinite(hdr0), b: infinite(stream(beat)), k: beat => o: infinite(packet), s: stream(beat) {
                 h => buffer(infinite(hdr0), 3) => declare held: infinite(hdr0);
-                held, b => concat(infinite(packet)) => o;
+                held, b => join_stages(infinite(packet)) => o;
                 k => to_stream(beat) => s;
             }
         """.trimIndent(), "f")
@@ -81,14 +81,14 @@ class SplitConcatDiagnosticsTest {
         val split = singleError<BuilderDiagnosticKind.DatatypeMismatch>("""
             $types
             @ready_valid function f() i: infinite(packet) => h: hdr0, b: infinite(stream(beat)) {
-                i => split(infinite(packet)) => h, b;
+                i => split_stages(infinite(packet)) => h, b;
             }
         """.trimIndent())
         assertEquals("infinite(hdr0)", split.sourceDatatype)
         val concat = singleError<BuilderDiagnosticKind.DatatypeMismatch>("""
             $types
             @ready_valid function f() h: hdr0, b: infinite(stream(beat)) => o: infinite(packet) {
-                h, b => concat(infinite(packet)) => o;
+                h, b => join_stages(infinite(packet)) => o;
             }
         """.trimIndent())
         assertEquals("infinite(hdr0)", concat.targetDatatype)
@@ -109,13 +109,13 @@ class SplitConcatDiagnosticsTest {
         singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             @valid function f() i: stream(packet) => h: hdr0, b: stream(beat) {
-                i => split(stream(packet)) => h, b;
+                i => split_stages(stream(packet)) => h, b;
             }
         """.trimIndent())
         singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             @valid function f() i: stream(beat) => o: stream(beat) {
-                i => split(stream(beat)) => o;
+                i => split_stages(stream(beat)) => o;
             }
         """.trimIndent())
     }
@@ -131,7 +131,7 @@ class SplitConcatDiagnosticsTest {
         singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             @valid function f() i: infinite(packet) => h: hdr0, b: stream(beat) {
-                i => split(infinite(packet))@valid => h, b;
+                i => split_stages(infinite(packet))@valid => h, b;
             }
         """.trimIndent())
     }
