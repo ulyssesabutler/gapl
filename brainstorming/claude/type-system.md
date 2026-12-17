@@ -1483,6 +1483,33 @@ netlist port (as 3c.3's), so `simengine` needs nothing new. Findings:
   search on 168-stage pipelines). `simengine` is 50-130× slower on the retimed netlists (13-102 minutes an app), so
   this check is not a regular test.
 
+**2d remeasured with the new delay model (2026-12-17).** The same nine apps, `--retime netfpga/delay.yaml` at 10 ns,
+the model now remeasured on the SUME and calibrated against Vivado (timing-optimizations.md, "the delay model,
+remeasured"; margin 1.35). Same harness as above: `simengine`, retimed against unretimed, on each app's
+`test.properties` packets plus a random one, with random input gaps and output back-pressure.
+
+| app | kind | latency / II at 10 ns (old model) | register bits, unretimed → retimed (old model) |
+|---|---|---|---|
+| layer2-md5 | feed-forward | latency 27 (168) | 0 → 40,054 (255,664) |
+| layer2-aes | feed-forward | latency 2 (28) | 0 → 6,340 (83,384) |
+| layer2-crc32 | feed-forward | latency 13 (144) | 0 → 6,295 (67,607) |
+| layer2-aes-ctr | loop (scan) | II 3 (30) | 132 → 7,505 (101,202) |
+| layer2-regex | loop | II 2 (52) | 7 → 100 (8,749) |
+| layer2-bloom-filter / -cms | loop (scan) | II 28 (165) | 259 → 115,144 / 142,241 (732,213 / 907,904) |
+| layer2-md5-stream-simple | loop (fold) | II 28 (169) | 450 → 84,160 (534,299) |
+| layer2-md5-stream | loop (fold_with_last) | II 28 (169) | 738 → 201,251 (not simulated) |
+
+- *Behaviour holds* for all nine, `layer2-md5-stream` included this time (17 minutes, against hours before: far
+  fewer registers to simulate).
+- *Everything is 5-25× smaller*, as the old model's over-count predicted. Loops still gain no throughput: MD5-stream
+  is 28 cycles × 10 ns = 280 ns per beat against 213 ns at its unretimed board clock - retiming buys the system clock
+  domain, not throughput, which still needs `map_channels`.
+- *At 5 ns* every app but `layer2-bloom-filter` compiles (`aes-ctr` II 6, `md5` latency 64, `md5-stream` II 65,
+  `cms` II 63); bloom-filter's 256-output demux alone needs 4.0 × 1.35 + 0.56 ≈ 6 ns, and one operator cannot be split.
+- *Still pessimistic where logic is linear*: CRC32's 13 stages and the bloom / CMS hashes' 28 sum XOR chains that
+  Vivado collapses (todo.md, "Collapse linear (XOR) logic before retiming"). Model numbers only - no Vivado runs of
+  these apps yet, and the margin rests on AES alone.
+
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the
 cycles between items an implementation can accept.
