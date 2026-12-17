@@ -64,6 +64,9 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     SPLIT_ELEMENTS_EAGER("split_elements_eager"),
     SPLIT_ELEMENTS_LAZY("split_elements_lazy"),
     JOIN_ELEMENTS("join_elements"),
+    // Lifecycles handed to c lanes in turn and taken back in the same order (step 4's fifth part).
+    SPLIT_LIFECYCLES("split_lifecycles"),
+    JOIN_LIFECYCLES("join_lifecycles"),
 
     // Output structure (type-system.md §1, 3e design): a single as a one-beat stream, and an n-item FIFO.
     TO_STREAM("to_stream"),

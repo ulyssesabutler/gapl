@@ -1,0 +1,140 @@
+#include "Vtest.h"
+#include <verilated.h>
+#include <cstdint>
+#include <iostream>
+#include <random>
+#include <string>
+#include <vector>
+
+// split_lifecycles / join_lifecycles (see test.gapl): one harness for the unretimed and the retimed design, so it is
+// latency-insensitive. Every input's beats are fixed up front and offered with random gaps, each held until taken;
+// every output raises ready at random. Each output must carry exactly what a software model computes - each packet's
+// running mix, or each beat plus one - in input order, `last` included, and hold an offered item until it is taken,
+// so a lifecycle split across lanes, taken back from the wrong lane or out of turn, shows up as a wrong item.
+
+static vluint64_t sim_time = 0;
+double sc_time_stamp() { return sim_time; }
+
+static void tick(Vtest* top) {
+    top->clock = 0;
+    top->eval();
+    ++sim_time;
+
+    top->clock = 1;
+    top->eval();
+    ++sim_time;
+}
+
+typedef uint8_t w8;
+struct Beat { w8 data; bool last; };
+
+static w8 mix(w8 b, w8 a) { w8 t = b + a; w8 u = t + b; return u ^ a; }
+
+// One input: its data, `last` (null for none) and valid ports, and the ready it reads back.
+struct In { CData* data; CData* last; CData* valid; CData* ready; std::vector<Beat> items; size_t sent = 0; bool have = false; };
+// One output: data, valid, ready, and `last` (null for none); what it must carry.
+struct Out {
+    std::string name; CData* data; CData* valid; CData* ready; CData* last; std::vector<Beat> want;
+    size_t got = 0; bool held = false; w8 heldData = 0; bool r = false;
+};
+
+// Each packet's running mix, from zero.
+static std::vector<Beat> running(const std::vector<Beat>& beats) {
+    std::vector<Beat> out;
+    w8 state = 0;
+    for (const Beat& b : beats) {
+        state = mix(b.data, state);
+        out.push_back({state, b.last});
+        if (b.last) state = 0;
+    }
+    return out;
+}
+
+int main(int argc, char** argv) {
+    Verilated::commandArgs(argc, argv);
+    Vtest* top = new Vtest();
+
+    std::mt19937 rng(717171);
+    std::uniform_int_distribution<int> byte(0, 255), length(1, 6);
+    std::bernoulli_distribution offer(0.7), ready(0.6);
+    const int items = 300;
+
+    std::vector<In> ins = {
+        {&top->i, &top->i__024__024last, &top->i__024__024valid, &top->i__024__024ready},
+        {&top->s, &top->s__024__024last, &top->s__024__024valid, &top->s__024__024ready},
+        {&top->j, nullptr, &top->j__024__024valid, &top->j__024__024ready},
+    };
+    std::vector<Out> outs = {
+        {"o", &top->o, &top->o__024__024valid, &top->o__024__024ready, &top->o__024__024last},
+        {"so", &top->so, &top->so__024__024valid, &top->so__024__024ready, &top->so__024__024last},
+        {"k", &top->k, &top->k__024__024valid, &top->k__024__024ready, nullptr},
+    };
+
+    // Inputs, fixed up front - packets of one to six beats on i and s, single beats on j - and what each output carries.
+    for (int k = 0; k < 2; ++k) {
+        int left = 0;
+        for (int n = 0; n < items; ++n) {
+            if (left == 0) left = length(rng);
+            --left;
+            ins[k].items.push_back({static_cast<w8>(byte(rng)), left == 0 || n == items - 1});
+        }
+    }
+    for (int n = 0; n < items; ++n) ins[2].items.push_back({static_cast<w8>(byte(rng)), false});
+    outs[0].want = running(ins[0].items);
+    outs[1].want = running(ins[1].items);
+    for (const Beat& b : ins[2].items) outs[2].want.push_back({static_cast<w8>(b.data + 1), false});
+
+    top->reset = 1;
+    top->enable = 1;
+    for (In& in : ins) *in.valid = 0;
+    for (Out& out : outs) *out.ready = 0;
+    tick(top);
+    top->reset = 0;
+
+    bool all_ok = true;
+    auto fail = [&](int t, const std::string& what) {
+        if (all_ok) std::cerr << "FAIL cycle " << t << ": " << what << std::endl;
+        all_ok = false;
+    };
+    auto done = [&]() { for (Out& out : outs) if (out.got != out.want.size()) return false; return true; };
+
+    for (int t = 0; t < 50000 && !done(); ++t) {
+        for (In& in : ins) {
+            if (!in.have && in.sent < in.items.size() && offer(rng)) in.have = true;
+            const Beat& b = in.items[in.sent < in.items.size() ? in.sent : 0];
+            *in.data = b.data; *in.valid = in.have;
+            if (in.last) *in.last = b.last;
+        }
+        for (Out& out : outs) { out.r = ready(rng); *out.ready = out.r; }
+        top->eval();
+
+        for (Out& out : outs)
+            if (out.held && !(*out.valid && *out.data == out.heldData)) fail(t, out.name + " dropped or changed an item before it was taken");
+        for (In& in : ins)
+            if (in.have && *in.ready) { in.have = false; ++in.sent; }
+        for (Out& out : outs) {
+            if (*out.valid && out.r) {
+                if (out.got >= out.want.size()) fail(t, out.name + " produced more items than it should");
+                else {
+                    const Beat& w = out.want[out.got];
+                    if (*out.data != w.data || (out.last && bool(*out.last) != w.last))
+                        fail(t, out.name + "[" + std::to_string(out.got) + "]=" + std::to_string(*out.data) + " expected " + std::to_string(w.data));
+                    ++out.got;
+                }
+            }
+            out.held = *out.valid && !out.r;
+            out.heldData = *out.data;
+        }
+        tick(top);
+    }
+
+    for (Out& out : outs)
+        if (out.got != out.want.size()) {
+            std::cerr << "FAIL: " << out.name << " received " << out.got << "/" << out.want.size() << std::endl;
+            all_ok = false;
+        }
+
+    top->final();
+    delete top;
+    return all_ok ? 0 : 1;
+}

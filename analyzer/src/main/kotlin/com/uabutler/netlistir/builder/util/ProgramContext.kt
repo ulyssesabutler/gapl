@@ -335,10 +335,12 @@ class ProgramContext(program: ProgramNode) {
     private fun instantiationHoldsState(instantiation: InstantiationNode): Boolean {
         val name = instantiation.definitionIdentifier.value
         return when (PredefinedFunctionNames.from(name)) {
-            // map_stages, scan_stages, split_stages and join_stages hold their stage trackers.
+            // map_stages, scan_stages, split_stages and join_stages hold their stage trackers, and the lifecycle pair its
+            // lane tracker.
             PredefinedFunctionNames.SCAN, PredefinedFunctionNames.FOLD, PredefinedFunctionNames.FOLD_WITH_LAST,
             PredefinedFunctionNames.STANDING_SCAN, PredefinedFunctionNames.MAP_STAGES, PredefinedFunctionNames.SCAN_STAGES,
             PredefinedFunctionNames.SPLIT_STAGES, PredefinedFunctionNames.JOIN_STAGES,
+            PredefinedFunctionNames.SPLIT_LIFECYCLES, PredefinedFunctionNames.JOIN_LIFECYCLES,
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
             PredefinedFunctionNames.TRIM_LAST, PredefinedFunctionNames.REGROUP -> true
             PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.MAP_CHANNELS -> instantiation.genericParameters
@@ -783,6 +785,25 @@ class ProgramContext(program: ProgramNode) {
                     Datatype.Stream(Datatype.Beat(structure, null, describeInterface(node.genericInterfaces[k].value, structure)))
                 }
                 return Module.Invocation(functionName, interfaces, beats.map { DatatypeParameterValue(it) })
+            }
+            PredefinedFunctionNames.SPLIT_LIFECYCLES, PredefinedFunctionNames.JOIN_LIFECYCLES -> {
+                // split_lifecycles(D, c) / join_lifecycles(D): D's lifecycles - the level under `infinite`, or D's own -
+                // handed to c lanes of D in turn and taken back in the same order (type-system.md, "`dispatch` and
+                // `collect`"). join_lifecycles reads c from the array wired into it, as map_channels does.
+                fun invalidCall(reason: String): Nothing =
+                    throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
+                val splits = PredefinedFunctionNames.from(functionName) == PredefinedFunctionNames.SPLIT_LIFECYCLES
+                val usage = if (splits) "expected split_lifecycles(D, c): the channel's datatype and how many lanes"
+                    else "expected join_lifecycles(D): the lanes' datatype"
+                if (interfaces.isNotEmpty() || parameterValues.size != (if (splits) 2 else 1)) invalidCall(usage)
+                val datatype = (parameterValues[0] as? DatatypeParameterValue)?.value ?: invalidCall(usage)
+                if (LaneLifecycles.streams(datatype) == null) {
+                    invalidCall("D's lifecycles must be single beats or streams (inside infinite or not), but D is ${datatype.describe()}")
+                }
+                if (!splits) return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(datatype)))
+                val lanes = (parameterValues[1] as? IntegerParameterValue)?.value ?: invalidCall(usage)
+                if (lanes < BigInteger.ONE) invalidCall("c must be at least 1")
+                return Module.Invocation(functionName, emptyList(), listOf(DatatypeParameterValue(datatype), IntegerParameterValue(lanes)))
             }
             PredefinedFunctionNames.SPLIT_FIELDS_EAGER, PredefinedFunctionNames.SPLIT_FIELDS_LAZY, PredefinedFunctionNames.JOIN_FIELDS,
             PredefinedFunctionNames.SPLIT_ELEMENTS_EAGER, PredefinedFunctionNames.SPLIT_ELEMENTS_LAZY, PredefinedFunctionNames.JOIN_ELEMENTS -> {

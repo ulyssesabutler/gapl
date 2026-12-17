@@ -1344,6 +1344,8 @@ class NodeBuilder(
             PredefinedFunctionNames.TO_STREAM -> return lowerToStream(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.BUFFER -> return lowerBuffer(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.JOIN_FIELDS, PredefinedFunctionNames.JOIN_ELEMENTS -> return lowerJoinParts(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.SPLIT_LIFECYCLES -> return lowerSplitLifecycles(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.JOIN_LIFECYCLES -> return lowerJoinLifecycles(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT -> return lowerFront(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.SPLICE -> return lowerSplice(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TRIM_LAST -> return lowerTrimLast(invocation, callSiteSpan, coercion)
@@ -2109,6 +2111,107 @@ class NodeBuilder(
         channelSinks += ChannelSink(listOf(input), listOf(validSink), outputBit(buffers.first(), 0), "the input of buffer", lasts.map { listOf(it.first) })
         channelSources[output] = ChannelSource(describe(output), callSiteSpan, outValid, readySink, outItem.drop(inPass.outputWires().size))
         return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = listOf(output))
+    }
+
+    /*
+     * split_lifecycles(D, c) (type-system.md, "`dispatch` and `collect`"): D's lifecycles handed to c lanes of D in turn,
+     * each whole to one lane - a tracker over c stages, moving on as a lifecycle's end is taken (LaneLifecycles). Every
+     * lane sees the input's data and flags; only the current lane's valid is set, and the input takes its ready, so a
+     * lane not ready holds the rest. @ready_valid only, as decided: join_lifecycles needs it, and the pair go together.
+     */
+    private fun lowerSplitLifecycles(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("split_lifecycles", reason), callSiteSpan)
+        if (coercion != null) invalid("split_lifecycles takes its caller's protocol, so it is never marked with one")
+        if (protocol != Protocol.READY_VALID) invalid("'$functionName' is $protocol - split_lifecycles holds a lifecycle until its lane takes it, which needs @ready_valid")
+
+        val datatype = (invocation.parameters[0] as DatatypeParameterValue).value
+        val lanes = (invocation.parameters[1] as IntegerParameterValue).value.intValueExact()
+        val streams = LaneLifecycles.streams(datatype)!!
+
+        val inBase = conversionPassThrough(datatype.base!!, callSiteSpan)
+        val inputGroup = inBase.inputWireVectorGroups.single()
+        groupDatatypes[inputGroup] = datatype
+        val (inValidSink, inValid) = bitRelay(callSiteSpan)
+        val inLasts = lastRelays(datatype.lastCount, callSiteSpan)
+        val tracker = createHandshakeNode(StageTrackerFunction(List(lanes) { streams }, 0, datatype.lastCount), callSiteSpan)
+
+        val readies = mutableListOf<OutputWire>()
+        val outputs = (0 until lanes).map { k ->
+            val out = conversionPassThrough(datatype.base!!, callSiteSpan)
+            loweredCallOutputs += out
+            connectWires(out.inputWires(), inBase.outputWires())
+            val group = out.outputWireVectorGroups.single()
+            groupDatatypes[group] = datatype
+            val (readySink, ready) = bitRelay(callSiteSpan)
+            readies += andGate(ready, outputBit(tracker, k), callSiteSpan)
+            channelSources[group] = ChannelSource(
+                describe(group), callSiteSpan, andGate(inValid, outputBit(tracker, k), callSiteSpan), readySink, inLasts.map { it.second },
+            )
+            group
+        }
+
+        val inReady = orGate(readies, callSiteSpan)
+        module.connect(inputBit(tracker, 0), trackerFire(inValid, inReady, callSiteSpan))
+        inLasts.forEachIndexed { d, (_, last) -> module.connect(inputBit(tracker, 1 + d), last) }
+        channelSinks += ChannelSink(listOf(inputGroup), listOf(inValidSink), inReady, "the input of split_lifecycles", inLasts.map { listOf(it.first) })
+        return IOGroups.fromWireVectorGroups(inputs = listOf(inputGroup), outputs = outputs).copy(outputShape = listOf(lanes))
+    }
+
+    /*
+     * join_lifecycles(D) (type-system.md, "`dispatch` and `collect`"): an array of c lanes of D taken back in turn, a
+     * whole lifecycle from each - the same tracker over c stages, on the output side; every other lane waits with its
+     * ready low, so @ready_valid only. In the order split_lifecycles handed them out, provided each lane gives exactly
+     * one lifecycle per lifecycle it took (assumed, not checked: todo.md). c comes from the array wired into it.
+     */
+    private fun lowerJoinLifecycles(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        fun invalid(reason: String): Nothing =
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("join_lifecycles", reason), callSiteSpan)
+        if (coercion != null) invalid("join_lifecycles takes its caller's protocol, so it is never marked with one")
+        if (protocol != Protocol.READY_VALID) invalid("'$functionName' is $protocol - join_lifecycles waits on each lane in turn, a join, which needs @ready_valid")
+        val lanes = upstreamShape?.singleOrNull()
+            ?: invalid("it takes its lane count from the array wired into it - write `x => join_lifecycles(D)`, with x one channel array")
+
+        val datatype = (invocation.parameters[0] as DatatypeParameterValue).value
+        val streams = LaneLifecycles.streams(datatype)!!
+        val outBase = conversionPassThrough(datatype.base!!, callSiteSpan)
+        val outputGroup = outBase.outputWireVectorGroups.single()
+        groupDatatypes[outputGroup] = datatype
+        loweredCallOutputs += outBase
+        val (outReadySink, outReady) = bitRelay(callSiteSpan)
+        val tracker = createHandshakeNode(StageTrackerFunction(List(lanes) { streams }, 0, datatype.lastCount), callSiteSpan)
+        val active = (0 until lanes).map { outputBit(tracker, it) }
+
+        val valids = mutableListOf<OutputWire>()
+        val data = mutableListOf<List<OutputWire>>()
+        val flags = mutableListOf<List<OutputWire>>()
+        val inputs = (0 until lanes).map { k ->
+            val laneIn = conversionPassThrough(datatype.base!!, callSiteSpan)
+            val group = laneIn.inputWireVectorGroups.single()
+            groupDatatypes[group] = datatype
+            val (validSink, valid) = bitRelay(callSiteSpan)
+            val lasts = lastRelays(datatype.lastCount, callSiteSpan)
+            channelSinks += ChannelSink(
+                listOf(group), listOf(validSink), andGate(outReady, active[k], callSiteSpan), "lane $k of join_lifecycles",
+                lasts.map { listOf(it.first) },
+            )
+            valids += andGate(valid, active[k], callSiteSpan)
+            data += laneIn.outputWires().map { it as OutputWire }
+            flags += lasts.map { it.second }
+            group
+        }
+
+        val width = data.first().size
+        val selected = data.indices.map { k -> bitwise(BitwiseAndFunction(width), data[k], List(width) { active[k] }, callSiteSpan) }
+        connectWires(outBase.inputWires(), selected.reduce { a, b -> bitwise(BitwiseOrFunction(width), a, b, callSiteSpan) })
+        val outValid = orGate(valids, callSiteSpan)
+        val outLasts = (0 until datatype.lastCount).map { d ->
+            orGate(flags.indices.map { k -> andGate(flags[k][d], active[k], callSiteSpan) }, callSiteSpan)
+        }
+        module.connect(inputBit(tracker, 0), trackerFire(outValid, outReady, callSiteSpan))
+        outLasts.forEachIndexed { d, last -> module.connect(inputBit(tracker, 1 + d), last) }
+        channelSources[outputGroup] = ChannelSource(describe(outputGroup), callSiteSpan, outValid, outReadySink, outLasts)
+        return IOGroups.fromWireVectorGroups(inputs = inputs, outputs = listOf(outputGroup)).copy(inputShape = listOf(lanes))
     }
 
     /*

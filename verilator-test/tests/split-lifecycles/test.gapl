@@ -1,0 +1,52 @@
+function zero() null => o: wire[8] {
+    literal(8, 0) => o;
+}
+
+function mix() b: wire[8], a: wire[8] => o: wire[8] {
+    b, a => add(8) => declare t: wire[8];
+    t, b => add(8) => declare u: wire[8];
+    u, a => bitwise_xor(8) => o;
+}
+
+// A packet's running mix: each beat out is the mix of every beat so far.
+function mix_step() b: last(wire[8]), s: wire[8] => o: wire[8], t: wire[8] {
+    b.value, s => mix() => declare m: wire[8];
+    m => o;
+    m => t;
+}
+
+function inc() i: wire[8] => o: wire[8] {
+    i, literal(8, 1) => add(8) => o;
+}
+
+// One packet's chained work: a scan, so each lane keeps its own state.
+@ready_valid function running() i: stream(wire[8]) => o: stream(wire[8]) {
+    i, zero()@ready_valid => scan(wire[8], wire[8], wire[8], mix_step()) => o, discard(wire[8]);
+}
+
+// A lane over the whole run, as split_lifecycles gives it: a buffer of a few beats, then every packet's scan.
+@ready_valid function lane() i: infinite(stream(wire[8])) => o: infinite(stream(wire[8])) {
+    i => buffer(infinite(stream(wire[8])), 4) => map_lifecycles(infinite(stream(wire[8])), running()) => o;
+}
+
+// split_lifecycles / join_lifecycles (type-system.md, "`dispatch` and `collect`"): lifecycles handed to lanes in turn
+// and taken back in order. The packets of a never-ending run over three lanes, each lane the whole-run function; a
+// top-level stream's own lifecycles over two lanes, each lane the per-packet function; and single beats over two lanes
+// of different latencies.
+@ready_valid function test() i: infinite(stream(wire[8])), s: stream(wire[8]), j: infinite(wire[8])
+    => o: infinite(stream(wire[8])), so: stream(wire[8]), k: infinite(wire[8])
+{
+    i => split_lifecycles(infinite(stream(wire[8])), 3) => declare l[3]: infinite(stream(wire[8]));
+    l => map_channels(lane()) => declare r[3]: infinite(stream(wire[8]));
+    r => join_lifecycles(infinite(stream(wire[8]))) => o;
+
+    s => split_lifecycles(stream(wire[8]), 2) => declare sl[2]: stream(wire[8]);
+    sl => map_channels(running()) => declare sr[2]: stream(wire[8]);
+    sr => join_lifecycles(stream(wire[8])) => so;
+
+    j => split_lifecycles(infinite(wire[8]), 2) => declare m[2]: infinite(wire[8]);
+    declare n[2]: infinite(wire[8]);
+    m[0] => map(infinite(wire[8]), wire[8], inc()) => n[0];
+    m[1] => buffer(infinite(wire[8]), 3) => map(infinite(wire[8]), wire[8], inc()) => n[1];
+    n => join_lifecycles(infinite(wire[8])) => k;
+}

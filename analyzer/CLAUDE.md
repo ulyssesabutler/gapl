@@ -294,7 +294,9 @@ only place a port count varies with a parameter (type-system.md, "variable port 
 and joins"), D always the combined side, wrapping included: `fork_eager` / `fork_lazy`; `split_stages` / `join_stages`
 (`lowerSplitStages` / `lowerJoinStages`, `lowerStages`' two halves with no calls); `split_fields_*` / `split_elements_*`,
 lowered as forks whose branches each take one part's bits (`SplitJoinParts`; `split_elements` gives an array); and
-`join_fields` / `join_elements` (`lowerJoinParts`, an `IslandControlFunction` join; `join_elements` takes an array).
+`join_fields` / `join_elements` (`lowerJoinParts`, an `IslandControlFunction` join; `join_elements` takes an array);
+and `split_lifecycles` / `join_lifecycles` (lifecycles to c lanes of D in turn and back, a `StageTrackerFunction` over c
+stages per `LaneLifecycles`; `split_lifecycles` gives an array, `join_lifecycles` takes one, reading c from it).
 The output-structure combinators (3e) are lowered the same way: `to_stream` is plain wiring around a handshake, and `buffer`, `take_front`, `drop_front`, `splice`, `trim_last` and `regroup` are each a
 handshake primitive (`ChannelBufferFunction`, `TakeFrontFunction`, …) expanded by `HandshakeLowering`. The lane-level
 ones work on any vector `T[w]`, finding each lane's bits with `ViewLayout.selectedBits`, and read no field: `keep`

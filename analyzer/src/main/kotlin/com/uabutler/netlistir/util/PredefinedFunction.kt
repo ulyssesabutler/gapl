@@ -118,6 +118,7 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER,
                 PredefinedFunctionNames.SPLIT_FIELDS_EAGER, PredefinedFunctionNames.SPLIT_FIELDS_LAZY, PredefinedFunctionNames.JOIN_FIELDS,
                 PredefinedFunctionNames.SPLIT_ELEMENTS_EAGER, PredefinedFunctionNames.SPLIT_ELEMENTS_LAZY, PredefinedFunctionNames.JOIN_ELEMENTS,
+                PredefinedFunctionNames.SPLIT_LIFECYCLES, PredefinedFunctionNames.JOIN_LIFECYCLES,
                 PredefinedFunctionNames.TAKE_FRONT, PredefinedFunctionNames.DROP_FRONT, PredefinedFunctionNames.SPLICE,
                 PredefinedFunctionNames.TRIM_LAST, PredefinedFunctionNames.REGROUP ->
                     throw IllegalStateException(

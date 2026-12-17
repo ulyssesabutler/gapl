@@ -137,6 +137,61 @@ class SplitJoinDiagnosticsTest {
     }
 
     @Test
+    fun `split_lifecycles gives c lanes of the input's datatype, and join_lifecycles takes them back`() {
+        compiles("""
+            @ready_valid function f() i: infinite(stream(wire[8])) => o: infinite(stream(wire[8])) {
+                i => split_lifecycles(infinite(stream(wire[8])), 3) => declare l[3]: infinite(stream(wire[8]));
+                l => join_lifecycles(infinite(stream(wire[8]))) => o;
+            }
+            @ready_valid function g() i: stream(wire[8]) => o[2]: stream(wire[8]) {
+                i => split_lifecycles(stream(wire[8]), 2) => o;
+            }
+            @ready_valid function h() i[4]: infinite(wire[8]) => o: infinite(wire[8]) {
+                i => join_lifecycles(infinite(wire[8])) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
+    fun `a lane is the whole run, not one lifecycle of it`() {
+        val mismatch = singleError<BuilderDiagnosticKind.DatatypeMismatch>("""
+            @ready_valid function f() i: infinite(stream(wire[8])) => o[2]: stream(wire[8]) {
+                i => split_lifecycles(infinite(stream(wire[8])), 2) => o;
+            }
+        """.trimIndent())
+        assertEquals("infinite(stream(wire[8]))", mismatch.sourceDatatype)
+    }
+
+    @Test
+    fun `the lifecycle pair takes arrays, needs @ready_valid, and hands out beats or streams`() {
+        singleError<BuilderDiagnosticKind.ArrayShapeMismatch>("""
+            @ready_valid function f() i: infinite(wire[8]) => a: infinite(wire[8]), b: infinite(wire[8]) {
+                i => split_lifecycles(infinite(wire[8]), 2) => a, b;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @ready_valid function f() a: infinite(wire[8]), b: infinite(wire[8]) => o: infinite(wire[8]) {
+                a, b => join_lifecycles(infinite(wire[8])) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @valid function f() i: infinite(wire[8]) => o[2]: infinite(wire[8]) {
+                i => split_lifecycles(infinite(wire[8]), 2) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @ready_valid function f() i: infinite(wire[8]) => o[1]: infinite(wire[8]) {
+                i => split_lifecycles(infinite(wire[8]), 0) => o;
+            }
+        """.trimIndent())
+        singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
+            @ready_valid function f() i: infinite(infinite(wire[8])) => o[2]: infinite(infinite(wire[8])) {
+                i => split_lifecycles(infinite(infinite(wire[8])), 2) => o;
+            }
+        """.trimIndent())
+    }
+
+    @Test
     fun `map_lifecycles lifts a function of one output only`() {
         singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             @ready_valid function two() i: stream(wire[8]) => o: stream(wire[8]), p: stream(wire[8]) {

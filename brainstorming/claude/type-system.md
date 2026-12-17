@@ -1850,7 +1850,8 @@ they map over:
   is unchanged), the new splits and `join_elements`, `zip`'s reshaping into `join_fields(D)`, and `map_lifecycles`'
   one-output rule. `dispatch` / `collect` are to be built as `split_lifecycles` / `join_lifecycles`.
 
-**The split / join family built (2026-12-17)**, but for `split_lifecycles` / `join_lifecycles`. `split` / `concat` are
+**The split / join family built (2026-12-17)**, but for `split_lifecycles` / `join_lifecycles` (built the same day:
+"`split_lifecycles` and `join_lifecycles` built", below). `split` / `concat` are
 `split_stages` / `join_stages`, unchanged but for their names. `zip(A, B)` is `join_fields(D)`: one input per field of
 D's record, each D's lifecycle over the field's beat, the same `IslandControlFunction` join, its wires laid as `zip`'s
 were (the `realign`, `encap` and `payload-xform` fixtures, sim-test and Verilator, are rewritten to it).
@@ -1869,6 +1870,28 @@ than one output. `make_pair`'s comment points at `join_fields`.
   back-pressure, packets and single beats, each part on a path of its own latency); a mutant reversing the elements on
   both sides is caught. Simulation only for the new splits and `join_elements`: Verilator covers `join_fields`
   through the rewritten `zip` fixtures, and the rest lower to the same fork wiring and join control.
+
+**`split_lifecycles` and `join_lifecycles` built (2026-12-17)**, step 4's fifth part, as decided in "`dispatch` and
+`collect`" (above) under the family's names. Both are a `StageTrackerFunction` over c stages, one per lane: each a
+`stream` stage ending on the depth-0 `last` when D's lifecycle (the level under `infinite`, or D's own) is a stream,
+a single beat otherwise (`LaneLifecycles`), so the tracker moves to the next lane as a lifecycle's end is taken and
+wraps after the last. `split_lifecycles(D, c)` gives every lane the input's data and flags, sets only the current
+lane's valid, and gives the input that lane's ready; `join_lifecycles(D)` reads c from the array wired into it (as
+`map_channels` does), takes the current lane's beat (one-hot multiplexers, as `join_stages`) and holds every other
+lane's ready low. Lanes have D's datatype. `@ready_valid` only; D's lifecycles must be beats or streams (a `seq` or
+`repeat` lifecycle has no flag marking its end at depth 0 - not yet).
+
+- *Verified.* `SplitJoinDiagnosticsTest` (lanes of the input's datatype, a lane typed one lifecycle rejected, arrays
+  never groups, the array into `join_lifecycles`, `@valid`, c = 0, an `infinite(infinite(…))`) and a
+  `split-lifecycles` fixture, sim-test and Verilator (retimed and not): the packets of a never-ending run over three
+  lanes, each lane a buffer then `map_lifecycles` of a per-packet scan; a top-level stream's packets over two lanes of
+  the per-packet scan itself; single beats over two lanes of different latencies - each output in input order under
+  random gaps and back-pressure. Four mutants caught: lanes switching every beat (packets split across lanes),
+  `join_lifecycles` offering every lane ready, moving on without the output taking the beat, and `split_lifecycles`
+  giving every lane valid.
+- *Not yet:* the other policies (`split_lifecycles_by_key`, least-loaded, as finished); a `@valid` pair (todo.md's
+  minimum-bandwidth question); checking the one-lifecycle-per-lifecycle contract (todo.md); RAM-backed buffers, so
+  real packet sizes fit a lane; lifecycles that are a `seq`.
 
 ---
 
