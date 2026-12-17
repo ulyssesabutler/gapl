@@ -675,7 +675,8 @@ headers, or is a parser a chain of realignments?) to settle first.
   and is a built-in that takes on its caller's protocol, so it needs no coercion mark. Every output stays
   connected and every channel consumed, under the existing rules: `i => scan(…) => o, discard(S);`. Every
   existing `scan` call gains `, discard(S)` (and `map_lifecycles(D, scan(…))`, which lifts both outputs,
-  `discard(infinite(S))`); with type inference it becomes `discard()`.
+  `discard(infinite(S))`); with type inference it becomes `discard()`. *(2026-12-17: `map_lifecycles` is to lift one
+  output only, so a lifted `scan` is wrapped with `final` discarded inside.)*
 - **Frames that end early or run long are contract violations in 3d, not handled cases (2026-11-25).** The
   target applications guarantee at least three beats per packet, so `ipv4_frame`'s `body` always arrives.
   The stage tracker advances when the current stage ends (its own depth's flag, or its one beat for a
@@ -946,7 +947,9 @@ and byte-granular realignment, aspirational ISSUE 5), corpus applications in sim
   of input `a`, then all of input `b` shifted to start at lane `n` — the inverse of `take_front(n)` with
   `drop_front(n)`. Its beat count is structural, so it too can leave an empty last beat for `trim_last`. Gluing two
   variable-length parts needs `keep`, and waits for a use. It replaces the general byte-packing `concat` above.
-- **Multi-input combinators take the whole channel's datatype (decided 2026-12-01).** `map_lifecycles` lifts a
+- *(Restated 2026-12-17, "variable port counts live only in a family of splits and joins": the family and fixed-arity
+  joins take the whole datatype; `map_lifecycles` lifts one input and one output.)*
+  **Multi-input combinators take the whole channel's datatype (decided 2026-12-01).** `map_lifecycles` lifts a
   function of one input channel only, so the single-input combinators (`take_front`, `drop_front`, `trim_last`,
   `regroup`, `to_stream`) are written per lifecycle and lifted with it, as `scan` is; the two-input ones (`concat`,
   `splice`, `zip`) cannot be, so they take the channel's datatype with its wrapping and work per innermost
@@ -1609,7 +1612,8 @@ dependent port count.
 - *A group never fills an array port*: `a, b, c => map_channels(F)` is an error, as a group does not fill a vector
   port today. The array is declared and wired element by element (`a => lanes[0];`), every element under the
   ordinary channel rules. An array literal (`[a, b, c]`) can come later if that proves tedious.
-- *Port counts that vary with a parameter* exist today only in built-ins - `fork_eager(T, n)` / `fork_lazy(T, n)`
+- *(2026-12-17: these built-ins become one family of splits and joins, "variable port counts live only in a family
+  of splits and joins".)* *Port counts that vary with a parameter* exist today only in built-ins - `fork_eager(T, n)` / `fork_lazy(T, n)`
   (n outputs), `split(D)` / `concat(D)` (one channel per stage) - and they move onto arrays: a fork returns `o[n]`.
   A user function cannot have one, and with arrays never needs to.
 
@@ -1735,7 +1739,8 @@ every lane pays for holding its item; it grows with the step's size, which these
   `island$$enable`); the rest of part 3's list.
 
 **Decided 2026-12-16: `dispatch` and `collect` (step 4's fifth part).** In-turn only, around `map_channels`. *(Revised
-the same day from lanes of one lifecycle's datatype; see the last two bullets.)*
+the same day from lanes of one lifecycle's datatype; see the last two bullets. Renamed 2026-12-17 to
+`split_lifecycles` / `join_lifecycles`: "variable port counts live only in a family of splits and joins", below.)*
 
 ```
 @ready_valid function lane() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
@@ -1793,6 +1798,56 @@ an `infinite(hdr1)` channel is one lifecycle, so per-item work on one is `map(in
 stage channels are joined by `zip` and a `map` over the `pair`, and `to_stream` per header is
 `map_lifecycles(infinite(beat), to_stream(beat))`. The `split-concat` fixture (sim-test and Verilator) is rewritten
 so; its wires are unchanged, since `infinite` adds no flag. `SplitConcatDiagnosticsTest` pins the rule both ways.
+
+**Decided 2026-12-17: variable port counts live only in a family of splits and joins.** A user function cannot have a
+port count that varies: differently typed ports in a varying number would need type inference, and same-typed ones are
+already an array (`i[c]`). So the built-ins whose port count follows a parameter form one family, each a split (one
+channel into many) or a join (many into one), named by what it splits over, as the `map_` combinators are by what
+they map over:
+
+| shape | split (one → many) | join (many → one) | replaces |
+|---|---|---|---|
+| copies | `fork_eager(D, n)` / `fork_lazy(D, n)` → `o[n]` | none: `join_elements`, then a `map` | unchanged |
+| vector elements, side by side | `split_elements_eager(D)` / `split_elements_lazy(D)`: D over `T[n]` → `o[n]`, each D over T | `join_elements(D)`: `i[n]`, each D over T → D over `T[n]` | new |
+| record fields, side by side | `split_fields_eager(D)` / `split_fields_lazy(D)`: D over a record → one channel per field | `join_fields(D)` | `zip` (join); the split is new |
+| `seq` stages, in time | `split_stages(D)` | `join_stages(D)` | `split` / `concat` |
+| lifecycles, taking turns | `split_lifecycles(D, c)` → `o[c]` | `join_lifecycles(D)` | the planned `dispatch` / `collect` |
+
+- *D is always the combined side*, the single channel's whole datatype, wrapping included (`infinite(…)`), and every
+  member keeps step: one lifecycle in, one on each output, as "`split` and `concat` keep step" (above) made
+  `split` / `concat` do. `join_fields(infinite(pair(hdr0, hdr1)))` takes `infinite(hdr0)` and `infinite(hdr1)`; today's
+  `zip(A, B)` names its two inputs instead, so it changes shape as well as name. The per-port types come from D (a
+  record's fields, a `seq`'s stages, a vector's element type), so no inference is needed; arrays carry counts.
+- *Eager and lazy forms only where one item goes to several outputs at once* - `fork`, `split_elements`,
+  `split_fields`. Eager lets each output take the item when its own consumer is ready (a done bit per output, the
+  input moving on once all have it); lazy moves it only when every consumer is ready in the same cycle (no state, the
+  slowest holding the rest). `split_stages` and `split_lifecycles` send each beat to exactly one output.
+- *Later policies* of the lifecycle pair are suffixes: `split_lifecycles_by_key(D, c, hash)`, and so on.
+- *`map_lifecycles` lifts only a function of one input and one output.* Several inputs need a join at the lifecycle
+  level, decided in meaning on 2026-12-01 ("whichever ends first holds") but not built, and under a `stream` outer
+  level it has an unanswered question: each input carries its own outer `last`, and from independent sources they may
+  end their groups at different lifecycles (headers saying a burst is two packets, bodies three), so which reaches the
+  output, or whether they must agree, is open. Several outputs were allowed (a fork, nothing to decide) but nothing
+  in the repo lifts a function of more than one output; restricting them keeps every varying port count inside the
+  family. The cost: lifting a `scan` and keeping both `o` and `final` means lifting it twice (as the `nested-streams`
+  fixture already lifts two functions); with `final` discarded, a one-output wrapper lifts as now.
+- *Hence every family member takes the wrapped datatype*, splits included: a split has one input, but several
+  outputs, so it cannot be lifted either. This replaces "multi-input combinators take the whole channel's datatype"
+  (2026-12-01) with: the family, and joins of fixed arity, take the whole datatype; everything else is written per
+  lifecycle and lifted.
+- *Outside the family, with fixed ports:* `splice(D, n)`, an in-time join packed at byte granularity, two inputs - a
+  join, so it keeps taking the wrapped D, and its name; `scan` / `fold` with a seed, two inputs, wrapped in a
+  one-input function and lifted, as now; and the stdlib's `@pure` `make_pair` / `unpair`, which as islands do for
+  single-beat channels what `join_fields` / `split_fields` do (`make_pair`'s comment, "the single-item counterpart of
+  zip", to be updated with the rename).
+- *Considered and not taken.* Restricting `split` to a `seq` and lifting it (`map_lifecycles(infinite(packet),
+  split(packet))` compiles today) needs several-output lifting. Joining first and lifting a one-input F that unpacks
+  the bundle (`zip` the headers, then F) moves the exception into the joiner rather than removing it, and a header
+  and a body differ in shape, so it would need a new broadcasting joiner. A multi-input `map_lifecycles` as the one
+  join would leave the `stream` outer question above to answer first.
+- *Not built.* The renames (about 12 `zip` lines and 25 `split` / `concat`, aspirational files included; `fork_`
+  is unchanged), the new splits and `join_elements`, `zip`'s reshaping into `join_fields(D)`, and `map_lifecycles`'
+  one-output rule. `dispatch` / `collect` are to be built as `split_lifecycles` / `join_lifecycles`.
 
 ---
 

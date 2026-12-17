@@ -37,7 +37,13 @@ What a C-slowed CBC encryption (or MD5) on the merged NetFPGA stream needs beyon
 `scan` today.
 
 - **`dispatch` and `collect`**: designed but for their policies; start with in-turn for both, which keeps order free.
-  *(In-turn designed in full 2026-12-16: `type-system.md`, "`dispatch` and `collect`".)*
+  *(In-turn designed in full 2026-12-16: `type-system.md`, "`dispatch` and `collect`"; to be built as
+  `split_lifecycles` / `join_lifecycles`.)*
+- **The split / join family, before them** (`type-system.md`, "variable port counts live only in a family of splits
+  and joins", 2026-12-17): rename `split` / `concat` to `split_stages` / `join_stages` and `zip(A, B)` to
+  `join_fields(D)`; add `split_fields_eager` / `_lazy`, `split_elements_eager` / `_lazy` and `join_elements`; restrict
+  `map_lifecycles` to one output; update `make_pair`'s comment and every fixture, test and aspirational file using the
+  old names.
 - **Check the one-lifecycle-out-per-lifecycle-in contract?** In-order `collect` assumes each lane gives one output D
   per input D, and `map_lifecycles` that F gives one output lifecycle per input lifecycle; neither checks it. Decide whether to enforce it (by type,
   by a simulation assertion, or not at all) and how. (Raised 2026-12-16.)
