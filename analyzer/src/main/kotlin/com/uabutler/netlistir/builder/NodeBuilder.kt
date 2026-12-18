@@ -24,6 +24,7 @@ import com.uabutler.netlistir.util.BitwiseAndFunction
 import com.uabutler.netlistir.util.BitwiseOrFunction
 import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.netlistir.util.ChannelBufferFunction
+import com.uabutler.netlistir.util.RamFifoFunction
 import com.uabutler.netlistir.util.LifecycleFlagQueueFunction
 import com.uabutler.netlistir.util.StageDelayFunction
 import com.uabutler.netlistir.util.DropFrontFunction
@@ -1385,7 +1386,7 @@ class NodeBuilder(
             PredefinedFunctionNames.SPLIT_STAGES -> return lowerSplitStages(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.JOIN_STAGES -> return lowerJoinStages(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.TO_STREAM -> return lowerToStream(invocation, callSiteSpan, coercion)
-            PredefinedFunctionNames.BUFFER -> return lowerBuffer(invocation, callSiteSpan, coercion)
+            PredefinedFunctionNames.BUFFER, PredefinedFunctionNames.BUFFER_RAM -> return lowerBuffer(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.JOIN_FIELDS, PredefinedFunctionNames.JOIN_ELEMENTS -> return lowerJoinParts(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.SPLIT_LIFECYCLES -> return lowerSplitLifecycles(invocation, callSiteSpan, coercion)
             PredefinedFunctionNames.JOIN_LIFECYCLES -> return lowerJoinLifecycles(invocation, callSiteSpan, coercion)
@@ -2131,11 +2132,13 @@ class NodeBuilder(
         return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = listOf(output))
     }
 
-    // buffer(D, n): n one-entry buffers in a chain, carrying each item's data and flags.
+    // buffer(D, n): n one-entry buffers in a chain, carrying each item's data and flags. buffer_ram(D, n): one
+    // RamFifoFunction holding them all.
     private fun lowerBuffer(invocation: Module.Invocation, callSiteSpan: SourceSpan, coercion: ProtocolAnnotationNode?): IOGroups {
+        val name = invocation.gaplFunctionName
         fun invalid(reason: String): Nothing =
-            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall("buffer", reason), callSiteSpan)
-        if (coercion != null) invalid("buffer takes its caller's protocol, so it is never marked with one")
+            throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(name, reason), callSiteSpan)
+        if (coercion != null) invalid("$name takes its caller's protocol, so it is never marked with one")
         if (protocol != Protocol.READY_VALID) invalid("'$functionName' is $protocol - a buffer holds items, so it needs @ready_valid's backpressure")
 
         val datatype = (invocation.parameters[0] as DatatypeParameterValue).value
@@ -2153,7 +2156,11 @@ class NodeBuilder(
         val lasts = lastRelays(datatype.lastCount, callSiteSpan)
         val (readySink, ready) = bitRelay(callSiteSpan)
         val width = inPass.outputWires().size + lasts.size
-        val buffers = List(count) { createHandshakeNode(ChannelBufferFunction(width), callSiteSpan) }
+        val buffers = if (PredefinedFunctionNames.from(name) == PredefinedFunctionNames.BUFFER_RAM) {
+            listOf(createHandshakeNode(RamFifoFunction(width, count), callSiteSpan))
+        } else {
+            List(count) { createHandshakeNode(ChannelBufferFunction(width), callSiteSpan) }
+        }
         var item = valid to (inPass.outputWires() + lasts.map { it.second })
         buffers.forEachIndexed { b, buffer ->
             val (inValidPort, inDataPort, outReadyPort) = buffer.inputWireVectorGroups
@@ -2167,7 +2174,7 @@ class NodeBuilder(
         val (outValid, outItem) = item
         connectWires(outPass.inputWires(), outItem.take(inPass.outputWires().size))
 
-        channelSinks += ChannelSink(listOf(input), listOf(validSink), outputBit(buffers.first(), 0), "the input of buffer", lasts.map { listOf(it.first) })
+        channelSinks += ChannelSink(listOf(input), listOf(validSink), outputBit(buffers.first(), 0), "the input of $name", lasts.map { listOf(it.first) })
         channelSources[output] = ChannelSource(describe(output), callSiteSpan, outValid, readySink, outItem.drop(inPass.outputWires().size))
         return IOGroups.fromWireVectorGroups(inputs = listOf(input), outputs = listOf(output))
     }

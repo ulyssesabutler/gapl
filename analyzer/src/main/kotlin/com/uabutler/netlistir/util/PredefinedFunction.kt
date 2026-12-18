@@ -115,7 +115,7 @@ sealed class PredefinedFunction(
                 PredefinedFunctionNames.STANDING_SCAN,
                 PredefinedFunctionNames.MAP_LIFECYCLES, PredefinedFunctionNames.MAP_CHANNELS, PredefinedFunctionNames.DISCARD, PredefinedFunctionNames.MAP_STAGES,
                 PredefinedFunctionNames.SCAN_STAGES, PredefinedFunctionNames.SPLIT_STAGES, PredefinedFunctionNames.JOIN_STAGES,
-                PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER,
+                PredefinedFunctionNames.TO_STREAM, PredefinedFunctionNames.BUFFER, PredefinedFunctionNames.BUFFER_RAM,
                 PredefinedFunctionNames.SPLIT_FIELDS_EAGER, PredefinedFunctionNames.SPLIT_FIELDS_LAZY, PredefinedFunctionNames.JOIN_FIELDS,
                 PredefinedFunctionNames.SPLIT_ELEMENTS_EAGER, PredefinedFunctionNames.SPLIT_ELEMENTS_LAZY, PredefinedFunctionNames.JOIN_ELEMENTS,
                 PredefinedFunctionNames.SPLIT_LIFECYCLES, PredefinedFunctionNames.JOIN_LIFECYCLES,
@@ -571,6 +571,54 @@ data class ChannelBufferFunction(
     outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_data", wireVector(width))),
 ) {
     override val combinationalPaths get() = mapOf(2 to setOf(0))
+}
+
+/**
+ * buffer_ram(D, n): an n-item FIFO in a RAM (a [MemoryFunction]) rather than registers. Lowered by HandshakeLowering
+ * to binary pointers, a count and the memory, with the memory's read register as the head: an item is offered two
+ * cycles after it is taken, whatever n. `in_ready` is low only while n items are held, from registers alone, so no
+ * path runs from `out_ready` to `in_ready`; one item a cycle needs n >= 3.
+ */
+data class RamFifoFunction(
+    val width: Int,
+    val capacity: Int,
+): PredefinedFunction(
+    inputs = listOf(IO("in_valid", wire()), IO("in_data", wireVector(width)), IO("out_ready", wire())),
+    outputs = listOf(IO("in_ready", wire()), IO("out_valid", wire()), IO("out_data", wireVector(width))),
+) {
+    init {
+        require(width >= 1 && capacity >= 1) { "a RAM FIFO holds at least one item of at least one bit" }
+    }
+
+    override val combinationalPaths get() = emptyMap<Int, Set<Int>>()
+
+    val addressBits get() = MemoryFunction.addressBits(capacity)
+}
+
+/**
+ * A RAM of [depth] words of [width] bits, one write port and one read port: on a clock edge (with `enable`, as a
+ * register) `write_data` is stored at `write_address` if `write_enable`, and the word at `read_address` - its value
+ * before this edge's write - is loaded into the read register if `read_enable`. `read_data` is that register, so no
+ * path runs through the memory, as through a register. Contents are not reset.
+ *
+ * Not a handshake primitive: it reaches Verilog as an array, which synthesis maps to block or LUT RAM, and the
+ * simulator keeps it as state. Created only by HandshakeLowering, for [RamFifoFunction], for now.
+ */
+data class MemoryFunction(
+    val width: Int,
+    val depth: Int,
+): PredefinedFunction(
+    inputs = listOf(
+        IO("write_enable", wire()), IO("write_address", wireVector(addressBits(depth))), IO("write_data", wireVector(width)),
+        IO("read_enable", wire()), IO("read_address", wireVector(addressBits(depth))),
+    ),
+    outputs = listOf(IO("read_data", wireVector(width))),
+) {
+    override val combinationalPaths get() = emptyMap<Int, Set<Int>>()
+
+    companion object {
+        fun addressBits(depth: Int) = maxOf(1, 32 - Integer.numberOfLeadingZeros(depth - 1))
+    }
 }
 
 /**

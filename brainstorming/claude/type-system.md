@@ -1546,6 +1546,30 @@ were found and fixed (the author agreeing to both fixes).
   lower to wires (the `nested-streams` and `stages-valid` fixtures' Verilog is identical but for node numbering;
   `gapl-example` and the netfpga apps are byte-identical).
 
+**`buffer_ram`, built (2026-12-18).** A lane holding a whole packet needs a RAM, not registers: at 9 KB frames and
+c ≈ 10 lanes, register `buffer`s would need more flip-flops than the SUME's FPGA has. The author chose an explicit
+combinator over the compiler switching on size.
+
+- *Meaning.* `buffer_ram(D, n)` is `buffer(D, n)` - n items, each item's data and flags together, `@ready_valid` only,
+  never marked - held in a RAM. `buffer` is unchanged (registers, n one-entry stages).
+- *Built from a memory primitive.* `RamFifoFunction` (a handshake primitive like the rest) lowers to binary read and
+  write pointers, a count, and a `MemoryFunction`: one write port, one read port whose data is registered, the form
+  block RAM needs. The memory's read register is the FIFO's head, so an item is offered two cycles after it is taken
+  whatever n (a register `buffer`, a chain of n stages, takes n); `in_ready` comes from registers alone (the count),
+  so there is no path from `out_ready` to `in_ready`; one item a cycle needs n ≥ 3. `MemoryFunction` is the one
+  primitive lowering leaves that is not a gate or a register: Verilog gets an array and one `always` block, the
+  simulator keeps the words as state, and timing analysis treats it as a register. It follows the implicit `enable`;
+  its contents are never reset. No GAPL syntax reaches it yet - it is shaped to become the user-facing memory primitive later.
+- *Verified.* A `buffer-ram` fixture (sim-test, and Verilator unretimed and retimed): a 64-item buffer carrying packets,
+  a 1-item one before a `map`, and a 5-item one feeding a 3-item one, under random gaps and long spells of heavy
+  back-pressure; with nothing leaving, each takes exactly n items; with no gaps, the 64- and 5-then-3-item ones pass
+  one item a cycle. Four mutants of the lowering (one more item let in, the head not refilled as it leaves, the head
+  not cleared, the count ignoring the head) each fail the simulator test. Vivado 2020.1 on the SUME's part maps a
+  2048-item buffer of 65-bit items to 4 RAMB36 and a 32-item one of 8 bits to 8 LUTs of distributed RAM, 60
+  flip-flops in all (registers would need about 133,000). Default output is unchanged.
+- *Not yet.* Block RAM's own output register (Vivado notes the read path would be faster with it) would add a cycle;
+  worth measuring once a lane's timing shows it.
+
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the
 cycles between items an implementation can accept.
@@ -1843,7 +1867,7 @@ r => collect(infinite(stream(axi_beat))) => o;
 - *Buffers are explicit*: a `buffer` in each lane, written by the user (the first stage of the lane's function above),
   not built into `dispatch` / `collect`. Without them nothing runs in parallel - `dispatch` waits on lane 0 until it
   has taken the whole packet, at the loop's rate - so for chained work each lane needs about two packets; a
-  RAM-backed `buffer` is its own step.
+  RAM-backed `buffer` is its own step. *(Built 2026-12-18: `buffer_ram(D, n)`, "`buffer_ram`, built".)*
 - *c is a parameter of `dispatch`* (`dispatch(D, c)`): there is no array upstream to read it from. `collect` reads it
   from the array wired into it, as `map_channels` does.
 - *One combinator per policy, built when needed.* Plain `dispatch` / `collect` are in turn, the pair that keeps order

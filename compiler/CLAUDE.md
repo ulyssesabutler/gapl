@@ -203,7 +203,9 @@ statements via `StatementBuilder`), then `.verilogSerialize()` turns that into t
 per node kind under `builder/creator/` — `PredefinedFunctionNodeCreator.kt` is the largest file in the
 subproject, one branch per primitive operation) and `connectNodes` (wire connections → `Assignment`
 statements, with range-coalescing so consecutive same-source-vector bit connections collapse into one
-`[hi:lo]` assignment instead of one per bit).
+`[hi:lo]` assignment instead of one per bit). The one primitive left after `HandshakeLowering` that is neither a gate
+nor a register is `MemoryFunction` (from `buffer_ram`), emitted as the `Memory` statement: an array, a read register,
+and one `always @(posedge clock) if (enable)` block, written so Vivado infers RAM.
 
 ### Packaging
 

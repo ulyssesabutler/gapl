@@ -5,6 +5,7 @@ import com.uabutler.diagnostics.BuilderDiagnosticKind
 import com.uabutler.netlistir.netlist.MutableModule
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import com.uabutler.netlistir.util.ChannelBufferFunction
+import com.uabutler.netlistir.util.RamFifoFunction
 import com.uabutler.util.Logger
 import diagnostics.AnalyzerDiagnosticsTestUtil.compileFullExpectingDiagnostics
 import diagnostics.AnalyzerDiagnosticsTestUtil.defaultOptions
@@ -14,8 +15,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
 /**
- * Stage 3e.1 (type-system.md §1, 3e design): split, concat, to_stream and buffer. Behaviour under traffic is
- * covered by the `split-concat` fixtures; these cover the shapes, the protocols each allows, and what is rejected.
+ * Stage 3e.1 (type-system.md §1, 3e design): split, concat, to_stream and buffer (and buffer_ram). Behaviour under
+ * traffic is covered by the `split-concat` and `buffer-ram` fixtures; these cover the shapes, the protocols each allows, and what is rejected.
  */
 class SplitConcatDiagnosticsTest {
 
@@ -74,6 +75,20 @@ class SplitConcatDiagnosticsTest {
         assertEquals(3, buffers.size)                                    // buffer(n) is n one-entry buffers
     }
 
+    @Test
+    fun `buffer_ram is one FIFO in a RAM, holding the item's data and flags`() {
+        val module = build("""
+            $types
+            @ready_valid function f() h: infinite(hdr0), b: infinite(stream(beat)) => o: infinite(hdr0), s: infinite(stream(beat)) {
+                h => buffer_ram(infinite(hdr0), 3) => o;
+                b => buffer_ram(infinite(stream(beat)), 100) => s;
+            }
+        """.trimIndent(), "f")
+        val functions = module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>().map { it.predefinedFunction }
+        assertEquals(emptyList(), functions.filterIsInstance<ChannelBufferFunction>())
+        assertEquals(listOf(RamFifoFunction(16, 3), RamFifoFunction(17, 100)), functions.filterIsInstance<RamFifoFunction>())
+    }
+
     // ---- rejected ----
 
     @Test
@@ -118,6 +133,15 @@ class SplitConcatDiagnosticsTest {
                 i => split_stages(stream(beat)) => o;
             }
         """.trimIndent())
+    }
+
+    @Test
+    fun `buffer_ram is refused where buffer is`() {
+        listOf("@valid function f() h: hdr0 => o: hdr0 { h => buffer_ram(hdr0, 4) => o; }",
+               "@ready_valid function f() h: hdr0 => o: hdr0 { h => buffer_ram(hdr0, 0) => o; }",
+               "@ready_valid function f() h: hdr0 => o: hdr0 { h => buffer_ram(hdr0, 4)@ready_valid => o; }").forEach {
+            singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("$types\n$it")
+        }
     }
 
     @Test

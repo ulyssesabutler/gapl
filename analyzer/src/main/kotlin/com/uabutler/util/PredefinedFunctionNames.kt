@@ -68,9 +68,11 @@ enum class PredefinedFunctionNames(val gaplName: String) {
     SPLIT_LIFECYCLES("split_lifecycles"),
     JOIN_LIFECYCLES("join_lifecycles"),
 
-    // Output structure (type-system.md §1, 3e design): a single as a one-beat stream, and an n-item FIFO.
+    // Output structure (type-system.md §1, 3e design): a single as a one-beat stream, and an n-item FIFO - in
+    // registers, or in a RAM.
     TO_STREAM("to_stream"),
     BUFFER("buffer"),
+    BUFFER_RAM("buffer_ram"),
 
     // Lane-level realignment (type-system.md §1, 3e design): keep-agnostic and zero-filling; a beat's fields, realigned
     // each, are rejoined with join_fields.

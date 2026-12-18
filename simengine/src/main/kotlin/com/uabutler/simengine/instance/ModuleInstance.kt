@@ -8,6 +8,7 @@ import com.uabutler.netlistir.netlist.PassThroughNode
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import com.uabutler.netlistir.netlist.Wire
 import com.uabutler.netlistir.util.IntegerRegisterFunction
+import com.uabutler.netlistir.util.MemoryFunction
 import com.uabutler.netlistir.util.SimulationAssertFunction
 import com.uabutler.simengine.eval.PredefinedFunctionEvaluator
 import com.uabutler.simengine.eval.unsignedBigIntegerToBits
@@ -37,6 +38,12 @@ class ModuleInstance(
     private val assertions = module.getBodyNodes()
         .filterIsInstance<PredefinedFunctionNode>()
         .filter { it.predefinedFunction is SimulationAssertFunction }
+
+    // Each memory's words, by address; never reset, so they start at zero as the simulator's registers do.
+    private val memories = plan.memoryNodes.map { node ->
+        val function = node.predefinedFunction as MemoryFunction
+        Array(function.depth) { BooleanArray(function.width) }
+    }
 
     init {
         // IntegerRegisterFunction needs explicit default-value init; RegisterFunction's all-zero
@@ -127,9 +134,24 @@ class ModuleInstance(
             if (read(node.inputWires().single())) throw SimulationAssertionError((node.predefinedFunction as SimulationAssertFunction).message)
         }
         val pending = plan.registerNodes.map { node -> node.inputWires().map { read(it) } }
+        val pendingMemories = plan.memoryNodes.map { node -> node.inputWireVectorGroups.map { group -> group.wires().map { read(it) } } }
         children.values.forEach { it.latchRegisters() }
         plan.registerNodes.zip(pending).forEach { (node, values) ->
             node.outputWires().zip(values).forEach { (w, v) -> write(w, v) }
+        }
+        // Read first: a read sees the word as it was before this edge's write, as the emitted Verilog does.
+        plan.memoryNodes.zip(pendingMemories).forEachIndexed { m, (node, ports) ->
+            val (writeEnable, writeAddress, writeData, readEnable, readAddress) = ports
+            val words = memories[m]
+            fun address(bits: List<Boolean>) = bits.foldIndexed(0) { i, acc, bit -> if (bit) acc or (1 shl i) else acc }
+            if (readEnable.single()) {
+                val word = words.getOrNull(address(readAddress)) ?: throw SimulationAssertionError("${node.name()}: read past the end of a memory")
+                node.outputWires().forEachIndexed { i, w -> write(w, word[i]) }
+            }
+            if (writeEnable.single()) {
+                val word = words.getOrNull(address(writeAddress)) ?: throw SimulationAssertionError("${node.name()}: write past the end of a memory")
+                writeData.forEachIndexed { i, v -> word[i] = v }
+            }
         }
     }
 }

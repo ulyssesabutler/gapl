@@ -6,6 +6,7 @@ import com.uabutler.netlistir.netlist.ModuleInvocationNode
 import com.uabutler.netlistir.netlist.Node
 import com.uabutler.netlistir.netlist.OutputWire
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
+import com.uabutler.netlistir.util.MemoryFunction
 import com.uabutler.netlistir.util.isRegister
 import com.uabutler.util.graph.UnweightedGraph
 
@@ -17,7 +18,11 @@ object PlanBuilder {
         val registerNodes = module.getBodyNodes()
             .filterIsInstance<PredefinedFunctionNode>()
             .filter { it.predefinedFunction.isRegister }
-        val registerNodeSet = registerNodes.toSet() // reference equality (Node has no equals override)
+        // A memory's read data is latched state too.
+        val memoryNodes = module.getBodyNodes()
+            .filterIsInstance<PredefinedFunctionNode>()
+            .filter { it.predefinedFunction is MemoryFunction }
+        val registerNodeSet = (registerNodes + memoryNodes).toSet() // reference equality (Node has no equals override)
 
         // Registers are excluded from the ordering graph entirely: a register's output reflects
         // last tick's latched state and never gates this tick's combinational settle order, and its
@@ -68,6 +73,7 @@ object PlanBuilder {
             inputWireSource = inputWireSource,
             evaluationGroups = evaluationGroups,
             registerNodes = registerNodes,
+            memoryNodes = memoryNodes,
         )
     }
 }

@@ -11,6 +11,7 @@ import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import com.uabutler.netlistir.netlist.Wire
 import com.uabutler.netlistir.util.AccumulatorFunction
 import com.uabutler.netlistir.util.ChannelBufferFunction
+import com.uabutler.netlistir.util.RamFifoFunction
 import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LaneScheduleFunction
 import com.uabutler.netlistir.util.LifecycleFlagQueueFunction
@@ -85,6 +86,7 @@ class ValidLatency(private val moduleOf: (Module.Invocation) -> Module?) {
                         }
                     }
                     is ChannelBufferFunction -> if (group == 1) over(node.inputWireVectorGroups[0].wires(), 1) else null
+                    is RamFifoFunction -> if (group == 1) over(node.inputWireVectorGroups[0].wires(), 2) else null
                     is LifecycleFlagQueueFunction, is StageTrackerFunction, is AccumulatorFunction, is LaneScheduleFunction -> null
                     else ->
                         if (function.isRegister) source(node.inputWires()[node.outputWires().indexOf(wire)])?.let(::back)?.plus(1)

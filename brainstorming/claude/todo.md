@@ -61,8 +61,10 @@ What a C-slowed CBC encryption (or MD5) on the merged NetFPGA stream needs beyon
 - **A minimum-bandwidth contract for `@valid` `collect`?** In-order `collect` is `@ready_valid` only: under `@valid` a
   lane finishing early must be stored until the earlier lanes finish, without bound. Consider whether a contract on
   each lane's rate (or bounded lengths) would make a `@valid` `collect` safe and worth having. (Raised 2026-12-16.)
-- **A RAM-backed `buffer`.** Each lane needs about 2 × the maximum packet; at 9 KB jumbo frames and c ≈ 10, a
-  register `buffer` would need more flip-flops than the SUME's FPGA has. The "deep use" it was waiting for.
+- ~~**A RAM-backed `buffer`.**~~ Built 2026-12-18: `buffer_ram(D, n)` (type-system.md, "`buffer_ram`, built").
+  Each lane needs about 2 × the maximum packet; at 9 KB jumbo frames and c ≈ 10, a register `buffer` would need more
+  flip-flops than the SUME's FPGA has. Left open: block RAM's output register, which Vivado says would speed the read
+  path at a cycle's cost - measure once a lane's timing shows it.
 - **`map_channels`**, on 2d's context machinery. Until then `dispatch`/`collect` can be tested in `simengine` around
   c separate calls, which is what `map_channels` means anyway.
 - **CBC padding**: an appended block needs `scan_with_tail`; ciphertext stealing needs lookahead; a partial last

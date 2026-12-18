@@ -32,6 +32,8 @@ import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LazyForkFunction
 import com.uabutler.netlistir.util.AccumulatorFunction
 import com.uabutler.netlistir.util.ChannelBufferFunction
+import com.uabutler.netlistir.util.MemoryFunction
+import com.uabutler.netlistir.util.RamFifoFunction
 import com.uabutler.netlistir.util.DropFrontFunction
 import com.uabutler.netlistir.util.SpliceFunction
 import com.uabutler.netlistir.util.RegroupFunction
@@ -48,6 +50,7 @@ import com.uabutler.verilogir.builder.creator.util.Identifier
 import com.uabutler.verilogir.module.statement.Always
 import com.uabutler.verilogir.module.statement.Assignment
 import com.uabutler.verilogir.module.statement.Declaration
+import com.uabutler.verilogir.module.statement.Memory
 import com.uabutler.verilogir.module.statement.Statement
 import com.uabutler.verilogir.module.statement.always.BlockingAssignment
 import com.uabutler.verilogir.module.statement.always.CaseEntry
@@ -222,6 +225,23 @@ object PredefinedFunctionNodeCreator {
                 )
             )
         }
+    }
+
+    private fun memoryFunction(node: PredefinedFunctionNode): Statement {
+        val function = node.predefinedFunction as MemoryFunction
+        val (writeEnable, writeAddress, writeData, readEnable, readAddress) = node.inputWireVectors().map { Identifier.wire(it) }
+        val readData = Identifier.wire(node.outputWireVectors().single())
+        return Memory(
+            name = readData,
+            width = function.width,
+            depth = function.depth,
+            writeEnable = writeEnable,
+            writeAddress = writeAddress,
+            writeData = writeData,
+            readEnable = readEnable,
+            readAddress = readAddress,
+            readData = readData,
+        )
     }
 
     private fun integerRegisterFunction(node: PredefinedFunctionNode): List<Statement> = buildList {
@@ -558,6 +578,7 @@ object PredefinedFunctionNodeCreator {
             is MultiAdditionFunction -> add(multiAdditionFunction(node))
             is LiteralFunction -> add(literalFunction(node))
             is RegisterFunction -> addAll(registerFunction(node))
+            is MemoryFunction -> add(memoryFunction(node))
             is IntegerRegisterFunction -> addAll(integerRegisterFunction(node))
             is MuxFunction -> addAll(muxFunction(node))
             is DemuxFunction -> addAll(demuxFunction(node))
@@ -566,7 +587,8 @@ object PredefinedFunctionNodeCreator {
             LogicalNotFunction -> add(unaryFunction(node))
             is ValidDelayFunction, is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction, is StageTrackerFunction,
             is SimulationAssertFunction, is ChannelBufferFunction, is TakeFrontFunction, is DropFrontFunction,
-            is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction, is LifecycleFlagQueueFunction, is StageDelayFunction -> throw IllegalStateException(
+            is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction, is LifecycleFlagQueueFunction, is StageDelayFunction,
+            is RamFifoFunction -> throw IllegalStateException(
                 "Handshake primitives are expanded by HandshakeLowering before Verilog emission - this is a compiler bug"
             )
         }

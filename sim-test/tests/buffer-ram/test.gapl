@@ -1,0 +1,13 @@
+function inc() i: wire[8] => o: wire[8] {
+    i, literal(8, 1) => add(8) => o;
+}
+
+// buffer_ram(D, n): an n-item FIFO in a RAM. A deep one carrying packets, `last` included; the smallest, one item,
+// before a map; and two in a row, each small enough to be full at times.
+@ready_valid function test() i: infinite(stream(wire[8])), j: infinite(wire[8]), k: infinite(wire[8])
+    => o: infinite(stream(wire[8])), p: infinite(wire[8]), q: infinite(wire[8])
+{
+    i => buffer_ram(infinite(stream(wire[8])), 64) => o;
+    j => buffer_ram(infinite(wire[8]), 1) => map(infinite(wire[8]), wire[8], inc()) => p;
+    k => buffer_ram(infinite(wire[8]), 5) => buffer_ram(infinite(wire[8]), 3) => q;
+}

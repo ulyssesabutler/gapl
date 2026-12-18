@@ -85,3 +85,32 @@ data class Always(
         append("end")
     }
 }
+
+/**
+ * A RAM ([com.uabutler.netlistir.util.MemoryFunction]): [depth] words of [width] bits, written and read on the clock
+ * edge while `enable` is high, the read loaded into a register that drives [readData]. Written as an array with one
+ * synchronous read so synthesis infers block or LUT RAM; neither the array nor the read register is reset.
+ */
+data class Memory(
+    val name: String,
+    val width: Int,
+    val depth: Int,
+    val writeEnable: String,
+    val writeAddress: String,
+    val writeData: String,
+    val readEnable: String,
+    val readAddress: String,
+    val readData: String,
+): Statement() {
+    override fun verilogSerialize() = buildString {
+        appendLine("reg [${width - 1}:0] ${name}_memory [0:${depth - 1}];")
+        appendLine("reg [${width - 1}:0] ${name}_read;")
+        appendLine("assign $readData = ${name}_read;")
+        appendLine("always @(posedge clock) begin")
+        appendLine("    if (enable) begin")
+        appendLine("        if ($writeEnable) ${name}_memory[$writeAddress] <= $writeData;")
+        appendLine("        if ($readEnable) ${name}_read <= ${name}_memory[$readAddress];")
+        appendLine("    end")
+        append("end")
+    }
+}

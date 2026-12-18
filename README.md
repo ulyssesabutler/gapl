@@ -315,7 +315,8 @@ scan_stages(D, E, S, { I, O -> f(I, O) })    i: D, seed: S => o: E, final: S   (
 split(D)                           a seq into one channel per stage
 concat(D)                          one channel per stage back into a seq
 to_stream(T)                       single(T) => stream(T)
-buffer(D, n)                       an n-item FIFO
+buffer(D, n)                       an n-item FIFO, in registers
+buffer_ram(D, n)                   the same, in a RAM (block or LUT RAM, as synthesis picks)
 
 // Lane-level realignment of vector streams (keep-agnostic, zero-filling)
 zip(A, B)                          two channels of the same lifecycle structure => one of pair(A, B)

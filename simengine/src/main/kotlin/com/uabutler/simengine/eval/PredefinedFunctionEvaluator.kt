@@ -31,6 +31,8 @@ import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LazyForkFunction
 import com.uabutler.netlistir.util.AccumulatorFunction
 import com.uabutler.netlistir.util.ChannelBufferFunction
+import com.uabutler.netlistir.util.MemoryFunction
+import com.uabutler.netlistir.util.RamFifoFunction
 import com.uabutler.netlistir.util.DropFrontFunction
 import com.uabutler.netlistir.util.SpliceFunction
 import com.uabutler.netlistir.util.RegroupFunction
@@ -131,11 +133,15 @@ object PredefinedFunctionEvaluator {
             is RegisterFunction, is IntegerRegisterFunction ->
                 error("register nodes are handled by ModuleInstance.latchRegisters(), never dispatched to eval")
 
+            is MemoryFunction ->
+                error("memory nodes are handled by ModuleInstance.latchRegisters(), never dispatched to eval")
+
             // Checked at the clock edge by ModuleInstance.latchRegisters(); it drives nothing.
             is SimulationAssertFunction -> emptyList()
 
             is ValidDelayFunction, is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction, is StageTrackerFunction,
-            is ChannelBufferFunction, is TakeFrontFunction, is DropFrontFunction, is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction, is LifecycleFlagQueueFunction, is StageDelayFunction ->
+            is ChannelBufferFunction, is TakeFrontFunction, is DropFrontFunction, is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction, is LifecycleFlagQueueFunction, is StageDelayFunction,
+            is RamFifoFunction ->
                 error("handshake primitives are expanded by HandshakeLowering in Engine.build, never dispatched to eval")
         }
     }

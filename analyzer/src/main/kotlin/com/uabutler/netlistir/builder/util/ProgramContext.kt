@@ -714,11 +714,11 @@ class ProgramContext(program: ProgramNode) {
                 val beat = Datatype.Beat(interfaces[0], layout?.base, describeInterface(node.genericInterfaces[0].value, interfaces[0]), layout?.baseBits)
                 return Module.Invocation(functionName, interfaces, listOf(DatatypeParameterValue(beat)))
             }
-            PredefinedFunctionNames.BUFFER -> {
-                // buffer(D, n), or buffer(T, n) for single beats of T: an n-item FIFO.
+            PredefinedFunctionNames.BUFFER, PredefinedFunctionNames.BUFFER_RAM -> {
+                // buffer(D, n), or buffer(T, n) for single beats of T: an n-item FIFO; buffer_ram the same in a RAM.
                 fun invalidCall(reason: String): Nothing =
                     throw BuilderDiagnosticException(BuilderDiagnosticKind.InvalidCombinatorCall(functionName, reason), node.span)
-                val usage = "expected buffer(D, n): the channel's datatype and how many items it holds"
+                val usage = "expected $functionName(D, n): the channel's datatype and how many items it holds"
                 val (datatype, count) = when {
                     interfaces.size == 1 && parameterValues.size == 1 -> Datatype.Beat(
                         interfaces[0], viewLayoutOf(node.genericInterfaces[0].value, interfaceValuesContext, parameterValuesContext)?.base,

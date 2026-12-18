@@ -28,6 +28,8 @@ class ModulePlan(
      */
     val evaluationGroups: List<List<Node>>,
     val registerNodes: List<PredefinedFunctionNode>,
+    /** [com.uabutler.netlistir.util.MemoryFunction] nodes: state, latched beside the registers. */
+    val memoryNodes: List<PredefinedFunctionNode> = emptyList(),
 ) {
     /** Every non-register body node, in evaluation order. */
     val evaluationOrder: List<Node> get() = evaluationGroups.flatten()

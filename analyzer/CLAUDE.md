@@ -304,7 +304,12 @@ stages per `LaneLifecycles`; `split_lifecycles` gives an array, `join_lifecycles
 The output-structure combinators (3e) are lowered the same way: `to_stream` is plain wiring around a handshake, and `buffer`, `take_front`, `drop_front`, `splice`, `trim_last` and `regroup` are each a
 handshake primitive (`ChannelBufferFunction`, `TakeFrontFunction`, …) expanded by `HandshakeLowering`. The lane-level
 ones work on any vector `T[w]`, finding each lane's bits with `ViewLayout.selectedBits`, and read no field: `keep`
-is the user's to realign alongside `data`. A `@valid` function that holds state gets an
+is the user's to realign alongside `data`. `buffer_ram` is
+one `RamFifoFunction`, which `HandshakeLowering` expands into pointers, a count and a `MemoryFunction` - the one
+primitive it creates that is **not** gates or registers: a RAM (one write port, one registered read port, contents never
+reset) that reaches Verilog as an array plus an `always` block, so synthesis infers block or LUT RAM, and that
+`simengine` keeps as state beside its registers (`ModulePlan.memoryNodes`). Its `combinationalPaths` is empty, so
+timing analysis treats it as a register: its read data starts a path and its inputs end one. A `@valid` function that holds state gets an
 `island$$enable` input (`ProgramContext.needsEnable`) — coercion C drives it with the island's `fire` to freeze
 the callee's state — and because that makes a C island's control and callee depend on each other at instance
 granularity, `simengine`'s `PlanBuilder` iterates such strongly connected groups to a fixpoint instead of

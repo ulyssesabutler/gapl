@@ -28,7 +28,8 @@ object HandshakeLowering {
         get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction ||
             this is AccumulatorFunction || this is StageTrackerFunction || this is ChannelBufferFunction ||
             this is TakeFrontFunction || this is DropFrontFunction || this is SpliceFunction || this is TrimLastFunction ||
-            this is RegroupFunction || this is LaneScheduleFunction || this is LifecycleFlagQueueFunction || this is StageDelayFunction
+            this is RegroupFunction || this is LaneScheduleFunction || this is LifecycleFlagQueueFunction || this is StageDelayFunction ||
+            this is RamFifoFunction
 
     /** Whether [function] is a handshake primitive - one this lowers. */
     fun isHandshakePrimitive(function: PredefinedFunction) = function.isHandshake
@@ -61,6 +62,7 @@ object HandshakeLowering {
                     is AccumulatorFunction -> accumulator(gates, function, sources)
                     is StageTrackerFunction -> stageTracker(gates, function, sources, assertions, module.invocation.gaplFunctionName)
                     is ChannelBufferFunction -> channelBuffer(gates, function, sources)
+                    is RamFifoFunction -> ramFifo(gates, function, sources)
                     is TakeFrontFunction -> takeFront(gates, function, sources)
                     is DropFrontFunction -> dropFront(gates, function, sources)
                     is SpliceFunction -> splice(gates, function, sources)
@@ -683,6 +685,47 @@ object HandshakeLowering {
     }
 
     /*
+     * See RamFifoFunction. `stored` counts the items written but not yet read out; `held` marks the memory's read
+     * register as holding the head, the item offered. An item is read out (`fetch`) when there is one and the head is
+     * empty or leaving, and the pointers wrap at the capacity. Returns `in_ready`, `out_valid` (held), the head's bits.
+     */
+    private fun ramFifo(gates: Gates, function: RamFifoFunction, sources: List<OutputWire>): List<OutputWire> {
+        val width = function.width
+        val capacity = function.capacity
+        val inValid = sources[0]
+        val inData = sources.subList(1, 1 + width)
+        val outReady = sources[1 + width]
+        val addressBits = function.addressBits
+        val countBits = 32 - Integer.numberOfLeadingZeros(capacity)
+
+        val (writeNext, write) = gates.registers(addressBits)
+        val (readNext, read) = gates.registers(addressBits)
+        val (storedNext, stored) = gates.registers(countBits)
+        val (heldNext, held) = gates.register()
+
+        val total = gates.add(stored, gates.widen(held, countBits))
+        val inReady = gates.lessThan(total, gates.literal(countBits, capacity.toBigInteger()))
+        val push = gates.and(listOf(inValid, inReady))
+        val pop = gates.and(listOf(held, outReady))
+        val nonEmpty = gates.not(gates.equal(stored, gates.literal(countBits, BigInteger.ZERO)))
+        val fetch = gates.and(listOf(nonEmpty, gates.or(listOf(gates.not(held), pop))))
+
+        fun advance(pointer: List<OutputWire>): List<OutputWire> {
+            val wraps = gates.equal(pointer, gates.literal(addressBits, (capacity - 1).toBigInteger()))
+            return gates.mux(wraps, gates.add(pointer, gates.literal(addressBits, BigInteger.ONE)), gates.literal(addressBits, BigInteger.ZERO))
+        }
+        writeNext.zip(gates.mux(push, write, advance(write))).forEach { (next, value) -> gates.drive(next, value) }
+        readNext.zip(gates.mux(fetch, read, advance(read))).forEach { (next, value) -> gates.drive(next, value) }
+        val one = gates.literal(countBits, BigInteger.ONE)
+        val pushed = gates.mux(push, stored, gates.add(stored, one))
+        storedNext.zip(gates.mux(fetch, pushed, gates.subtract(pushed, one))).forEach { (next, value) -> gates.drive(next, value) }
+        gates.drive(heldNext, gates.or(listOf(fetch, gates.and(listOf(held, gates.not(pop))))))
+
+        val head = gates.memory(MemoryFunction(width, capacity), listOf(push) + write + inData + listOf(fetch) + read)
+        return listOf(inReady, held) + head
+    }
+
+    /*
      * See StageTrackerFunction. Returns `active_k`, in stage order. One register per stage after the first, so the
      * all-zero reset state is stage 0 (one-hot over the rest, with stage 0 active when none is set).
      */
@@ -781,6 +824,27 @@ object HandshakeLowering {
             node(MuxFunction(WireInterfaceStructure, 2, 1), listOf(selector, whenFalse, whenTrue)).outputWires().single()
 
         fun drive(input: InputWire, source: OutputWire) = module.connect(input, source)
+
+        // Words, least significant bit first, for RamFifoFunction's pointers and count.
+
+        fun literal(width: Int, value: BigInteger): List<OutputWire> = node(LiteralFunction(width, value), emptyList()).outputWires()
+
+        /** [bit] as the low bit of a [width]-bit word. */
+        fun widen(bit: OutputWire, width: Int): List<OutputWire> = listOf(bit) + (if (width > 1) literal(width - 1, BigInteger.ZERO) else emptyList())
+
+        fun add(a: List<OutputWire>, b: List<OutputWire>): List<OutputWire> = node(AdditionFunction(a.size), a + b).outputWires()
+
+        fun subtract(a: List<OutputWire>, b: List<OutputWire>): List<OutputWire> = node(SubtractionFunction(a.size), a + b).outputWires()
+
+        fun equal(a: List<OutputWire>, b: List<OutputWire>): OutputWire = node(EqualsFunction(a.size), a + b).outputWires().single()
+
+        fun lessThan(a: List<OutputWire>, b: List<OutputWire>): OutputWire = node(LessThanFunction(a.size), a + b).outputWires().single()
+
+        /** `selector ? whenTrue : whenFalse`, a word. */
+        fun mux(selector: OutputWire, whenFalse: List<OutputWire>, whenTrue: List<OutputWire>): List<OutputWire> =
+            node(MuxFunction(VectorInterfaceStructure(WireInterfaceStructure, whenFalse.size), 2, 1), listOf(selector) + whenFalse + whenTrue).outputWires()
+
+        fun memory(function: MemoryFunction, inputs: List<OutputWire>): List<OutputWire> = node(function, inputs).outputWires()
 
         /** A simulation-time check: the simulator stops with `message` if `violated` is high at a clock edge. */
         fun check(violated: OutputWire, message: String) {
