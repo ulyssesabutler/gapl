@@ -148,7 +148,7 @@ object PredefinedFunctionNodeCreator {
 
         return Assignment(
             destReference = Reference(Identifier.wire(result)),
-            expression = IntLiteral(value)
+            expression = IntLiteral(value, result.wires.size)
         )
     }
 
@@ -279,7 +279,7 @@ object PredefinedFunctionNodeCreator {
                             then = listOf(
                                 NonBlockingAssignment(
                                     variableName = Reference(registerName),
-                                    expression = IntLiteral(default),
+                                    expression = IntLiteral(default, current.wires.size),
                                 )
                             ),
                         ),

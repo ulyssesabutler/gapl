@@ -207,6 +207,10 @@ statements, with range-coalescing so consecutive same-source-vector bit connecti
 nor a register is `MemoryFunction` (from `buffer_ram`), emitted as the `Memory` statement: an array, a read register,
 and one `always @(posedge clock) if (enable)` block, written so Vivado infers RAM.
 
+Constants are bare decimals (`IntLiteral`), except one of 2^31 or more going into a wire wider than 32 bits, which
+is written sized (`128'h2b7e...`): Verilog reads a bare decimal as a signed 32-bit integer, so Vivado silently cut
+such a constant to 32 bits and Verilator refused it (`VerilogLiteralTest`; found by netfpga's direct/aes-ctr key).
+
 ### Packaging
 
 `build.gradle.kts` uses the `application` plugin (`mainClass = "com.uabutler.GAPLKt"`,
