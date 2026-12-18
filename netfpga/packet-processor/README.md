@@ -6,7 +6,7 @@ Once this package has been downloaded, and Vivado has been installed (on Cyclops
 
 ## Testing the implementation on Ravnica
 
-Copy the resulting `reference_switch.bit` file onto Ravnica (where the FPGA is located) and flash it to the FPGA.
+Copy the resulting `gapl_wrapped.bit` file onto Ravnica (where the FPGA is located) and flash it to the FPGA.
 
 Now, we can test it using the traffic generator, found in [this repository](https://github.com/ulyssesabutler/traffic-generator).
 

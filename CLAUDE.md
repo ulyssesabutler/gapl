@@ -55,7 +55,11 @@ Concretely, as Gradle subprojects:
   it's a `simengine`-backed counterpart to `netfpga/kernel-test`'s Verilator harness (same
   packet-in/packet-out `test.properties` vectors, one shared CLI wrapper for every application, no
   Vivado/Verilog involved), so it's relevant to general GAPL/simengine work too, not just hardware
-  builds.
+  builds. The NetFPGA GAPL kernels live in `netfpga/kernels/<wrapper>/<application>/`, chosen with
+  `-PprogramName=<wrapper>/<application>`: `wrapped/` holds `@pure` kernels driven through the hand-written
+  Verilog wrapper (NetFPGA project `packet-processor/projects/gapl_wrapped`, formerly `reference_switch`),
+  `direct/` the `@ready_valid` rewrites, which go straight onto the AXI-Stream bus (project `gapl_direct`, being
+  built - `brainstorming/claude/netfpga-integration.md`). The wrapper picks the project.
 - **`latency-finder`** — a small utility subproject, works with retiming delay models
   (`latency-finder/delay.yaml`).
 - **`python-tests`** — standalone Python scripts, unrelated to the Gradle build.
@@ -129,7 +133,7 @@ Concretely, as Gradle subprojects:
   parameters (`interface pair(T: interface, U: interface)`,
   `function iterate(I: interface, factor: integer, operation: I => I)`), there is no `<>` syntax and no
   `parameter` keyword, and `parameterDefinitionType` is `integer | interface | <inputs> => <outputs>`.
-  Check the grammar, or a current `.gapl` file under `netfpga/src/`, before writing GAPL.
+  Check the grammar, or a current `.gapl` file under `netfpga/kernels/`, before writing GAPL.
 - **Uncommitted work does not survive.** Sessions run in ephemeral containers that get reclaimed; a
   design document written but not pushed is lost with the container. Commit and push anything worth
   keeping before the session goes idle.

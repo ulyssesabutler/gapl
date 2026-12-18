@@ -146,13 +146,13 @@ already optimized. Full detail, numbers, and log excerpts: `brainstorming/todo.m
 
 - `netfpga/build.gradle.kts` - the `makeSynthShell`/`makeBuild` task split, all IP-core packaging
   tasks, Gradle-level incrementality.
-- `netfpga/packet-processor/projects/reference_switch/hw/Makefile` - `create_project`'s `.xpr`
+- `netfpga/packet-processor/projects/gapl_wrapped/hw/Makefile` - `create_project`'s `.xpr`
   existence check, `identifier`/`create_project`/`run_synth`/`run_impl`/`export_to_sdk`/`load_elf`
   targets.
-- `netfpga/packet-processor/projects/reference_switch/Makefile` - the vendored `all`/`clean`
+- `netfpga/packet-processor/projects/gapl_wrapped/Makefile` - the vendored `all`/`clean`
   entrypoint that Gradle now deliberately bypasses for iterative builds (still available for a
   guaranteed from-scratch build).
-- `netfpga/packet-processor/projects/reference_switch/hw/tcl/{run_synth,run_impl,load_elf}.tcl` -
+- `netfpga/packet-processor/projects/gapl_wrapped/hw/tcl/{run_synth,run_impl,load_elf}.tcl` -
   the actual Vivado flow, including the `gapl_fail_if_run_failed` failure-propagation helper, the
   `gapl_kernel_ip`/`identifier_ip` refresh logic, and the (currently still wired up but
   ineffective) `incremental_checkpoint` logic.

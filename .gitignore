@@ -85,12 +85,12 @@ intellij-plugin/src/main/resources/server/
 **/ip/**
 **/ipshared/**
 **/ip_repo/**
-**/reference_switch.runs/**
-**/reference_switch.srcs/**
-**/reference_switch.cache/**
+**/gapl_*.runs/**
+**/gapl_*.srcs/**
+**/gapl_*.cache/**
 **/*v*_*_*/**
 **/.metadata/**
-netfpga/packet-processor/projects/reference_switch/hw/create_ip/rom_data.txt
+netfpga/packet-processor/projects/*/hw/create_ip/rom_data.txt
 .Xil
 clockInfo.txt
 xsim.dir

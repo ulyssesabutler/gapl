@@ -34,12 +34,17 @@ val sumeFolder = propOrEnv(
 val xilinxPath = optPropOrEnv("xilinxPath", "XILINX_PATH", "/tools/Xilinx/Vivado/2020.1")
 val vitisPath  = optPropOrEnv("vitisPath",  "VITIS_PATH",  "/tools/Xilinx/Vitis/2020.1")
 
-// Project name within SUME projects
-val nfProjectName = propOrEnv("nfProjectName", "NF_PROJECT_NAME", "reference_switch")
-
-// Program Name
+// The kernel to build: a directory under kernels/, written <wrapper>/<application> - `wrapped/crc32` (a @pure kernel
+// inside the hand-written Verilog wrapper) or `direct/crc32` (a @ready_valid kernel on the AXI-Stream bus itself).
 val programName = propOrEnv("programName", "PROGRAM_NAME", null)
 val programVariationName = propOrEnv("programVariationName", "PROGRAM_VARIATION_NAME", null)
+
+// The NetFPGA project (the hardware shell) the kernel goes into, chosen by the kernel's wrapper: gapl_wrapped for
+// kernels/wrapped/…, gapl_direct for kernels/direct/…. Deliberately not read from the environment: NetFPGA's
+// tools/settings.sh exports NF_PROJECT_NAME / NF_DESIGN_DIR, and a stale export would build a kernel into the wrong
+// shell. -PnfProjectName still overrides it.
+val kernelWrapper = programName.substringBefore('/')
+val nfProjectName = (findProperty("nfProjectName") as String?) ?: "gapl_$kernelWrapper"
 
 // GAPL: the exact part string create_project.tcl itself uses (`set device`) - solveClkWizConfig
 // needs the same one, since the MMCM's valid VCO/divide range is speed-grade-specific.
@@ -60,7 +65,7 @@ val constraints      = "$sumeFolder/lib/hw/std/constraints"
 val xilinxIpFolder   = "$sumeFolder/lib/hw/xilinx/cores"
 
 // NF_DESIGN_DIR can be overridden, else derive from projects/NF_PROJECT_NAME
-val nfDesignDir = optPropOrEnv("nfDesignDir", "NF_DESIGN_DIR") ?: "$projects/$nfProjectName"
+val nfDesignDir = (findProperty("nfDesignDir") as String?) ?: "$projects/$nfProjectName"
 
 // Work dir default
 val tmpDir    = System.getenv("TMPDIR") ?: "/tmp"
@@ -80,8 +85,8 @@ val pythonPath = listOf(
     "$sumeFolder/tools/scripts/NFTest"
 ).joinToString(":")
 
-val gaplSrcRoot = layout.projectDirectory.dir("src/$programName").asFile
-val configSrcRoot = layout.projectDirectory.dir("src/$programName/$programVariationName").asFile
+val gaplSrcRoot = layout.projectDirectory.dir("kernels/$programName").asFile
+val configSrcRoot = layout.projectDirectory.dir("kernels/$programName/$programVariationName").asFile
 
 val delayModelPath = propOrEnv("delayModelPath", "DELAY_MODEL_PATH", "delay.yaml")
 
@@ -111,7 +116,7 @@ fun ensureUnder(parent: File, child: File): Boolean =
     child.canonicalPath.startsWith(parent.canonicalPath + File.separator)
 
 val gaplTargetFile = File(gaplSrcRoot, "processor.gapl").also {
-    if (!it.exists()) throw GradleException("Missing .gapl file under src/$programName (looked at ${it.absolutePath})")
+    if (!it.exists()) throw GradleException("Missing .gapl file under kernels/$programName (looked at ${it.absolutePath})")
 }
 
 // Output directory for generated Verilog
@@ -225,7 +230,7 @@ tasks.register<Exec>("printEnv") {
 
 tasks.register("generateGaplVerilog") {
     group = "netfpga"
-    description = "Compile specified *.gapl and copy wrapper.v (under src/$programName) to Verilog into build/verilog"
+    description = "Compile specified *.gapl and copy wrapper.v (under kernels/$programName) to Verilog into build/verilog"
 
     // The compiler distribution is a real input, not just an ordering dependency. `dependsOn` alone
     // guarantees installDist runs first but does not dirty this task when the compiler changes, so a
@@ -352,7 +357,7 @@ tasks.register<Exec>("solveClkWizConfig") {
     outputs.file(achievedPeriodFile)
 
     val solverScript = layout.projectDirectory.file(
-        "packet-processor/projects/reference_switch/hw/tcl/solve_clk_wiz.tcl"
+        "packet-processor/projects/$nfProjectName/hw/tcl/solve_clk_wiz.tcl"
     )
 
     doFirst {
@@ -809,13 +814,13 @@ tasks.register<Exec>("runSimulation") {
     description = "Run tools/scripts/nf_test.py sim with NetFPGA env and Vivado"
     workingDir = rootProject.projectDir
     exportNetfpgaEnv()
-    // reference_switch_sim.tcl reads hw/constraints/nf_sume_general.xdc into a constraints
+    // <project>_sim.tcl reads hw/constraints/nf_sume_general.xdc into a constraints
     // fileset just like create_project.tcl does, so simulation needs it installed too.
-    // packageCoreGaplKernel: reference_switch_sim.tcl now create_ips gapl_kernel_ip from
+    // packageCoreGaplKernel: <project>_sim.tcl now create_ips gapl_kernel_ip from
     // lib/hw/contrib/cores/gapl_kernel_v1_0_0 (see that file) just like create_project.tcl does -
     // without this dependency, a pure application switch could simulate a stale previously-packaged
     // kernel instead of the currently-installed one.
-    // installClkWizConfig: reference_switch_sim.tcl also sources tcl_generated/clk_wiz_config.tcl,
+    // installClkWizConfig: <project>_sim.tcl also sources tcl_generated/clk_wiz_config.tcl,
     // same as create_project.tcl, so simulation's clk_wiz_ip can't drift from the real one either.
     dependsOn("installGaplVerilog", "installConstraints", "installClkWizConfig", "makeInit", "makeIPs", "packageCoreGaplKernel")
 
@@ -843,10 +848,25 @@ tasks.register<Exec>("runSimulation") {
         echo "[netfpga:runSimulation] Running: ./nf_test.py sim --major $major --minor $minor $guiFlag"
 
         cd "${'$'}script_dir"
+        # nf_test.py exits 0 even when the simulation or its log reconciliation fails (make's error and the
+        # reconcile scripts' exit status are dropped on the way up), so the verdict is read from the output: at least
+        # one "Reconciliation of" block, and no FAIL line. A GUI run does not reconcile, so it is not checked.
+        log="${'$'}(mktemp)"
         if [ -x "./nf_test.py" ]; then
-          ./nf_test.py sim --major "$major" --minor "$minor" $guiFlag
+          ./nf_test.py sim --major "$major" --minor "$minor" $guiFlag 2>&1 | tee "${'$'}log"
         else
-          python3 ./nf_test.py sim --major "$major" --minor "$minor" $guiFlag
+          python3 ./nf_test.py sim --major "$major" --minor "$minor" $guiFlag 2>&1 | tee "${'$'}log"
+        fi
+        if [ -z "$guiFlag" ]; then
+          if ! grep -q "^Reconciliation of" "${'$'}log"; then
+            echo "[netfpga:runSimulation] FAILED: the simulation never reached log reconciliation (see the output above)" >&2
+            exit 1
+          fi
+          if grep -q "^[[:space:]]*FAIL" "${'$'}log"; then
+            echo "[netfpga:runSimulation] FAILED: an interface's packets or the registers did not match" >&2
+            exit 1
+          fi
+          echo "[netfpga:runSimulation] PASSED: every interface's packets matched"
         fi
     """.trimIndent()))
 }
@@ -1118,7 +1138,7 @@ tasks.register<Exec>("programFPGA") {
     description = "Program the FPGA with the built bitstream via Vivado batch + Tcl"
     dependsOn("build")
 
-    val bitfile = layout.projectDirectory.file("packet-processor/projects/reference_switch/bitfiles/reference_switch.bit")
+    val bitfile = file("$nfDesignDir/bitfiles/$nfProjectName.bit")
 
     inputs.file(bitfile)
     // Deliberately always reprogram rather than trying to detect whether the board already has
@@ -1140,7 +1160,7 @@ tasks.register<Exec>("programFPGA") {
 
         vivado -mode batch -nojournal -nolog \
           -source tcl/program.tcl \
-          -tclargs "${bitfile.asFile.absolutePath}"
+          -tclargs "${bitfile.absolutePath}"
         """.trimIndent()
     )
 }

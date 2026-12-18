@@ -80,12 +80,12 @@ class NetFPGABuilder(
 
     private fun getReportDirectory(projectRoot: File) = File(
         projectRoot,
-        "netfpga/packet-processor/projects/reference_switch/hw/project"
+        "netfpga/packet-processor/projects/gapl_wrapped/hw/project"
     )
 
     private fun getBitsreamFile(projectRoot: File) = File(
         projectRoot,
-        "netfpga/packet-processor/projects/reference_switch/bitfiles/reference_switch.bit"
+        "netfpga/packet-processor/projects/gapl_wrapped/bitfiles/gapl_wrapped.bit"
     )
 
     fun logReports(clockPeriodLog: LogHandler.ClockPeriodLog) {

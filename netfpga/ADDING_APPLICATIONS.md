@@ -1,14 +1,25 @@
 # Adding a new NetFPGA application
 
 A NetFPGA "application" is a GAPL packet-body processor plus the test vectors that pin down its
-correctness. This doc covers the steps to add one and, in particular, how to write real
+correctness. There are two kinds, by how the kernel meets the NetFPGA pipeline, each in its own directory and
+built into its own NetFPGA project:
+
+- `netfpga/kernels/wrapped/<app-name>/` - a `@pure` kernel over a record port, driven through the hand-written
+  Verilog wrapper (padder, mutual exclusion, controller, byte reversal) in project `gapl_wrapped`. The contract
+  below is this one.
+- `netfpga/kernels/direct/<app-name>/` - a `@ready_valid` kernel over `infinite(stream(axi_beat))`, its handshake
+  ports going straight onto the AXI-Stream bus in project `gapl_direct`, which is still being built (2e; see
+  `brainstorming/claude/netfpga-integration.md`). Until then these run in `sim-kernel-test` only; see an existing one
+  for the contract.
+
+An application is chosen as `-PprogramName=<wrapped|direct>/<app-name>`, and the first part picks the project. This doc covers the steps to add one and, in particular, how to write real
 (non-placeholder) test vectors - the part that isn't obvious from just reading an existing app's
 `processor.gapl`.
 
 ## Directory layout
 
 ```
-netfpga/src/<app-name>/
+netfpga/kernels/<wrapped|direct>/<app-name>/
     processor.gapl        # the application itself - shared by every variation below
     test.properties        # test vectors - also shared by every variation
     <variation-name>/
@@ -44,7 +55,7 @@ combinational pass over one beat with no state across beats, `md5-stream`/`md5-s
 an app that needs to accumulate state across a multi-beat packet in a register.
 
 Once `processor.gapl` exists, `./gradlew :compiler:installDist` followed by
-`compiler/build/install/gapl/bin/gapl --flatten all -o /tmp/out.v netfpga/src/<app-name>/processor.gapl`
+`compiler/build/install/gapl/bin/gapl --flatten all -o /tmp/out.v netfpga/kernels/wrapped/<app-name>/processor.gapl`
 is the fastest way to get a real compiler error message while you're still iterating - much faster
 than waiting on a full Gradle/Verilator/Vivado round trip.
 
@@ -105,13 +116,13 @@ only then worth also confirming through the Verilator path.
 Fast path, no Verilog/Vivado involved - compiles straight from GAPL source through `simengine`:
 
 ```
-./gradlew :netfpga:runSimKernelTest -PprogramName=<app-name> -PprogramVariationName=<variation-name>
+./gradlew :netfpga:runSimKernelTest -PprogramName=wrapped/<app-name> -PprogramVariationName=<variation-name>
 ```
 
 Slower, higher-fidelity path - compiles GAPL to real Verilog and runs it through Verilator:
 
 ```
-./gradlew :netfpga:runKernelTest -PprogramName=<app-name> -PprogramVariationName=<variation-name>
+./gradlew :netfpga:runKernelTest -PprogramName=wrapped/<app-name> -PprogramVariationName=<variation-name>
 ```
 
 Both read the same `test.properties` and print a pass/fail per packet/beat. Get a new application
@@ -121,7 +132,7 @@ just a test vector you haven't yet confirmed independently.
 
 ## Program variations (brief)
 
-Each subdirectory under `netfpga/src/<app-name>/` is a "variation" - the same `processor.gapl`
+Each subdirectory under `netfpga/kernels/<wrapper>/<app-name>/` is a "variation" - the same `processor.gapl`
 compiled with different settings (retiming on/off, which solver, flatten mode, clock period, ...),
 each with its own `compile.properties`. The exact set of available settings is subject to change -
 see `netfpga/build.gradle.kts`'s own property-reading code (`propString`/`propBool` calls) and an

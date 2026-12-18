@@ -1,8 +1,23 @@
 # 2e: GAPL kernels on the NetFPGA — plan
 
-**Status: proposed 2026-12-18, not yet agreed.** Nothing here is decided until the author says so; once it is, this
-becomes the entry point for 2e (type-system.md §1's stage table, row 2e), as `netfpga-partial-synthesis.md` is for the
-build-speed work.
+**Status: agreed 2026-12-18, with the author renaming things** (below, "Names"). The entry point for 2e (type-system.md
+§1's stage table, row 2e), as `netfpga-partial-synthesis.md` is for the build-speed work. Open questions 3 and 4 at the
+end are still open.
+
+**Names (decided 2026-12-18).** The two ways a kernel meets the pipeline are *wrapped* (a `@pure` kernel inside the
+hand-written Verilog wrapper) and *direct* (a `@ready_valid` kernel on the AXI-Stream bus itself), and the same word
+names both the NetFPGA project (the hardware shell) and the directory of GAPL kernels built into it:
+
+| | wrapped | direct |
+|---|---|---|
+| NetFPGA project | `packet-processor/projects/gapl_wrapped` (was `reference_switch`) | `packet-processor/projects/gapl_direct` |
+| GAPL kernels | `netfpga/kernels/wrapped/<app>/` (was `netfpga/src/<app>/`) | `netfpga/kernels/direct/<app>/` (the `layer2-*` applications, prefix dropped: `layer2-crc32` is `direct/crc32`) |
+
+A kernel is chosen as `-PprogramName=wrapped/crc32` or `direct/crc32`, and the first part picks the project, so a
+kernel cannot be built into the wrong shell. "Switch" is dropped from the names: the shell is still NetFPGA's learning
+switch, but that is not what tells the two apart. Two directories rather than one told apart by configuration,
+because a wrapped and a direct kernel are different source with different top-level contracts, not one source compiled
+two ways. Notes written before 2026-12-18 use the old names.
 
 ## Where things stand
 
@@ -53,19 +68,19 @@ gapl_wrapper:  axis_pad_output -> axis_mutual_exclusion -> processor_controller
 
 Most of `netfpga/build.gradle.kts`'s 1,170 lines are in this second list, and they were expensive to get right.
 
-## Recommendation: one subproject, a second NetFPGA project inside it
+## Decided: one subproject, a second NetFPGA project inside it
 
-**Keep the `netfpga` Gradle subproject. Inside the vendored tree, add a second NetFPGA project, `projects/gapl_switch`
-(copied from `reference_switch`, then stripped). Put the new applications under a new root, `netfpga/apps/<name>/`.**
+**Keep the `netfpga` Gradle subproject. Inside the vendored tree, add a second NetFPGA project, `projects/gapl_direct`
+(copied from `gapl_wrapped`, then stripped), its kernels under `netfpga/kernels/direct/`.**
 
 - **The project is the natural seam.** A NetFPGA project (`projects/<name>/hw/{hdl,tcl,constraints}`) is the unit
   NetFPGA itself builds, and the build already chooses one with `nfProjectName`. Everything that changes lives inside
   a project; everything that stays the same lives outside one.
-- **Old applications keep building, untouched, on `reference_switch`.** They become the baseline for the comparison
+- **Old applications keep building, untouched, on `gapl_wrapped`.** They become the baseline for the comparison
   that matters: the same algorithm as wrapper plus `@pure` kernel versus a `@ready_valid` kernel, in LUTs,
   flip-flops and clock. They can be deleted once nothing needs them.
-- **Choosing an application chooses its project.** An application under `apps/` builds on `gapl_switch`, one under
-  `src/` on `reference_switch`. The build branches in a few places (source root, contract, the kernel core's file
+- **Choosing an application chooses its project.** A kernel under `kernels/direct/` builds on `gapl_direct`, one
+  under `kernels/wrapped/` on `gapl_wrapped`. The build branches in a few places (source root, contract, the kernel core's file
   list, which test driver to use), not throughout.
 
 **Why not a new subproject.** It would mean copying the build script, or first moving it into a shared `buildSrc`
@@ -75,7 +90,7 @@ it. A new subproject pays off only if the old one is to be frozen for good. "Bre
 buys nothing a separate project directory doesn't already give.
 
 **The one case for a new subproject** is if the build script is to be rewritten anyway: a much smaller one for the
-new contract, leaving the old one to rot. That can still happen later, once `gapl_switch` shows what the new build
+new contract, leaving the old one to rot. That can still happen later, once `gapl_direct` shows what the new build
 actually needs. It is easier to extract a working thing than to design one in advance.
 
 ## The plan, in stages
@@ -88,14 +103,16 @@ Each stage ends on the board. Every application climbs the same test ladder:
 
 ### Stage 0 — layout and harnesses (no board)
 
-- `projects/gapl_switch`: a copy of `reference_switch` whose `packet_processor` keeps the beat-counting hook for now,
+- The rename above: `reference_switch` → `gapl_wrapped`, `src/` → `kernels/wrapped/`, `layer2-*` →
+  `kernels/direct/*`.
+- `projects/gapl_direct`: a copy of `gapl_wrapped` whose `packet_processor` keeps the beat-counting hook for now,
   but whose kernel IP (`gapl_stream_kernel`, a new core beside `gapl_kernel`) is a thin adapter:
   - AXI-Stream names on the outside, the kernel's `i$$valid` / `i$$ready` / `i$$last` / `o$$…` ports on the inside;
   - nothing else, no padder, mutex or controller.
 - **Byte order moves into GAPL:** a shared prelude does what `reverse_bytes` did, with `reverse` from the stdlib.
   The adapter is then pure renaming.
-- `netfpga/apps/<name>/` mirrors `src/<name>/` (`processor.gapl`, `test.properties`, variation directories). Plus
-  `netfpga/apps/common/*.gapl`, a prelude of shared declarations (`axi_beat`, the header views, byte-order helpers),
+- `netfpga/kernels/direct/<app>/` has the same layout as `kernels/wrapped/<app>/` (`processor.gapl`,
+  `test.properties`, variation directories). Plus `netfpga/kernels/prelude/*.gapl`, a prelude of shared declarations (`axi_beat`, the header views, byte-order helpers),
   concatenated before the application by the build. This is the same trick the stdlib uses.
 - `kernel-test` learns the handshake contract: inputs offered with random gaps and held until taken, outputs with
   random `ready`, as `sim-kernel-test --backpressure` does. The same `test.properties` drives it.
@@ -112,14 +129,14 @@ Each stage ends on the board. Every application climbs the same test ladder:
   thing that proves the adapter, the handshake and the build.
 - Then `layer2-aes-ctr`, the kernel the 2e row names: a loop (the counter), a pipelined AES core, length-preserving
   (the IV stays in clear).
-- **Measure** each against its old `src/` version on `reference_switch`: LUTs, flip-flops, BRAM, achieved clock. This
+- **Measure** each against its wrapped version (`kernels/wrapped/<app>` on `gapl_wrapped`): LUTs, flip-flops, BRAM, achieved clock. This
   is the first hardware number for what layer 3's `ready` path costs (§10 item 11), and the first check that the
   delay model's predictions hold on the board.
 - **Done when** `processor_controller` and the mutex are out of the build for these two, and both pass on the board.
 
 ### Stage 2 — whole packets: kernels that write their own headers
 
-- `packet_processor` in `gapl_switch` shrinks to the kernel. There is no beat counting and no padder, and `hw-test`
+- `packet_processor` in `gapl_direct` shrinks to the kernel. There is no beat counting and no padder, and `hw-test`
   sends ordinary UDP packets of any length.
 - **The kernel's beat carries `tuser`:** `axi_beat { data; keep; user: wire[128] }`. NetFPGA's metadata
   (length, source and destination ports) lives on the first beat, so it is just a field of the first header stage's
@@ -161,10 +178,9 @@ These are new applications, not ports; each picked for what it proves:
 
 ## Open questions for the author
 
-1. **One subproject with a second NetFPGA project (recommended), or a new subproject?** This decides how stage 0 is
-   built.
-2. **Must the old `src/` applications stay buildable for the board?** The recommendation assumes yes, as the
-   comparison baseline. If not, `gapl_switch` can simply replace `reference_switch`.
+1. ~~**One subproject with a second NetFPGA project, or a new subproject?**~~ One subproject (decided 2026-12-18).
+2. ~~**Must the wrapped applications stay buildable for the board?**~~ Yes, as the comparison baseline (agreed with
+   the plan, 2026-12-18).
 3. **The clock target for the board builds.** `clockPeriodNs` defaults to 10 ns, and the whole datapath runs on that
    clock, not just the kernel. Moving to 5 ns (the SUME reference design's 200 MHz) is what would make retiming
    visible on the board.

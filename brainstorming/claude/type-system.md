@@ -4059,7 +4059,7 @@ tree during the 2026-09 merge of this document — locations below are current a
   **Caveat:** `SccSolver.kt:18-20` and `DagSolver.kt:22-23` (same package as `MinimalRegisterSolver`)
   both carry comments saying they do *not* enforce this invariant, citing `brainstorming/todo.md` —
   unverified whether that matters for where those solvers are actually used.
-- **`gapl_wrapper.v`** (`netfpga/packet-processor/projects/reference_switch/hw/hdl/gapl_wrapper.v`)
+- **`gapl_wrapper.v`** (`netfpga/packet-processor/projects/gapl_wrapped/hw/hdl/gapl_wrapper.v`)
   instantiates `packet_body_processor` with `.clock`, `.reset`, **`.enable`**, and
   `i$data/valid/keep/last` — **no `ready` on the kernel at all**. `processor_controller`
   (`.../hw/hdl/util/processor_controller.v`) drives that `enable` from an internal FSM gated on AXI
@@ -4112,7 +4112,7 @@ tree during the 2026-09 merge of this document — locations below are current a
   information (contrast the combinational-loop check, which is whole-program and runs after all modules
   build).
 - **There is a hand-written `axis_*` utility library** at
-  `netfpga/packet-processor/projects/reference_switch/hw/hdl/util/axis/` — roughly fourteen modules
+  `netfpga/packet-processor/projects/gapl_wrapped/hw/hdl/util/axis/` — roughly fourteen modules
   including `axis_parser`, `axis_trim_front`, `axis_data_width_converter`, `axis_queue`,
   `axis_hold_metadata`, `axis_3_to_1_arbiter`, `axis_mutual_exclusion`. This is, in effect, the
   hand-written version of the stdlib this design implies, and it is the right baseline to compare

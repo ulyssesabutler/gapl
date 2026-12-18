@@ -31,7 +31,7 @@
 export SUME_FOLDER=${HOME}/workspace/gapl/netfpga/packet-processor
 export XILINX_PATH=/tools/Xilinx/Vivado/2020.1
 export VITIS_PATH=/tools/Xilinx/Vitis/2020.1
-export NF_PROJECT_NAME=reference_switch
+export NF_PROJECT_NAME=gapl_wrapped
 export PROJECTS=${SUME_FOLDER}/projects
 export CONTRIB_PROJECTS=${SUME_FOLDER}/contrib-projects
 export IP_FOLDER=${SUME_FOLDER}/lib/hw/std/cores

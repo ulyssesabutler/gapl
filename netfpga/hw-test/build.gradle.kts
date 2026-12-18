@@ -23,7 +23,7 @@ val programName = findProperty("programName")!! as String
 
 // Test vectors are per-application (shared by every variation of the app's processor.gapl),
 // not per-variation.
-val gaplSrcRoot = layout.projectDirectory.dir("../src/$programName").asFile
+val gaplSrcRoot = layout.projectDirectory.dir("../kernels/$programName").asFile
 
 val testPropsFile = gaplSrcRoot.resolve("test.properties")
 val testProps = Properties().apply {

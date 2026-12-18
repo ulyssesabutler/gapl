@@ -10,7 +10,7 @@ object SlackFinder {
 
     private fun getTimingReportFile(projectRoot: File) = File(
         projectRoot,
-        "netfpga/packet-processor/projects/reference_switch/hw/project/reference_switch.runs/impl_1/top_timing_summary_routed.rpt"
+        "netfpga/packet-processor/projects/gapl_wrapped/hw/project/gapl_wrapped.runs/impl_1/top_timing_summary_routed.rpt"
     )
 
     fun getSlack(projectRoot: File): List<Slack> {
