@@ -1508,7 +1508,9 @@ remeasured"; margin 1.35). Same harness as above: `simengine`, retimed against u
   `cms` II 63); bloom-filter's 256-output demux alone needs 4.0 × 1.35 + 0.56 ≈ 6 ns, and one operator cannot be split.
 - *Still pessimistic where logic is linear*: CRC32's 13 stages and the bloom / CMS hashes' 28 sum XOR chains that
   Vivado collapses (todo.md, "Collapse linear (XOR) logic before retiming"). Model numbers only - no Vivado runs of
-  these apps yet, and the margin rests on AES alone.
+  these apps yet, and the margin rests on AES alone. *(2026-12-18: `--collapse-xor` takes `layer2-crc32` to latency 0
+  and `layer2-aes` to 1; bloom's and CMS's paths turned out to be adds, not XOR chains, so they barely move -
+  timing-optimizations.md, "Built 2026-12-18: collapsing linear (XOR) logic".)*
 
 **Logic that needed latency, tested (2026-12-17).** todo.md's "Waiting on 2d" listed two pieces nothing could observe
 while everything was combinational. `IslandRetimingTest` now runs each with pipelined functions; one held, two bugs

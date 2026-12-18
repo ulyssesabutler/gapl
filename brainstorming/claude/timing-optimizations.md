@@ -313,7 +313,52 @@ Units and composition in the compiler (picoseconds; `registerOverhead` and `marg
   see. **Margin 1.35**, covering both AES figures, checked by retiming AES to 4 ns and meeting it. (A first pass took
   each probe's worst run and needed 1.65; the best run is the better measure, above.)
 - *Not captured: linear logic.* CRC32 collapses to 3 LUT levels, which no per-operator sum sees; passes 2 and 3 do not
-  help (todo.md, "Collapse linear (XOR) logic before retiming"). The model is pessimistic there, so retiming adds stages
+  help (todo.md, "Collapse linear (XOR) logic before retiming"). *(Built 2026-12-18 as `--collapse-xor`: "Built
+  2026-12-18: collapsing linear (XOR) logic", below.)* The model is pessimistic there, so retiming adds stages
   it did not need.
 - *Not yet:* more calibration designs (MD5, a `@ready_valid` kernel with its control, CMS); the margin may differ for
   them. 2d's netfpga numbers, measured again with this model.
+
+### Built 2026-12-18: collapsing linear (XOR) logic
+
+`--collapse-xor` (`XorCollapser`, after `--propagate-constants`, before `--reassociate`; needs a delay model). One pass
+where todo.md planned two: the mux rewrite (`s ? (x ^ K) : x` is `x ^ (s & K)`, per bit `x[j] ^ s` or `x[j]`) is just a
+mux being linear, so it is part of one analysis over GF(2).
+
+- *The analysis.* Every output bit of a linear node is the XOR of a set of source bits, plus perhaps 1. Linear: XOR,
+  NOT, an and / or with a constant operand per bit, a shift by a constant, and a mux whose selector is constant or one
+  bit with inputs differing by a constant. Every other output (an add, an AND of two signals, a register, a port, a
+  call, a handshake primitive) is a source; a literal is a constant. A *region* is a connected set of linear nodes; its
+  *roots* are the bits leaving it.
+- *The rebuild.* Each root becomes a tree of one-bit XORs over its sources, Huffman by arrival as pass 3 does (a loop's
+  own sources last), then a NOT if its constant is 1. A region is replaced only if that is earlier - by arrival, or
+  around a loop, ranked as pass 3 ranks - and later by neither, and takes no more one-bit operations than the region's
+  bit operations (a shift's are wiring): it never grows a design. Plain two-input trees, priced per level, already match
+  Vivado (CRC32 below), so there is no n-input XOR primitive and no new delay-model entry.
+- *Measured* (`netfpga/delay.yaml`, flattened, critical path in the model):
+
+  | app | before | after |
+  |---|---|---|
+  | crc32, layer2-crc32 | 94.0 ns (period 127.4) | **1.10 ns (period 2.05; Vivado: 2.1)** |
+  | aes, layer2-aes | 14.5 ns | 10.6 ns |
+  | layer2-aes-ctr | 16.3 ns | 12.5 ns |
+  | regex, layer2-regex | 10.4 / 10.6 ns | 10.0 / 10.2 ns |
+  | bloom-filter, cms (both forms) | 188 / 184 ns | 182 / 178 ns |
+  | md5 family | 189-568 ns | 3% less |
+
+  Retimed to 10 ns: `layer2-crc32` latency 13 → **0**, every register gone (20,782 register bits in its Verilog → 0);
+  `layer2-aes` latency 2 → 1, 15,880 register bits → 7,236. Compile time at most doubles (AES 19 s → 45 s). The Verilog
+  has more lines (one statement per one-bit XOR: CRC32 6.9k → 23.8k), not more logic.
+- *Where it does not help.* Bloom's and CMS's critical paths are 187 32-bit adds (160 of 188 ns) with XORs between
+  them, so only short pieces are linear - the earlier guess that their hashes were XOR chains like CRC32's was wrong;
+  their limit is the adds (passes 3 and 4). MD5's F / G / I mix AND / OR of signals, not linear either. AES keeps its
+  S-box lookups (`Mux[8]` x10 on the path); the XORs between them collapse.
+- *Verified.* `XorCollapserTest`: a byte of CRC32 (34 → at most 12 in the test model, only one-bit XORs left), the mux
+  rule bit by bit, non-linear logic kept as sources, a region kept when not earlier and when it would grow, a loop's
+  own value entering its tree last (iteration bound 6 → 2), and the whole sim-test corpus behaving as before, flattened
+  and module by module. Mutants caught: no loop ranking, the mux rule inverted, no size budget. Separately (a temporary
+  test, removed), crc32, bloom-filter, cms, md5, regex and md5-stream-simple behave as before on random inputs with the
+  real model. Default output byte-identical.
+- *Not yet:* Vivado runs of the collapsed designs; sharing subtrees between roots (each root's tree is its own, so a
+  region with heavy sharing is kept rather than grown); counting a mux whose inputs differ by a non-constant as linear in
+  its selector.

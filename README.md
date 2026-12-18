@@ -31,6 +31,7 @@ off by default; those that need delays read a YAML delay model (`--delay-model F
 |---|---|
 | `--timing-report FILE` | write the critical path and every loop's iteration bound (the clock period no retiming can go below), with source lines |
 | `--propagate-constants` | remove operators that constants reduce to a constant or a copy (`x & 0`, `x + 0`, a mux with a constant selector, ...) |
+| `--collapse-xor` | rebuild linear logic (XORs, constant shifts, muxes like `s ? (x ^ K) : x`) as a shallow tree of one-bit XORs per bit, where that is earlier and no bigger |
 | `--reassociate` | regroup chains of one associative operator so late operands, and a loop's own values, are combined last |
 | `--multi-operand-add` | fuse `(a + b) + c` into one three-operand add where the delay model says it is faster |
 | `--max-fanout N` | mark `enable`, `ready` and wide handshake-control nets `(* max_fanout = N *)` |

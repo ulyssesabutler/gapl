@@ -14,6 +14,7 @@ import com.uabutler.netlistir.transformer.LiteralSimplifier
 import com.uabutler.netlistir.transformer.MultiOperandAdder
 import com.uabutler.netlistir.transformer.PartialConstantPropagator
 import com.uabutler.netlistir.transformer.Reassociator
+import com.uabutler.netlistir.transformer.XorCollapser
 import com.uabutler.netlistir.transformer.PassThroughRemover
 import com.uabutler.netlistir.transformer.Renamer
 import com.uabutler.netlistir.transformer.Retimer
@@ -62,6 +63,8 @@ object Compiler {
         val timingReport: Boolean = false,
         /** Partial constant propagation (pass 2). */
         val propagateConstants: Boolean = false,
+        /** Collapsing linear (XOR) logic into balanced trees per bit (todo.md); needs a delay model. */
+        val collapseXor: Boolean = false,
         /** Reassociation by arrival time (pass 3); needs a delay model. */
         val reassociate: Boolean = false,
         /** Multi-operand addition (pass 4); needs a delay model. */
@@ -200,6 +203,11 @@ object Compiler {
                     add(PartialConstantPropagator)
                 }
 
+                if (options.collapseXor) {
+                    Logger.debug { "XOR Collapser" }
+                    add(XorCollapser(options.effectiveDelayModel!!))
+                }
+
                 if (options.reassociate) {
                     Logger.debug { "Reassociator" }
                     add(Reassociator(options.effectiveDelayModel!!))
@@ -280,6 +288,9 @@ object Compiler {
         val delayModel = options.effectiveDelayModel
         if (options.timingReport && delayModel == null) {
             throw InvalidCompilerOptionsException("--timing-report needs a delay model (--delay-model or --retime)")
+        }
+        if (options.collapseXor && delayModel == null) {
+            throw InvalidCompilerOptionsException("--collapse-xor needs a delay model (--delay-model or --retime)")
         }
         if (options.reassociate && delayModel == null) {
             throw InvalidCompilerOptionsException("--reassociate needs a delay model (--delay-model or --retime)")

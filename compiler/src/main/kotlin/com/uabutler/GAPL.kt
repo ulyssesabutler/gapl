@@ -164,6 +164,13 @@ class Gapl : CliktCommand(name = "gapl") {
             "a mux with a constant selector, ...).",
     ).flag(default = false)
 
+    private val collapseXor: Boolean by option(
+        "--collapse-xor",
+        help = "Rebuild linear logic - XORs, NOTs, constant shifts, and muxes like s ? (x ^ K) : x - as one balanced " +
+            "tree of one-bit XORs per output bit, wherever that finishes earlier without growing the design " +
+            "(CRC32's chain of 256 rounds becomes 8 levels). Needs a delay model.",
+    ).flag(default = false)
+
     private val reassociate: Boolean by option(
         "--reassociate",
         help = "Regroup chains of one associative operator (add, multiply, and/or/xor) so the latest-arriving " +
@@ -204,6 +211,7 @@ class Gapl : CliktCommand(name = "gapl") {
             delayModel = delayModel?.let { createDelayModelFromFile(it) },
             timingReport = timingReport != null,
             propagateConstants = propagateConstants,
+            collapseXor = collapseXor,
             reassociate = reassociate,
             multiOperandAdd = multiOperandAdd,
             maxFanout = maxFanout,

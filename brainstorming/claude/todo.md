@@ -22,7 +22,9 @@ Passes 1–4 and 10 of `timing-optimizations.md` are built, behind flags. What i
   bound and critical-path share — needs the analysis reachable from `lsp`, which does not depend on `compiler`.
 - **Pass 2 only removes whole operators.** Narrowing (an add whose low bits are known zero) is left to synthesis; it
   matters only if our own analysis needs it.
-- **Collapse linear (XOR) logic before retiming** (found calibrating the delay model, 2026-12-17). Unretimed CRC32
+- ~~**Collapse linear (XOR) logic before retiming**~~ Built 2026-12-18 as one pass, `--collapse-xor`
+  (timing-optimizations.md, "Built 2026-12-18: collapsing linear (XOR) logic"): CRC32 94 ns → 1.1 ns in the model,
+  retimed latency 13 → 0. Found calibrating the delay model, 2026-12-17. Unretimed CRC32
   is a chain of 288 XORs and 256 two-input muxes; Vivado maps it to 3 LUT levels (2.1 ns), the model sums 1129 ns,
   and passes 2 and 3 change nothing - the muxes split the XOR runs, and the shifts mix bit positions, which pass 3's
   word-level trees cannot follow. Two new transformers, flagged, before `Retimer`: (1) `s ? (x ^ K) : x` with K

@@ -54,7 +54,8 @@ conditional list and folds over it, **in this order**:
 5. **`PassThroughRemover`** — always runs. Cleans up `PassThroughNode`s left behind as inlining shims
    by `Flattener`, rewiring sinks directly to sources.
 6. **The timing passes**, each only with its flag — `PartialConstantPropagator` (`--propagate-constants`),
-   `Reassociator` (`--reassociate`), `MultiOperandAdder` (`--multi-operand-add`). See "Timing passes" below.
+   `XorCollapser` (`--collapse-xor`), `Reassociator` (`--reassociate`), `MultiOperandAdder` (`--multi-operand-add`).
+   See "Timing passes" below.
 7. **`Retimer`** (only if `--retime` was passed) — see below.
 8. **`Renamer`** — always runs, last. Gives every body node a short synthetic name (`node0`, `node1`,
    ...) per module — post-flattening names get extremely long (concatenated invocation chains), which
@@ -168,6 +169,11 @@ back to `--retime`'s (`Options.effectiveDelayModel`).
   is a constant or a copy of an input bit; never touches registers, handshake primitives or calls. It reuses
   literals by `(size, value)` instead of rerunning `LiteralSimplifier`, whose canonical node names would collide
   with the first run's.
+- **`--collapse-xor`** — `XorCollapser` (todo.md's linear-logic item, not one of the numbered passes): a per-bit
+  analysis over GF(2) - XOR, NOT, and / or with a constant per bit, constant shifts, and a mux whose inputs differ by a
+  constant (`s ? (x ^ K) : x`) are linear, everything else a source - rebuilds each bit leaving a connected linear
+  region as a Huffman-by-arrival tree of one-bit XORs (loop sources last, as pass 3), only when that is earlier and has
+  no more bit operations than the region. CRC32: 94 ns → 1.1 ns in the model.
 - **Pass 3, `--reassociate`** — `Reassociator`: rebuilds maximal same-operator, same-width trees (add, multiply,
   bitwise and/or/xor, logical and/or; an inner node must feed one operand of its parent bit for bit and nothing
   else) Huffman-style by arrival, ranking a loop's own operands after everything else. It re-creates
@@ -300,5 +306,5 @@ DSL helpers for building small string-keyed test graphs by edge list, plus tests
 `LeisersonCircuitGraph`, clock-period minimization, register minimization, and the hierarchical
 solver) — pure algorithm tests against synthetic hand-built graphs. At the top level are
 `RetimeGuardTest`, one test class per timing pass (`TimingAnalysisTest`, `PartialConstantPropagatorTest`,
-`ReassociatorTest`, `MultiOperandAdderTest`, `FanOutTest`) and their shared `PassEquivalence` harness (see "Timing
+`XorCollapserTest`, `ReassociatorTest`, `MultiOperandAdderTest`, `FanOutTest`) and their shared `PassEquivalence` harness (see "Timing
 passes"). There is still no coverage of `Flattener`/`Renamer`/`PassThroughRemover` on their own.
