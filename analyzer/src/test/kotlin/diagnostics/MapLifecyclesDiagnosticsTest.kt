@@ -92,7 +92,7 @@ class MapLifecyclesDiagnosticsTest {
                 i => map_lifecycles(stream(stream(word)), map(stream(word), word, inc())) => o;
             }
         """.trimIndent(), "f")
-        assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))       // routed around the map
+        assertEquals("i$\$last", driverOfOutput(module, "o$\$last"))       // queued around the map
         assertEquals("i$\$last1", driverOfOutput(module, "o$\$last1"))     // the map's own, one depth down
         build("""
             $types

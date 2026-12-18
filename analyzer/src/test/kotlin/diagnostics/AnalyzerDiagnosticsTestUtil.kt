@@ -46,6 +46,9 @@ fun lastRelaySource(node: com.uabutler.netlistir.netlist.Node, source: com.uabut
         is com.uabutler.netlistir.util.IslandControlFunction ->
             (0 until function.lastCount).firstOrNull { function.lastOut(it) == index }?.let { node.inputWires()[function.lastIn(it)] }
                 ?: if (function.accumulator && index == function.accumulatorLastOut) node.inputWires()[function.accumulatorLastIn] else null
+        // map_lifecycles' outer last comes out of its queue from the input's flag; a stage delay passes each port on.
+        is com.uabutler.netlistir.util.LifecycleFlagQueueFunction -> if (index == function.outerLast) node.inputWires()[function.flag] else null
+        is com.uabutler.netlistir.util.StageDelayFunction -> if (index in 1..function.lastCount) node.inputWires()[index] else null
         else -> null
     }
 }

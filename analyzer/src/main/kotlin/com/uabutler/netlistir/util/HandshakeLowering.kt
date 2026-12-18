@@ -28,7 +28,7 @@ object HandshakeLowering {
         get() = this is ValidDelayFunction || this is IslandControlFunction || this is LazyForkFunction ||
             this is AccumulatorFunction || this is StageTrackerFunction || this is ChannelBufferFunction ||
             this is TakeFrontFunction || this is DropFrontFunction || this is SpliceFunction || this is TrimLastFunction ||
-            this is RegroupFunction || this is LaneScheduleFunction
+            this is RegroupFunction || this is LaneScheduleFunction || this is LifecycleFlagQueueFunction || this is StageDelayFunction
 
     /** Whether [function] is a handshake primitive - one this lowers. */
     fun isHandshakePrimitive(function: PredefinedFunction) = function.isHandshake
@@ -67,6 +67,10 @@ object HandshakeLowering {
                     is TrimLastFunction -> trimLast(gates, function, sources)
                     is RegroupFunction -> regroup(gates, function, sources)
                     is LaneScheduleFunction -> laneSchedule(gates, function)
+                    is LifecycleFlagQueueFunction -> lifecycleFlagQueue(gates, function, sources, assertions, module.invocation.gaplFunctionName)
+                    is StageDelayFunction ->
+                        if (function.held) sources.dropLast(1).map { gates.delay(it, function.depth, holdUnless = sources.last()) }
+                        else sources.map { gates.delay(it, function.depth) }
                     else -> error("not a handshake primitive: $function")
                 }
 
@@ -605,6 +609,60 @@ object HandshakeLowering {
             }
         }
         return listOf(gates.and(listOf(outReady, lastSlice)), inValid, gates.and(listOf(inLast, lastSlice))) + outData.map { it!! }
+    }
+
+    /*
+     * See LifecycleFlagQueueFunction. Returns `outer_last`, then (`@ready_valid`) `room`. The flags sit in `capacity`
+     * slots packed from slot 0, the oldest there, each with an occupied bit; a pop shifts every slot down one and a
+     * push lands in the first free slot after that. A pop from an empty queue takes the flag pushed that cycle.
+     */
+    private fun lifecycleFlagQueue(
+        gates: Gates,
+        function: LifecycleFlagQueueFunction,
+        sources: List<OutputWire>,
+        assertions: Boolean,
+        where: String,
+    ): List<OutputWire> {
+        val flag = sources[function.flag]
+        if (function.capacity == 0) return listOf(flag)
+        val enable = if (function.held) listOf(sources[function.enable]) else emptyList()
+        val push = gates.and(listOfNotNull(
+            sources[function.inValid], if (function.readyValid) sources[function.inReady] else null,
+            if (function.innerIn) sources[function.inEnd] else null,
+        ) + enable)
+        val pop = gates.and(listOfNotNull(
+            sources[function.outValid], if (function.readyValid) sources[function.outReady] else null,
+            if (function.innerOut) sources[function.outEnd] else null,
+        ) + enable)
+
+        val slots = List(function.capacity) { gates.register() to gates.register() }    // (occupied, flag)
+        val occupied = slots.map { it.first.second }
+        val flags = slots.map { it.second.second }
+        val head = gates.mux(occupied[0], flag, flags[0])
+        val bypass = gates.and(listOf(pop, gates.not(occupied[0])))
+        val shift = gates.and(listOf(pop, occupied[0]))
+        val store = gates.and(listOf(push, gates.not(bypass)))
+
+        val after = slots.indices.map { i ->
+            val nextOccupied = occupied.getOrNull(i + 1) ?: gates.constant(false)
+            val nextFlag = flags.getOrNull(i + 1) ?: flags[i]
+            gates.mux(shift, occupied[i], nextOccupied) to gates.mux(shift, flags[i], nextFlag)
+        }
+        slots.forEachIndexed { i, (occupiedRegister, flagRegister) ->
+            val (stillOccupied, stillFlag) = after[i]
+            val writeHere = gates.and(listOfNotNull(store, gates.not(stillOccupied), if (i == 0) null else after[i - 1].first))
+            gates.drive(occupiedRegister.first, gates.or(listOf(stillOccupied, writeHere)))
+            gates.drive(flagRegister.first, gates.mux(writeHere, stillFlag, flag))
+        }
+
+        if (assertions) {
+            gates.check(gates.and(listOf(store, occupied.last(), gates.not(shift))),
+                "in '$where', map_lifecycles' function held more lifecycles than its outer-last queue (${function.capacity}) - a compiler bug")
+            gates.check(gates.and(listOf(pop, gates.not(occupied[0]), gates.not(push))),
+                "in '$where', map_lifecycles' function ended an output lifecycle before its input lifecycle ended, so the outer last is not yet known")
+        }
+        val outerLast = if (function.innerOut) gates.and(listOf(head, sources[function.outEnd])) else head
+        return listOf(outerLast) + (if (function.readyValid) listOf(gates.not(occupied.last())) else emptyList())
     }
 
     // See ChannelBufferFunction. Returns `in_ready`, `out_valid`, then `out_data` bit by bit.

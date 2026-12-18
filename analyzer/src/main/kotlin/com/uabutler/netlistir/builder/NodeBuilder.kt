@@ -24,6 +24,8 @@ import com.uabutler.netlistir.util.BitwiseAndFunction
 import com.uabutler.netlistir.util.BitwiseOrFunction
 import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.netlistir.util.ChannelBufferFunction
+import com.uabutler.netlistir.util.LifecycleFlagQueueFunction
+import com.uabutler.netlistir.util.StageDelayFunction
 import com.uabutler.netlistir.util.DropFrontFunction
 import com.uabutler.netlistir.util.SpliceFunction
 import com.uabutler.netlistir.util.RegroupFunction
@@ -264,9 +266,10 @@ class NodeBuilder(
     /*
      * A map_lifecycles call, applied once the body's channels exist (wireChannels): F's input sink and output
      * sources were built with F's own `last` flags, so each gets the outer flags prepended - the input's depth 0
-     * goes into `outerFlags`' relays and comes out as depth 0 of every output (type-system.md §1, 3c design).
+     * goes into `outerFlags`' relay, and out of a LifecycleFlagQueueFunction as depth 0 of the output, on the beat
+     * ending the inner lifecycle that entered with it (type-system.md §1, 3c design; 2d gave F latency).
      */
-    private class Lift(val input: InputWireVectorGroup, val outputs: List<OutputWireVectorGroup>, val outerFlags: List<Pair<InputWire, OutputWire>>)
+    private class Lift(val input: InputWireVectorGroup, val outputs: List<OutputWireVectorGroup>, val outerFlags: List<Pair<InputWire, OutputWire>>, val span: SourceSpan)
     private val lifts = mutableListOf<Lift>()
 
     private class LazyFork(val input: InputWireVectorGroup, val branches: List<OutputWireVectorGroup>, val span: SourceSpan, val lastCount: Int)
@@ -342,18 +345,7 @@ class NodeBuilder(
         }
 
         // In call order, so an inner lift's flag lands inside an outer one's.
-        lifts.forEach { lift ->
-            val outerIn = lift.outerFlags.map { listOf(it.first) }
-            val outerOut = lift.outerFlags.map { it.second }
-            channelSinks.replaceAll { sink ->
-                if (lift.input in sink.groups) ChannelSink(sink.groups, sink.valids, sink.ready, sink.description, outerIn + sink.lasts, sink.seedOf) else sink
-            }
-            lift.outputs.forEach { output ->
-                channelSources[output]?.let { source ->
-                    channelSources[output] = ChannelSource(source.description, source.span, source.valid, source.ready, outerOut + source.lasts, source.alwaysValid)
-                }
-            }
-        }
+        lifts.forEach(::applyLift)
 
         val consumers = mutableMapOf<ChannelSource, MutableList<ChannelSink>>()
         val joined = mutableSetOf<ChannelSource>() // already reported as part of a join: not also "unconsumed"
@@ -538,6 +530,57 @@ class NodeBuilder(
                     .ifEmpty { if (o == 0 && hooks?.lastSources.orEmpty().isNotEmpty()) listOf(outputBit(control, function.accumulatorLastOut)) else emptyList() },
             )
         }
+    }
+
+    /*
+     * One map_lifecycles call's flags (see Lift). Over infinite(...) there is no outer flag, and F's sink and source
+     * keep their own. Over stream(...) the outer flag on the beat ending each inner lifecycle F takes waits in a
+     * LifecycleFlagQueueFunction until the inner lifecycle F produces from it ends, however long F takes. Under
+     * @ready_valid F's input waits while the queue is full; under @valid the compiler's island retiming sizes it.
+     */
+    private fun applyLift(lift: Lift) {
+        val sinkIndex = channelSinks.indexOfFirst { lift.input in it.groups }
+        val output = lift.outputs.single()
+        val source = channelSources[output]
+        if (lift.outerFlags.isEmpty() || sinkIndex < 0 || source == null) return   // no outer flag, or an earlier error
+        val sink = channelSinks[sinkIndex]
+        val (flagSink, flag) = lift.outerFlags.single()
+        val readyValid = protocol == Protocol.READY_VALID
+        val span = lift.span
+
+        val (validSink, valid) = bitRelay(span)
+        val innerIn = if (sink.lasts.isNotEmpty()) bitRelay(span) else null
+        val innerOut = source.lasts.firstOrNull()
+        val (outReadySink, outReady) = if (readyValid) bitRelay(span) else null to null
+        val function = LifecycleFlagQueueFunction(
+            capacity = if (readyValid) 1 else 0, readyValid = readyValid, innerIn = innerIn != null, innerOut = innerOut != null,
+        )
+        val queue = createHandshakeNode(function, span)
+        fun input(index: Int) = queue.inputWires()[index] as InputWire
+        val room = if (readyValid) queue.outputWires()[function.room] as OutputWire else null
+
+        // The input: F sees it only while the queue has room.
+        val gatedReady = room?.let { andGate(sink.ready!!, it, span) }
+        val gatedValid = room?.let { andGate(valid, it, span) } ?: valid
+        sink.valids.forEach { module.connect(it, gatedValid) }
+        module.connect(input(function.inValid), valid)
+        gatedReady?.let { module.connect(input(function.inReady), it) }
+        innerIn?.let { module.connect(input(function.inEnd), it.second) }
+        module.connect(input(function.flag), flag)
+        // The output, and under @ready_valid what its consumer says, through a relay.
+        module.connect(input(function.outValid), source.valid)
+        outReady?.let {
+            module.connect(input(function.outReady), it)
+            module.connect(source.ready!!, it)
+        }
+        innerOut?.let { module.connect(input(function.outEnd), it) }
+
+        val lasts = sink.lasts.mapIndexed { depth, sinks -> if (depth == 0 && innerIn != null) sinks + innerIn.first else sinks }
+        channelSinks[sinkIndex] = ChannelSink(sink.groups, listOf(validSink), gatedReady ?: sink.ready, sink.description, listOf(listOf(flagSink)) + lasts, sink.seedOf)
+        channelSources[output] = ChannelSource(
+            source.description, source.span, source.valid, outReadySink ?: source.ready,
+            listOf(queue.outputWires()[function.outerLast] as OutputWire) + source.lasts, source.alwaysValid,
+        )
     }
 
     /*
@@ -1625,7 +1668,7 @@ class NodeBuilder(
 
         groupDatatypes[inputs.single()] = outer
         outputs.forEach { groupDatatypes[it] = wrap(datatypeOf(it)) }
-        lifts += Lift(inputs.single(), outputs, outerFlags = if (outer is Datatype.Stream) listOf(bitRelay(callSiteSpan)) else emptyList())
+        lifts += Lift(inputs.single(), outputs, outerFlags = if (outer is Datatype.Stream) listOf(bitRelay(callSiteSpan)) else emptyList(), callSiteSpan)
         return groups
     }
 
@@ -1874,11 +1917,27 @@ class NodeBuilder(
                 module.connect(calleeEnable.wires().single() as InputWire, own)
             }
 
-            outValids += andGate(port(HandshakePorts.valid(outName)) as OutputWire, outActive[k], callSiteSpan)
+            var stageValid = port(HandshakePorts.valid(outName)) as OutputWire
+            var stageFlags = calleeLasts(handshake, outName).map { it as OutputWire }
+            var stageData = dataOut.first().wires().map { it as OutputWire }
+            // Under @valid nothing waits, so the merge needs every stage to take the same time: island retiming
+            // delays each to the slowest (StageDelayFunction). Under @ready_valid the output tracker makes them wait.
+            if (!readyValid && calls.size > 1) {
+                val delay = createHandshakeNode(StageDelayFunction(stageData.size, stageFlags.size, 0, node.name(), inTracker.name()), callSiteSpan)
+                val (validIn, flagsIn, dataIn) = Triple(delay.inputWireVectorGroups.first(), delay.inputWireVectorGroups.drop(1).dropLast(1), delay.inputWireVectorGroups.last())
+                module.connect(validIn.wires().single() as InputWire, stageValid)
+                flagsIn.zip(stageFlags).forEach { (sink, flag) -> module.connect(sink.wires().single() as InputWire, flag) }
+                connectWires(dataIn.wires(), stageData)
+                val outs = delay.outputWireVectorGroups
+                stageValid = outs.first().wires().single() as OutputWire
+                stageFlags = outs.drop(1).dropLast(1).map { it.wires().single() as OutputWire }
+                stageData = outs.last().wires().map { it as OutputWire }
+            }
+            outValids += andGate(stageValid, outActive[k], callSiteSpan)
             if (readyValid) module.connect(port(HandshakePorts.ready(outName)) as InputWire, andGate(outReady!!, outActive[k], callSiteSpan))
-            outData += onBase(dataOut.first().wires().map { it as OutputWire }, stageOut, outputSeq.base, callSiteSpan)
+            outData += onBase(stageData, stageOut, outputSeq.base, callSiteSpan)
                 ?: invalid("E's stage '${outputSeq.stages[k].first}' is not a view of ${outputSeq.name}'s base")
-            outFlags += calleeLasts(handshake, outName).map { it as OutputWire }
+            outFlags += stageFlags
         }
 
         // The output: the active stage's beat, valid and flags; flags above the seq come straight from the input.

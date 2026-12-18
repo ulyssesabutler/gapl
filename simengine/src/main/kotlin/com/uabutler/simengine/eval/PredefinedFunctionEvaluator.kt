@@ -35,6 +35,8 @@ import com.uabutler.netlistir.util.DropFrontFunction
 import com.uabutler.netlistir.util.SpliceFunction
 import com.uabutler.netlistir.util.RegroupFunction
 import com.uabutler.netlistir.util.LaneScheduleFunction
+import com.uabutler.netlistir.util.LifecycleFlagQueueFunction
+import com.uabutler.netlistir.util.StageDelayFunction
 import com.uabutler.netlistir.util.TrimLastFunction
 import com.uabutler.netlistir.util.TakeFrontFunction
 import com.uabutler.netlistir.util.SimulationAssertFunction
@@ -133,7 +135,7 @@ object PredefinedFunctionEvaluator {
             is SimulationAssertFunction -> emptyList()
 
             is ValidDelayFunction, is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction, is StageTrackerFunction,
-            is ChannelBufferFunction, is TakeFrontFunction, is DropFrontFunction, is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction ->
+            is ChannelBufferFunction, is TakeFrontFunction, is DropFrontFunction, is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction, is LifecycleFlagQueueFunction, is StageDelayFunction ->
                 error("handshake primitives are expanded by HandshakeLowering in Engine.build, never dispatched to eval")
         }
     }

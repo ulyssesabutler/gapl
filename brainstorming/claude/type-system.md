@@ -714,7 +714,7 @@ rate (a `stream` stage mapped to a `single`), so input and output stage boundari
 accumulator) and the output side on each output beat's `valid`; under `@ready_valid` each advances on its own
 handshake (`valid && ready`). *Constraint for 2d:* under `@valid` the merge assumes at most one instantiation emits
 per cycle, which holds while everything is combinational (all of 3d); instantiations of unequal latency would
-collide, so 2d must equalise them.
+collide, so 2d must equalise them. *(Done 2026-12-17: "Logic that needed latency, tested".)*
 
 **The seed is an input port (decided 2026-11-25, before 3d.1).** `init` is gone from the parameters: the seed is
 the combinators' second input, `i, md5_iv() => scan(T, S, U, step()) => o, discard(S);` for a constant and
@@ -1509,6 +1509,40 @@ remeasured"; margin 1.35). Same harness as above: `simengine`, retimed against u
 - *Still pessimistic where logic is linear*: CRC32's 13 stages and the bloom / CMS hashes' 28 sum XOR chains that
   Vivado collapses (todo.md, "Collapse linear (XOR) logic before retiming"). Model numbers only - no Vivado runs of
   these apps yet, and the margin rests on AES alone.
+
+**Logic that needed latency, tested (2026-12-17).** todo.md's "Waiting on 2d" listed two pieces nothing could observe
+while everything was combinational. `IslandRetimingTest` now runs each with pipelined functions; one held, two bugs
+were found and fixed (the author agreeing to both fixes).
+
+- *`map_stages` gating each call's `ready` by its stage: correct, and retiming was not what it waited for.* An
+  island says `ready` only when offered an item (`in_ready = valid && enable`), so an inactive stage's island never
+  says it, pipelined or not. What needs the gating is a stage whose `ready` does not wait for `valid` - a `buffer`
+  with room - which existed before 2d. Tested by a buffered header stage against the same design unbuffered; it fails
+  with the gating removed.
+- *Bug: `map_lifecycles` routed the outer `last` around its function as a wire.* Over `stream(stream(beat))` the
+  output's outer flag was whatever was at the input that cycle - right only if the function took no time. A pipelined
+  function (or a `buffer` inside one, with no retiming at all) gave the wrong flag; the data was right. *Fix:* a
+  `LifecycleFlagQueueFunction` - one flag pushed as each inner lifecycle enters the function, popped as the lifecycle
+  made from it leaves; empty, a pop takes the flag pushed that cycle, so at capacity 0 it is the old wire. Under
+  `@ready_valid` the function's input waits while the queue is full, so any capacity is correct (1 unretimed; island
+  retiming sizes it to the function's latency + 1, for throughput). Under `@valid`, which cannot wait, island retiming
+  sizes it to every lifecycle in flight; the simulator asserts it never overflows. *Limit:* a function ending an output
+  lifecycle before its input one ends (a `take_front`) cannot know the outer flag yet; the wire got that wrong too, and
+  the simulator now says so.
+- *Bug: `@valid` `map_stages` merged stages of different latencies out of order* - the constraint 3d recorded ("2d
+  must equalise them") had not been built. A header stage pipelined four deep and a body stage not at all sent body
+  beats out before their header. *Fix:* each stage's output (valid, flags, data) passes through a
+  `StageDelayFunction`, which island retiming sets to the slowest stage's latency less its own. Under `@ready_valid`
+  the output tracker already makes the faster stage wait.
+- *How the compiler knows a function's latency.* `ValidLatency` follows `valid` forward through delay lines, island
+  controls, buffers and calls once their depths are set - exact under `@valid`, an unstalled item's under
+  `@ready_valid`. `IslandRetimer.sizeLatencyControl` runs it after lanes are shared, callees first; in a function a
+  coercion C freezes, the queue and delays move only on its `island$$enable` (both tested, and both tests fail
+  without it).
+- *Output changes.* Only designs using `map_lifecycles` over a `stream` or `@valid` `map_stages`: unretimed, a
+  `@ready_valid` lift now holds one flag where it had a wire; a `@valid` one, and `map_stages`, add only nodes that
+  lower to wires (the `nested-streams` and `stages-valid` fixtures' Verilog is identical but for node numbering;
+  `gapl-example` and the netfpga apps are byte-identical).
 
 **Decided 2026-12-14: the spacing number is a bound, not an exact rate.** "Retiming" here covers the whole family
 built on it (pipelining, C-slowing, folding, unfolding; Parhi's *high-level transformations*). Write II for the

@@ -11,7 +11,13 @@ import com.uabutler.netlistir.netlist.MutableModule
 import com.uabutler.netlistir.netlist.OutputWire
 import com.uabutler.netlistir.netlist.OutputWireVectorGroup
 import com.uabutler.netlistir.netlist.PredefinedFunctionNode
+import com.uabutler.netlistir.netlist.Node
+import com.uabutler.netlistir.transformer.util.ValidLatency
 import com.uabutler.netlistir.util.IslandControlFunction
+import com.uabutler.netlistir.util.LifecycleFlagQueueFunction
+import com.uabutler.netlistir.util.LogicalAndFunction
+import com.uabutler.netlistir.util.StageDelayFunction
+import com.uabutler.netlistir.util.StageTrackerFunction
 import com.uabutler.netlistir.util.LiteralFunction
 import com.uabutler.netlistir.util.MuxFunction
 import com.uabutler.netlistir.util.PredefinedFunction
@@ -204,8 +210,80 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
             }
         }
         // map_channels' lanes share their loops' pipelined steps (2d step 4).
-        return LaneSharing.share(retimed, validLanes)
+        return sizeLatencyControl(LaneSharing.share(retimed, validLanes), held)
     }
+
+    /**
+     * Sizes what waits on a function's latency, once every depth is known (after lanes are shared), callees first so a
+     * caller sees theirs: each `@valid` map_stages stage is delayed to its slowest sibling ([StageDelayFunction]), and
+     * each map_lifecycles flag queue ([LifecycleFlagQueueFunction]) holds a flag for every inner lifecycle in flight
+     * inside its function - under `@valid`, which cannot wait, all of them; under `@ready_valid`, enough not to slow
+     * it. In a held function both move only on its `island$$enable`.
+     */
+    private fun sizeLatencyControl(modules: List<Module>, held: Set<Module.Invocation>): List<Module> {
+        val current = modules.associateBy { it.invocation }.toMutableMap()
+        val latency = ValidLatency { current[it] }
+        fun isSized(node: Node) = node is PredefinedFunctionNode &&
+            (node.predefinedFunction is LifecycleFlagQueueFunction || node.predefinedFunction is StageDelayFunction)
+
+        val calleesFirst = mutableListOf<Module.Invocation>()
+        fun post(invocation: Module.Invocation, seen: MutableSet<Module.Invocation>) {
+            if (!seen.add(invocation)) return
+            current[invocation]?.getBodyNodes()?.filterIsInstance<ModuleInvocationNode>()?.forEach { post(it.invocation, seen) }
+            calleesFirst += invocation
+        }
+        val seen = mutableSetOf<Module.Invocation>()
+        modules.forEach { post(it.invocation, seen) }
+
+        calleesFirst.forEach { invocation ->
+            val original = current.getValue(invocation)
+            if (original.getBodyNodes().none(::isSized)) return@forEach
+            val module = original as? MutableModule ?: original.toMutableModule().also { current[invocation] = it }
+            val enable = if (invocation in held) module.getInputNodes().singleOrNull { it.name() == HandshakePorts.ENABLE }?.outputWires()?.single() else null
+            fun source(node: PredefinedFunctionNode, group: Int) =
+                module.getConnectionForInputWire(node.inputWireVectorGroups[group].wires().single() as InputWire).source
+            fun replace(node: PredefinedFunctionNode, function: PredefinedFunction, isHeld: Boolean) {
+                if (function == node.predefinedFunction) return
+                val replacement = replaceFunction(module, node, function)
+                if (isHeld) module.connect(replacement.inputWires().last(), enable!!)
+            }
+            fun sized(type: Class<*>) = module.getBodyNodes().filterIsInstance<PredefinedFunctionNode>().filter { type.isInstance(it.predefinedFunction) }
+
+            // Stages first: a lifted function may be a map_stages of this module's own.
+            val delays = sized(StageDelayFunction::class.java)
+            val stageLatency = delays.associateWith { node ->
+                val valid = source(node, 0)
+                val call = valid.parentWireVector.parentGroup.parentNode as? ModuleInvocationNode
+                call?.let { latency.ofPort(it.invocation, valid.parentWireVector.parentGroup.identifier) } ?: 0
+            }
+            delays.groupBy { node -> trackerOf(module, node) ?: (node.predefinedFunction as StageDelayFunction).group }.values.forEach { stages ->
+                val slowest = stages.maxOf { stageLatency.getValue(it) }
+                stages.forEach { node ->
+                    val function = node.predefinedFunction as StageDelayFunction
+                    val depth = slowest - stageLatency.getValue(node)
+                    if (depth > 0) Logger.info { "Stage ${function.stage} in ${invocation.gaplFunctionName}: delayed $depth to match its slowest sibling" }
+                    replace(node, function.copy(depth = depth, held = enable != null && depth > 0), enable != null && depth > 0)
+                }
+            }
+
+            sized(LifecycleFlagQueueFunction::class.java).forEach { node ->
+                val function = node.predefinedFunction as LifecycleFlagQueueFunction
+                val start = source(node, function.inValid)
+                val through = latency.between(module, source(node, function.outValid)) { it === start } ?: 0
+                val capacity = if (function.readyValid || through > 0) through + 1 else 0
+                if (through > 0) Logger.info { "map_lifecycles in ${invocation.gaplFunctionName}: its function takes $through cycles, so its outer-last queue holds $capacity" }
+                replace(node, function.copy(capacity = capacity, held = enable != null && capacity > 0), enable != null && capacity > 0)
+            }
+        }
+        return modules.map { current.getValue(it.invocation) }
+    }
+
+    /** The output-side stage tracker a stage delay's `valid` is gated by - one per map_stages - or null. */
+    private fun trackerOf(module: Module, delay: PredefinedFunctionNode): Node? =
+        module.getConnectionsForOutputWire(delay.outputWires().first()).map { it.sink.parentWireVector.parentGroup.parentNode }
+            .filterIsInstance<PredefinedFunctionNode>().filter { it.predefinedFunction is LogicalAndFunction }
+            .flatMap { gate -> gate.inputWires().mapNotNull { module.getConnectionForInputWireOrNull(it)?.source?.parentWireVector?.parentGroup?.parentNode } }
+            .firstOrNull { it is PredefinedFunctionNode && it.predefinedFunction is StageTrackerFunction }
 
     private data class Loop(val step: String, val latency: Int) {
         val interval get() = latency + 1

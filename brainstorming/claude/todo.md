@@ -163,9 +163,9 @@ work"). The rest is here, roughly in the order suggested for doing it.
 
 ### Waiting on 2d (latency)
 
-- **Logic untestable until there is latency.** Gating each stage call's `ready` by its stage's `active` is
-  unobservable while everything is combinational (inactive calls see `valid` low), and so is `map_lifecycles` routing
-  flags as plain wires. Both are believed correct; test them once 2d adds latency.
+- ~~**Logic untestable until there is latency.**~~ Done 2026-12-17 (type-system.md, "Logic that needed latency,
+  tested"): the `ready` gating held, and is tested with a buffered stage; `map_lifecycles`' outer flag and `@valid`
+  `map_stages` were both wrong once a function took time, and are fixed.
 - **Combinational depth piles up unchecked.** A fold step holds a whole MD5 compression and `md5-stream`'s finish
   chains two; only AES-CTR was designed with its loop kept cheap (aspirational ISSUE 9).
 

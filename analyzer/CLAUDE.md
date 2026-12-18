@@ -280,7 +280,8 @@ equality is the compatibility rule (see its doc comment). A channel is built as 
 plus one `last` handshake port per `stream` level (`i$$last`, `i$$last1`, … by depth from the top) that
 `NodeBuilder` wires along exactly `valid`'s path; a `seq` channel is no different. Only the stage combinators read
 a `seq`: `map_stages` / `scan_stages` (`NodeBuilder.lowerStages`) take a lambda that `ProgramContext` resolves into
-one function instantiation per stage, track position with two `StageTrackerFunction`s (input and output side), and
+one function instantiation per stage, track position with two `StageTrackerFunction`s (input and output side) - under `@valid` each stage's output
+passing a `StageDelayFunction` the compiler sets so every stage takes the same time - and
 hand `scan_stages`' state between stages through `ChannelBufferFunction`s; a static `if` may compare datatypes
 (`DatatypeComparisonStaticExpressionNode`) to elaborate one branch per stage. `HandshakeLowering` adds
 `SimulationAssertFunction` checks (runts, ill-formed flags) only for `simengine`. Datatypes ride along per channel group in
@@ -289,7 +290,9 @@ hand `scan_stages`' state between stages through `ChannelBufferFunction`s; a sta
 (a handshake primitive, expanded by `HandshakeLowering`), whose second input port is the seed — a channel taken
 once per lifecycle, gated by the accumulator's `in_lifecycle` output (stage 3d.1) — and `scan` has a second
 output, `final`; `discard` to a pass-through sink whose `ready` is 1; `map_lifecycles` invokes its function (one
-input, one output) as any call and then shifts that call's channel flags down a depth. **The split / join family** is the
+input, one output) as any call and then shifts that call's channel flags down a depth - over a `stream`, the outer
+flag waits in a `LifecycleFlagQueueFunction` until the inner lifecycle made from it leaves, since the function may
+take time (under `@ready_valid` its input waits while the queue is full). **The split / join family** is the
 only place a port count varies with a parameter (type-system.md, "variable port counts live only in a family of splits
 and joins"), D always the combined side, wrapping included: `fork_eager` / `fork_lazy`; `split_stages` / `join_stages`
 (`lowerSplitStages` / `lowerJoinStages`, `lowerStages`' two halves with no calls); `split_fields_*` / `split_elements_*`,

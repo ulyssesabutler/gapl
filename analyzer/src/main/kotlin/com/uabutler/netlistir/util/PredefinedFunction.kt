@@ -574,6 +574,78 @@ data class ChannelBufferFunction(
 }
 
 /**
+ * map_lifecycles' outer `last` (2d): a queue of one flag per inner lifecycle inside the lifted function. As an inner
+ * lifecycle enters the function (its last beat fires - every beat, if the function takes single beats: `innerIn`
+ * false) the outer flag on that beat is pushed; as one leaves (likewise, `innerOut`) the oldest is popped and given
+ * to the output, as `outer_last` on that beat. Empty, a pop takes the flag being pushed that same cycle, so a function
+ * of no latency needs no entries: at [capacity] 0 `outer_last` is `flag`, a wire, as before 2d.
+ *
+ * Inputs: `in_valid`, (`@ready_valid`) `in_ready` - what the function's input was offered and said - then
+ * (`innerIn`) `in_end`, `flag`, `out_valid`, (`@ready_valid`) `out_ready`, (`innerOut`) `out_end`, ([held])
+ * `enable`. Outputs: `outer_last`, then (`@ready_valid`) `room`, low while the queue is full: the builder gates the
+ * function's input with it, so under `@ready_valid` any capacity is correct and the compiler's island retiming sizes
+ * it for throughput. Under `@valid` nothing can wait, so island retiming must size it for every lifecycle in flight;
+ * the simulator asserts it never overflows. A [held] queue (in a `@valid` function a coercion C freezes) moves only
+ * while `enable` is high.
+ */
+data class LifecycleFlagQueueFunction(
+    val capacity: Int,
+    val readyValid: Boolean,
+    val innerIn: Boolean,
+    val innerOut: Boolean,
+    val held: Boolean = false,
+): PredefinedFunction(
+    inputs = listOf(IO("in_valid", wire())) + (if (readyValid) listOf(IO("in_ready", wire())) else emptyList()) +
+        (if (innerIn) listOf(IO("in_end", wire())) else emptyList()) + listOf(IO("flag", wire()), IO("out_valid", wire())) +
+        (if (readyValid) listOf(IO("out_ready", wire())) else emptyList()) +
+        (if (innerOut) listOf(IO("out_end", wire())) else emptyList()) +
+        (if (held) listOf(IO("enable", wire())) else emptyList()),
+    outputs = listOf(IO("outer_last", wire())) + (if (readyValid) listOf(IO("room", wire())) else emptyList()),
+) {
+    init {
+        require(capacity >= 0 && (!readyValid || capacity >= 1)) { "a @ready_valid flag queue holds at least one flag" }
+    }
+
+    val inValid get() = 0
+    val inReady get() = 1
+    val inEnd get() = if (readyValid) 2 else 1
+    val flag get() = inEnd + (if (innerIn) 1 else 0)
+    val outValid get() = flag + 1
+    val outReady get() = outValid + 1
+    val outEnd get() = outValid + (if (readyValid) 2 else 1)
+    val enable get() = outEnd + (if (innerOut) 1 else 0)
+    val outerLast get() = 0
+    val room get() = 1
+
+    // `flag` reaches `outer_last` through the empty queue (and `out_end` gates it); `room` is registered.
+    override val combinationalPaths get() = mapOf(flag to setOf(outerLast)) +
+        (if (capacity > 0 && innerOut) mapOf(outEnd to setOf(outerLast)) else emptyMap())
+}
+
+/**
+ * One stage call's output in a `@valid` map_stages (2d): its `valid`, `last` flags and data, delayed by [depth]. The
+ * combinator merges its stages' outputs in order, which holds only if every stage takes the same time, so the
+ * compiler's island retiming delays each [stage] (its call node) to the slowest of its [group] (the stages of one
+ * map_stages). Depth 0 is wires. Port i of the input side pairs with port i of the output side; a [held] delay (in
+ * a `@valid` function a coercion C freezes) takes one more input, `enable`, and shifts only while it is high.
+ */
+data class StageDelayFunction(
+    val width: Int,
+    val lastCount: Int,
+    val depth: Int,
+    val stage: String,
+    val group: String,
+    val held: Boolean = false,
+): PredefinedFunction(
+    inputs = listOf(IO("valid_in", wire())) + List(lastCount) { IO("last_in_$it", wire()) } +
+        listOf(IO("data_in", wireVector(width))) + (if (held) listOf(IO("enable", wire())) else emptyList()),
+    outputs = listOf(IO("valid_out", wire())) + List(lastCount) { IO("last_out_$it", wire()) } +
+        listOf(IO("data_out", wireVector(width))),
+) {
+    override val combinationalPaths get() = if (depth == 0) (0 until lastCount + 2).associateWith { setOf(it) } else emptyMap()
+}
+
+/**
  * take_front(V, n) on one channel (type-system.md §1, 3e design): the first `n` lanes of each lifecycle. `lanes[l]`
  * lists lane l's bits within a beat's `width` bits. Inputs: `in_valid`, `in_last`, `in_data`, `out_ready`, `enable`
  * (the freeze under coercion C; 1 otherwise). Outputs: `in_ready`, `out_valid`, `out_last`, `out_data`. The beats

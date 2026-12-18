@@ -41,6 +41,8 @@ import com.uabutler.netlistir.util.DropFrontFunction
 import com.uabutler.netlistir.util.SpliceFunction
 import com.uabutler.netlistir.util.RegroupFunction
 import com.uabutler.netlistir.util.LaneScheduleFunction
+import com.uabutler.netlistir.util.LifecycleFlagQueueFunction
+import com.uabutler.netlistir.util.StageDelayFunction
 import com.uabutler.netlistir.util.TrimLastFunction
 import com.uabutler.netlistir.util.TakeFrontFunction
 import com.uabutler.netlistir.util.SimulationAssertFunction
@@ -151,7 +153,7 @@ object ConstantSimplifier: Transformer {
                 is IntegerRegisterFunction -> return inputWiresToBitArray(node.inputWireVectorGroups[0].wires())
                 is ValidDelayFunction -> return inputWiresToBitArray(node.inputWires())
                 is IslandControlFunction, is LazyForkFunction, is AccumulatorFunction, is StageTrackerFunction, is SimulationAssertFunction, is ChannelBufferFunction,
-                is TakeFrontFunction, is DropFrontFunction, is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction -> TODO("handshake control is not constant-folded")
+                is TakeFrontFunction, is DropFrontFunction, is SpliceFunction, is TrimLastFunction, is RegroupFunction, is LaneScheduleFunction, is LifecycleFlagQueueFunction, is StageDelayFunction -> TODO("handshake control is not constant-folded")
                 is MuxFunction -> TODO("dont wanna")
                 is DemuxFunction -> TODO("dont wanna")
                 is PriorityFunction -> TODO("dont wanna")

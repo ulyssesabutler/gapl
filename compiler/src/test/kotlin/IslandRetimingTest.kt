@@ -7,6 +7,8 @@ import com.uabutler.netlistir.netlist.PredefinedFunctionNode
 import com.uabutler.netlistir.transformer.Flattener
 import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LaneScheduleFunction
+import com.uabutler.netlistir.util.LifecycleFlagQueueFunction
+import com.uabutler.netlistir.util.StageDelayFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.netlistir.util.isRegister
 import com.uabutler.simengine.Engine
@@ -577,6 +579,181 @@ class IslandRetimingTest {
         assertTrue(pipelined(module(noTarget, "deep_sum")), "a @valid(*) loop still pipelines")
     }
 
+    // Logic only latency can observe (todo.md, "Waiting on 2d"): map_lifecycles routes the outer `last` around its
+    // function, and a stage call's `ready` is gated by its stage being active. Both functions hold pipelined islands.
+    private val latencyFunctions = """
+        interface beat { data: wire[16]; }
+        view hdr of beat { kind: .data[0:7]; len: .data[8:15]; }
+        datatype packet of beat seq { h: hdr; body: stream(beat); }
+
+        // Deep: three dependent adds.
+        function chain() i: beat => o: beat {
+            i.data, i.data => add(16) => declare a: wire[16];
+            a, i.data => add(16) => declare b: wire[16];
+            b, a => add(16) => o.data;
+        }
+
+        // Deeper still, on the header stage.
+        function deep_kind() i: hdr => o: hdr {
+            i.kind, i.len => add(8) => declare a: wire[8];
+            a, i.kind => add(8) => declare b: wire[8];
+            b, a => add(8) => declare c: wire[8];
+            c, b => add(8) => declare d: wire[8];
+            d, i.len => add(8) => o.kind;
+            i.len => o.len;
+        }
+
+        // Shallow: stays combinational.
+        function flip() i: beat => o: beat {
+            i.data, literal(16, 21845) => bitwise_xor(16) => o.data;
+        }
+
+        function mix() b: beat, a: beat => o: beat {
+            b.data, a.data => add(16) => declare t: wire[16];
+            t, b.data => add(16) => o.data;
+        }
+
+        function zero() null => o: beat {
+            literal(16, 0) => o.data;
+        }
+    """.trimIndent()
+
+    // Under @valid the input forks implicitly, and the fold over a pipelined step takes several cycles an item, so
+    // everything is @valid(*); under @ready_valid the fork is explicit.
+    private fun liftedDesign(mark: String): String {
+        val protocol = if (mark == "@valid") "@valid(*)" else mark
+        val (a, b) = if (mark == "@valid") "i" to "i" else "a" to "b"
+        val fork = if (mark == "@valid") "" else
+            "i => fork_eager(stream(stream(beat)), 2) => declare a: stream(stream(beat)), declare b: stream(stream(beat));"
+        return latencyFunctions + """
+
+            $protocol function per_packet() i: stream(beat) => o: stream(beat) {
+                i => map(stream(beat), beat, chain()) => o;
+            }
+
+            $protocol function total() i: stream(beat) => o: beat {
+                i => map(stream(beat), beat, chain()) => declare c: stream(beat);
+                c, zero()$mark => fold(beat, beat, mix()) => o;
+            }
+
+            $protocol function test() i: stream(stream(beat)) => o: stream(stream(beat)), s: stream(beat) {
+                $fork
+                $a => map_lifecycles(stream(stream(beat)), per_packet()) => o;
+                $b => map_lifecycles(stream(stream(beat)), total()) => s;
+            }
+        """.trimIndent()
+    }
+
+    private fun stagesDesign(protocol: String) = latencyFunctions + """
+
+        $protocol function rewrite(I: datatype stage of packet, O: datatype stage of packet) i: I => o: O {
+            if (I == hdr) { i => deep_kind()$protocol => o; }
+            else { i => map(stream(beat), beat, flip()) => o; }
+        }
+
+        $protocol function test() i: infinite(packet) => o: infinite(packet) {
+            i => map_stages(infinite(packet), infinite(packet), { I, O -> rewrite(I, O) }) => o;
+        }
+    """.trimIndent()
+
+    @Test
+    fun `map_lifecycles keeps the outer last in step with a pipelined function, @ready_valid`() {
+        val design = liftedDesign("@ready_valid")
+        // Enough flags for every lifecycle in flight, so the queue never slows the function.
+        assertTrue(queues(PassEquivalence.transformed(design, retimed(5))).all { it > 1 })
+        assertEquals(listOf(1, 1), queues(PassEquivalence.transformed(design, PassEquivalence.options())))
+        assertTrue(equivalent(design, retimed(5), items = 60, varied = true) >= 1)
+    }
+
+    @Test
+    fun `map_lifecycles keeps the outer last in step with a pipelined function, @valid`() {
+        val design = liftedDesign("@valid")
+        // Under @valid the queue must hold every lifecycle in flight; unretimed there is none, and it is a wire.
+        assertTrue(queues(PassEquivalence.transformed(design, retimed(5))).all { it > 1 })
+        assertEquals(listOf(0, 0), queues(PassEquivalence.transformed(design, PassEquivalence.options())))
+        assertTrue(equivalent(design, retimed(5), items = 60, varied = true) >= 1)
+    }
+
+    @Test
+    fun `map_lifecycles' queue holds with its @valid function under coercion C`() {
+        val design = underCoercionC(liftedDesign("@valid"), "i: stream(stream(beat)) => o: stream(stream(beat)), s: stream(beat)", "o, s")
+        assertTrue(equivalent(design, retimed(5), items = 60, varied = true) >= 1)
+    }
+
+    // A buffer inside the lifted function delays its output with no retiming at all: the old wire gave the outer last
+    // of whatever was at the input then.
+    @Test
+    fun `map_lifecycles keeps the outer last in step with a buffered function`() {
+        fun design(buffered: Boolean) = latencyFunctions + """
+
+            @ready_valid function per_packet() i: stream(beat) => o: stream(beat) {
+                i => ${if (buffered) "buffer(stream(beat), 3) => " else ""}map(stream(beat), beat, flip()) => o;
+            }
+
+            @ready_valid function test() i: stream(stream(beat)) => o: stream(stream(beat)) {
+                i => map_lifecycles(stream(stream(beat)), per_packet()) => o;
+            }
+        """.trimIndent()
+        equivalent(design(true), PassEquivalence.options(), items = 60, varied = true, referenceGapl = design(false))
+    }
+
+    // A stage whose `ready` does not wait for its `valid` - a buffer with room - says ready while another stage is
+    // active, so map_stages gates each call's ready by its stage. Islands never need it (an island is ready only when
+    // offered an item); a buffer did before retiming too. The buffer changes no items, so the design must match the
+    // same one without it, whose stages keep step.
+    private fun bufferedStagesDesign(buffered: Boolean) = latencyFunctions + """
+
+        @ready_valid function rewrite(I: datatype stage of packet, O: datatype stage of packet) i: I => o: O {
+            if (I == hdr) { i => ${if (buffered) "buffer(hdr, 2) => " else ""}o; }
+            else { i => map(stream(beat), beat, flip()) => o; }
+        }
+
+        @ready_valid function test() i: infinite(packet) => o: infinite(packet) {
+            i => map_stages(infinite(packet), infinite(packet), { I, O -> rewrite(I, O) }) => o;
+        }
+    """.trimIndent()
+
+    @Test
+    fun `map_stages keeps an inactive stage's ready from taking the active stage's beat`() {
+        equivalent(bufferedStagesDesign(true), PassEquivalence.options(), items = 120, varied = true, minBeats = 2,
+            referenceGapl = bufferedStagesDesign(false))
+    }
+
+    @Test
+    fun `map_stages over stages of unequal latency, @ready_valid`() {
+        assertTrue(equivalent(stagesDesign("@ready_valid"), retimed(5), items = 120, varied = true, minBeats = 2) >= 1)
+    }
+
+    @Test
+    fun `map_stages over stages of unequal latency, @valid`() {
+        val design = stagesDesign("@valid")
+        // The header stage is pipelined four deep and the body not at all: the body waits four cycles to match.
+        val delays = PassEquivalence.transformed(design, retimed(5)).flatMap { it.getBodyNodes() }.filterIsInstance<PredefinedFunctionNode>()
+            .mapNotNull { it.predefinedFunction as? StageDelayFunction }
+        assertEquals(listOf(0, 4), delays.map { it.depth }.sorted())
+        assertTrue(equivalent(design, retimed(5), items = 120, varied = true, minBeats = 2) >= 1)
+    }
+
+    @Test
+    fun `map_stages' stage delays hold with their @valid function under coercion C`() {
+        val design = underCoercionC(stagesDesign("@valid"), "i: infinite(packet) => o: infinite(packet)", "o")
+        assertTrue(equivalent(design, retimed(5), items = 120, varied = true, minBeats = 2) >= 1)
+    }
+
+    private fun queues(modules: List<Module>) = modules.flatMap { it.getBodyNodes() }.filterIsInstance<PredefinedFunctionNode>()
+        .mapNotNull { (it.predefinedFunction as? LifecycleFlagQueueFunction)?.capacity }
+
+    // A @valid design's top renamed `inner` and called through coercion C, which freezes it while its output waits.
+    private fun underCoercionC(design: String, ports: String, outputs: String): String {
+        check(design.contains("function test()"))
+        return design.replace("function test()", "function inner()") + """
+
+            @ready_valid function test() $ports {
+                i => inner()@ready_valid => $outputs;
+            }
+        """.trimIndent().let { "\n" + it }
+    }
+
     @Test
     fun `a hierarchical solver is refused for a protocol'd design`() {
         val options = retimed(5).copy(flattenMode = Flattener.Mode.NONE)
@@ -600,9 +777,12 @@ class IslandRetimingTest {
      * Runs the unretimed and the retimed design, each on its own, with the same items on every input channel (from
      * a per-channel generator) and random gaps and back-pressure, and asserts every output carried the same items.
      * A source holds an item until it is taken (`@valid` takes it at once). Returns the deepest island control.
+     * With [minBeats] each innermost lifecycle is at least that many beats (a `seq` needs one per stage), and neither
+     * design may reject its input: a runt would end the comparison before anything interesting happened.
+     * [referenceGapl], if given, is a different design expected to behave the same, run unretimed.
      */
-    private fun equivalent(gapl: String, options: Compiler.Options, items: Int = 30, seed: Int = 7, varied: Boolean = false): Int {
-        val reference = PassEquivalence.transformed(gapl, PassEquivalence.options())
+    private fun equivalent(gapl: String, options: Compiler.Options, items: Int = 30, seed: Int = 7, varied: Boolean = false, minBeats: Int = 1, referenceGapl: String = gapl): Int {
+        val reference = PassEquivalence.transformed(referenceGapl, PassEquivalence.options())
         val candidate = PassEquivalence.transformed(gapl, options)
         val depth = controls(candidate).maxOfOrNull {
             when (it) { is ValidDelayFunction -> it.depth; is IslandControlFunction -> it.depth; else -> 0 }
@@ -615,9 +795,10 @@ class IslandRetimingTest {
             is Spacing.Chosen -> s.cycles
             else -> 1
         }
-        val expected = run(reference, top, items, seed, spacing)
-        val actual = run(candidate, top, items, seed, spacing)
+        val expected = run(reference, top, items, seed, spacing, minBeats = minBeats)
+        val actual = run(candidate, top, items, seed, spacing, minBeats = minBeats)
         assertEquals(expected.rejection, actual.rejection, "only one design rejected its input")
+        if (minBeats > 1) assertEquals(null, expected.rejection, "the input was rejected")
         assertTrue(expected.beats.values.any { it.isNotEmpty() }, "no output ever carried an item - the test drives nothing")
         // A dedicated design's every output must vary, or a broken pipeline could match a constant (a fold whose step
         // maps a zero seed to zero once hid every fold here).
@@ -634,7 +815,7 @@ class IslandRetimingTest {
 
     private class Run(val beats: Map<String, List<List<Boolean>>>, val constant: Map<String, Boolean>, val rejection: String?)
 
-    private fun run(modules: List<Module>, top: Module.Invocation, items: Int, seed: Int, spacing: Int = 1, maxCycles: Int = 600, drain: Int = 60): Run {
+    private fun run(modules: List<Module>, top: Module.Invocation, items: Int, seed: Int, spacing: Int = 1, maxCycles: Int = 600, drain: Int = 60, minBeats: Int = 1): Run {
         val engine = Engine.build(modules, top)
         val module = engine.top.module
         fun input(name: String) = module.getInputNode(name).outputWires()
@@ -649,12 +830,15 @@ class IslandRetimingTest {
         // Each channel's items come from its own generator, so both designs see the same ones whatever they accept when.
         val generators = inChannels.associateWith { Random(seed * 31 + inChannels.indexOf(it)) }
         val remaining = inChannels.associateWith { items }.toMutableMap()
+        val position = inChannels.associateWith { 0 }.toMutableMap()    // beats into the innermost lifecycle
         fun nextItem(channel: String): List<Boolean> {
             val random = generators.getValue(channel)
             val data = input(channel).map { random.nextBoolean() }
             // Flags outermost first; an outer one implies every inner one.
-            val flags = lasts(channel, inputNames).map { random.nextInt(4) == 0 }.toMutableList()
+            val early = position.getValue(channel) + 1 < minBeats
+            val flags = lasts(channel, inputNames).map { random.nextInt(4) == 0 && !early }.toMutableList()
             for (k in flags.indices.reversed().drop(1)) flags[k] = flags[k] && flags[k + 1]
+            position[channel] = if (flags.lastOrNull() == true) 0 else position.getValue(channel) + 1
             return data + flags
         }
         val presented = mutableMapOf<String, List<Boolean>>()

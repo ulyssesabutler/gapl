@@ -248,7 +248,10 @@ runnable `gapl` binary at `compiler/build/install/gapl/bin/gapl` without buildin
   lane's turn and its result offered a fixed L + P cycles after it arrived; that needs the lanes' items P apart, so
   `LaneSharing.validLanes` picks the groups before spacings are resolved and adds a loop of interval P to the caller
   (a `@valid(*)` is raised to P; a `@valid(k)` below P keeps copies). It reuses the `Flattener`'s single-call inlining
-  (`inlineInvocation`). Left combinational, with a
+  (`inlineInvocation`). After that, `sizeLatencyControl` sizes what waits on a function's latency, callees first:
+  `ValidLatency` follows `valid` through the control and calls, and each `@valid` map_stages stage's
+  `StageDelayFunction` is set to its slowest sibling, each map_lifecycles `LifecycleFlagQueueFunction` to the
+  lifecycles in flight in its function (in a held function both hold on `island$$enable`). Left combinational, with a
   warning when one misses a target clock: stage instantiations and combinators' function arguments (`trim_last`'s predicate). Protocol'd modules are never
   retimed; a `@pure` root retimes as before. Refused: hierarchical solvers / `--flatten` other than `all`. Designs without a protocol take the old path. `Retimer.registersOffVirtualEdges` moves
   registers a solver leaves on a virtual IO edge (a multi-output module whose outputs sit at different depths) onto
