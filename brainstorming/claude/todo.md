@@ -166,8 +166,10 @@ work"). The rest is here, roughly in the order suggested for doing it.
 - ~~**Logic untestable until there is latency.**~~ Done 2026-12-17 (type-system.md, "Logic that needed latency,
   tested"): the `ready` gating held, and is tested with a buffered stage; `map_lifecycles`' outer flag and `@valid`
   `map_stages` were both wrong once a function took time, and are fixed.
-- **Combinational depth piles up unchecked.** A fold step holds a whole MD5 compression and `md5-stream`'s finish
-  chains two; only AES-CTR was designed with its loop kept cheap (aspirational ISSUE 9).
+- ~~**Combinational depth piles up unchecked.**~~ Closed 2026-12-17 (the author agreeing): 2d pipelines a deep fold
+  step rather than leaving it combinational, and the cost shows as the loop's II (`md5-stream` II 28 at 10 ns,
+  type-system.md, "2d remeasured with the new delay model"); a `@valid(k)` loop too slow for its spacing is a compile
+  error. Winning the throughput back is `map_channels`' lanes, not a depth check.
 
 ### Tooling and testing
 
