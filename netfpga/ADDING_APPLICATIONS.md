@@ -7,10 +7,12 @@ built into its own NetFPGA project:
 - `netfpga/kernels/wrapped/<app-name>/` - a `@pure` kernel over a record port, driven through the hand-written
   Verilog wrapper (padder, mutual exclusion, controller, byte reversal) in project `gapl_wrapped`. The contract
   below is this one.
-- `netfpga/kernels/direct/<app-name>/` - a `@ready_valid` kernel over `infinite(stream(axi_beat))`, its handshake
+- `netfpga/kernels/direct/<app-name>/` - a `@ready_valid` kernel over `infinite(stream(bus_beat))`, its handshake
   ports going straight onto the AXI-Stream bus in project `gapl_direct`, which is still being built (2e; see
-  `brainstorming/claude/netfpga-integration.md`). Until then these run in `sim-kernel-test` only; see an existing one
-  for the contract.
+  `brainstorming/claude/netfpga-integration.md`). It is compiled with the prelude, `netfpga/kernels/prelude/*.gapl`,
+  after it, which declares `bus_beat` (a beat as on the bus, byte 0 first), `axi_beat` (the 256-bit-number layout
+  the wrapped kernels see) and `from_bus` / `to_bus` between them; byte order is the kernel's business, not a
+  wrapper's. See an existing one for the contract.
 
 An application is chosen as `-PprogramName=<wrapped|direct>/<app-name>`, and the first part picks the project. This doc covers the steps to add one and, in particular, how to write real
 (non-placeholder) test vectors - the part that isn't obvious from just reading an existing app's
@@ -92,7 +94,9 @@ expected-output entry per input entry (i.e. per *packet*, not per beat).
   (`hexToBeats` in `sim-kernel-test/.../Main.kt`, `string_to_nf_stream`/`make_messages` in
   `kernel-test/test.cpp`) - full 64-char chunks left to right, and if the total length isn't a
   multiple of 64, the short leftover beat is sent **first**, not last. The final beat is always the
-  one marked `last`.
+  one marked `last`. That is the wrapped kernels' layout. A direct kernel takes its packets as the bus
+  delivers them (`hexToBusBeats`, `sim-kernel-test --bus-order`): 32 bytes a beat from the front, byte
+  0 in `data[7:0]`, a short beat **last** with its bytes at the front. The two agree on whole beats.
 - **Every beat of the expected output is checked**, not just the last one - if your application
   echoes/transforms every beat (rather than emitting one result only at the end of a packet, the
   way `md5-stream` does), your expected-output hex string needs one 64-hex-char chunk per input

@@ -111,6 +111,14 @@ Each stage ends on the board. Every application climbs the same test ladder:
   - nothing else, no padder, mutex or controller.
 - **Byte order moves into GAPL:** a shared prelude does what `reverse_bytes` did, with `reverse` from the stdlib.
   The adapter is then pure renaming.
+  - Done (2026-12-18): `netfpga/kernels/prelude/beat.gapl` declares `bus_beat` (as on the bus, byte 0 first),
+    `axi_beat` and `from_bus` / `to_bus`, which reverse `keep` with the data so its lanes stay matched. Each direct
+    kernel maps them at its edges, except regex, which reads characters and takes bus beats as they come.
+    `sim-kernel-test --bus-order` lays out vectors as the bus does, a short beat last with its bytes first.
+  - Found on the way: the test harnesses put a short beat's bytes in its *low* lanes, where the bus and the wrapper
+    put them at the top. md5-stream was written to that, moving them up, which on hardware moves them out of the
+    beat. The direct md5-stream drops the move; the wrapped one keeps it, so it would hash a short last beat wrongly
+    on the board.
 - `netfpga/kernels/direct/<app>/` has the same layout as `kernels/wrapped/<app>/` (`processor.gapl`,
   `test.properties`, variation directories). Plus `netfpga/kernels/prelude/*.gapl`, a prelude of shared declarations (`axi_beat`, the header views, byte-order helpers),
   concatenated before the application by the build. This is the same trick the stdlib uses.

@@ -6,11 +6,13 @@
  * hardware wrapper resetting the whole kernel between packets. Here each packet is a fold over its beats - the state
  * is the MD5 state, the pending half, the length and the last beat itself, seeded with MD5's initial constants; the
  * step treats every beat but the last as a full one, exactly as the original does, and only records the last - and
- * the fold's result is finished by a pure function that is the original's terminal path: realign a partial beat,
- * pad the block byte by byte, absorb it, and, if the length did not fit, absorb the padding block the original
+ * the fold's result is finished by a pure function that is the original's terminal path: pad the block byte by
+ * byte, absorb it, and, if the length did not fit, absorb the padding block the original
  * spent a followup cycle on. fold_with_last rather than fold because the step must see `last`. Only the section headed "NETFPGA PACKET BODY PROCESSOR" is new; every other function is the original,
- * verbatim, and so are the byte-lane conventions: a block's earlier 32 bytes in its upper half, and a partial
- * beat's real bytes in its low lanes until md5_stream_realign_partial_beat moves them up.
+ * verbatim, and so is the byte-lane convention: a block's earlier 32 bytes in its upper half. One thing is gone:
+ * the original moves a partial last beat's bytes up from the low lanes (md5_stream_realign_partial_beat), where
+ * its tests put them. On the bus a partial beat's bytes come first, so from_bus already puts them at the top, which
+ * is where the wrapper puts them too: on hardware, the original's realign would move them off the top.
  *
  * Simulation only: it waits for 2e's gapl_direct shell (brainstorming/claude/netfpga-integration.md) before any
  * hardware build. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/md5-stream`, with
@@ -29,12 +31,8 @@ interface md5_state {
 
 /* NETFPGA PACKET BODY PROCESSOR - STREAMING MD5 */
 
-// One bus beat: the original's netfpga_packet_body without valid and last, which are now handshake ports. Only the
-// last beat's keep is read.
-interface axi_beat {
-    data: wire[256];
-    keep: boolean[32];
-}
+// axi_beat, bus_beat, from_bus and to_bus come from the prelude, netfpga/kernels/prelude/beat.gapl.
+// Only a packet's last beat's keep is read.
 
 // What a packet's fold carries: the running MD5 state, a beat waiting for its pair, whether one is, the length of
 // the beats before the last in bits, and the last beat.
@@ -75,7 +73,7 @@ function md5_fold_step() b: last(axi_beat), s: md5_fold_state => next: md5_fold_
 }
 
 // A packet's end: the original's terminal path. The last block is the pending half and the last beat, or the last
-// beat alone (realigned to the full-beat lane convention), padded byte by byte; when its byte count leaves no room
+// beat alone (from_bus put a partial beat's bytes at the top, as a full beat's), padded byte by byte; when its byte count leaves no room
 // for the length, a block of padding alone follows - the marker in it if the first had none.
 function md5_finish() s: md5_fold_state => o: axi_beat {
     literal(1, 1) => vector_to_wire() => declare true_b: boolean;
@@ -94,11 +92,8 @@ function md5_finish() s: md5_fold_state => o: axi_beat {
     valid_x8_9 => left_pad(9, 55) => declare valid_x8_64: wire[64];
     s.length, valid_x8_64 => add(64) => declare length_bits: wire[64];
 
-    literal(7, 32), this_beat_valid7 => subtract(7) => declare shift_amount: wire[7];
-    s.last_beat.data, shift_amount => md5_stream_realign_partial_beat() => declare realigned_data: wire[256];
-
     declare msg_block: wire[512];
-    s.half, s.pending, realigned_data => if_else(wire[256]) => msg_block[256:511];
+    s.half, s.pending, s.last_beat.data => if_else(wire[256]) => msg_block[256:511];
     s.half, s.last_beat.data, literal(256, 0) => if_else(wire[256]) => msg_block[0:255];
 
     msg_block, block_valid_count, place_marker, needs_length, length_bits => md5_stream_pad_block() => declare padded: wire[512];
@@ -122,97 +117,12 @@ function md5_finish() s: md5_fold_state => o: axi_beat {
 }
 
 // Every packet's fold, then its digest beat.
-@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(axi_beat) {
-    i => map_lifecycles(infinite(stream(axi_beat)), per_packet())
+@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(bus_beat) {
+    i => map(infinite(stream(bus_beat)), axi_beat, from_bus())
+      => map_lifecycles(infinite(stream(axi_beat)), per_packet())
       => map(infinite(md5_fold_state), axi_beat, md5_finish())
+      => map(infinite(axi_beat), bus_beat, to_bus())
       => o;
-}
-
-/* Byte lane j (0..31, static) of a shifted-up copy of `i`: the real byte at source lane
- * (j - shift_amount) when that's in range [0,31], zero otherwise. shift_amount is a runtime value
- * (32 minus however many real bytes this beat carries), so the source lane is a runtime-selected mux
- * rather than a static slice. */
-function md5_stream_realign_lane(j: integer) i: wire[256], shift_amount: wire[7] => o: wire[8]
-{
-    literal(7, j) => declare j7: wire[7];
-    j7, shift_amount => greater_than_equals(7) => declare in_range: boolean;
-    j7, shift_amount => subtract(7) => declare src_idx7: wire[7];
-    src_idx7[0:4] => declare src_idx5: wire[5];
-
-    declare candidates: wire[8][32];
-    i[0:7] => candidates[0];
-    i[8:15] => candidates[1];
-    i[16:23] => candidates[2];
-    i[24:31] => candidates[3];
-    i[32:39] => candidates[4];
-    i[40:47] => candidates[5];
-    i[48:55] => candidates[6];
-    i[56:63] => candidates[7];
-    i[64:71] => candidates[8];
-    i[72:79] => candidates[9];
-    i[80:87] => candidates[10];
-    i[88:95] => candidates[11];
-    i[96:103] => candidates[12];
-    i[104:111] => candidates[13];
-    i[112:119] => candidates[14];
-    i[120:127] => candidates[15];
-    i[128:135] => candidates[16];
-    i[136:143] => candidates[17];
-    i[144:151] => candidates[18];
-    i[152:159] => candidates[19];
-    i[160:167] => candidates[20];
-    i[168:175] => candidates[21];
-    i[176:183] => candidates[22];
-    i[184:191] => candidates[23];
-    i[192:199] => candidates[24];
-    i[200:207] => candidates[25];
-    i[208:215] => candidates[26];
-    i[216:223] => candidates[27];
-    i[224:231] => candidates[28];
-    i[232:239] => candidates[29];
-    i[240:247] => candidates[30];
-    i[248:255] => candidates[31];
-
-    src_idx5, candidates => mux(wire[8], 32, 5) => declare selected: wire[8];
-
-    literal(8, 0) => declare zero8: wire[8];
-    in_range, selected, zero8 => if_else(wire[8]) => o;
-}
-
-function md5_stream_realign_partial_beat() i: wire[256], shift_amount: wire[7] => o: wire[256]
-{
-    i, shift_amount => md5_stream_realign_lane(0) => o[0:7];
-    i, shift_amount => md5_stream_realign_lane(1) => o[8:15];
-    i, shift_amount => md5_stream_realign_lane(2) => o[16:23];
-    i, shift_amount => md5_stream_realign_lane(3) => o[24:31];
-    i, shift_amount => md5_stream_realign_lane(4) => o[32:39];
-    i, shift_amount => md5_stream_realign_lane(5) => o[40:47];
-    i, shift_amount => md5_stream_realign_lane(6) => o[48:55];
-    i, shift_amount => md5_stream_realign_lane(7) => o[56:63];
-    i, shift_amount => md5_stream_realign_lane(8) => o[64:71];
-    i, shift_amount => md5_stream_realign_lane(9) => o[72:79];
-    i, shift_amount => md5_stream_realign_lane(10) => o[80:87];
-    i, shift_amount => md5_stream_realign_lane(11) => o[88:95];
-    i, shift_amount => md5_stream_realign_lane(12) => o[96:103];
-    i, shift_amount => md5_stream_realign_lane(13) => o[104:111];
-    i, shift_amount => md5_stream_realign_lane(14) => o[112:119];
-    i, shift_amount => md5_stream_realign_lane(15) => o[120:127];
-    i, shift_amount => md5_stream_realign_lane(16) => o[128:135];
-    i, shift_amount => md5_stream_realign_lane(17) => o[136:143];
-    i, shift_amount => md5_stream_realign_lane(18) => o[144:151];
-    i, shift_amount => md5_stream_realign_lane(19) => o[152:159];
-    i, shift_amount => md5_stream_realign_lane(20) => o[160:167];
-    i, shift_amount => md5_stream_realign_lane(21) => o[168:175];
-    i, shift_amount => md5_stream_realign_lane(22) => o[176:183];
-    i, shift_amount => md5_stream_realign_lane(23) => o[184:191];
-    i, shift_amount => md5_stream_realign_lane(24) => o[192:199];
-    i, shift_amount => md5_stream_realign_lane(25) => o[200:207];
-    i, shift_amount => md5_stream_realign_lane(26) => o[208:215];
-    i, shift_amount => md5_stream_realign_lane(27) => o[216:223];
-    i, shift_amount => md5_stream_realign_lane(28) => o[224:231];
-    i, shift_amount => md5_stream_realign_lane(29) => o[232:239];
-    i, shift_amount => md5_stream_realign_lane(30) => o[240:247];
-    i, shift_amount => md5_stream_realign_lane(31) => o[248:255];
 }
 
 function md5_stream_initial_state() null => o: md5_state

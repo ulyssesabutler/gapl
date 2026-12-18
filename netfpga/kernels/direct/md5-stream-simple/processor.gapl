@@ -27,12 +27,8 @@ interface md5_state {
 
 /* NETFPGA PACKET BODY PROCESSOR - STREAMING MD5, WHOLE-CHUNK ONLY */
 
-// One bus beat: the original's netfpga_packet_body without valid and last, which are now handshake ports. Every
-// beat carries a full 32 bytes; keep is never read.
-interface axi_beat {
-    data: wire[256];
-    keep: boolean[32];
-}
+// axi_beat, bus_beat, from_bus and to_bus come from the prelude, netfpga/kernels/prelude/beat.gapl.
+// Every beat carries a full 32 bytes; keep is never read.
 
 // What a packet's fold carries: the running MD5 state, a beat waiting for its pair, whether one is, and the
 // message length so far in bits.
@@ -89,9 +85,11 @@ function md5_finish() s: md5_fold_state => o: axi_beat {
 }
 
 // Every packet's fold, then its digest beat.
-@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(axi_beat) {
-    i => map_lifecycles(infinite(stream(axi_beat)), per_packet())
+@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(bus_beat) {
+    i => map(infinite(stream(bus_beat)), axi_beat, from_bus())
+      => map_lifecycles(infinite(stream(axi_beat)), per_packet())
       => map(infinite(md5_fold_state), axi_beat, md5_finish())
+      => map(infinite(axi_beat), bus_beat, to_bus())
       => o;
 }
 

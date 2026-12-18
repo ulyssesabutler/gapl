@@ -76,6 +76,47 @@ fun hexToBeats(hex: String): List<Beat> {
 fun beatDataToHex(bits: List<Boolean>): String =
     bitsToUnsignedBigInteger(bits).toString(16).padStart(BEAT_HEX_CHARS, '0')
 
+/**
+ * Splits a packet's hex string into beats as they are on the NetFPGA's AXI-Stream bus: 32 bytes a beat from the
+ * front, byte k of a beat in data bits 8k to 8k + 7 (byte 0 is tdata[7:0], first on the wire), keep[k] set for each
+ * byte present. A short beat, if any, is the last one, its bytes at the front. The direct kernels
+ * (`netfpga/kernels/direct/`, whose top takes the prelude's `bus_beat`) see their packets this way.
+ */
+fun hexToBusBeats(hex: String): List<Beat> {
+    val chunks = hex.chunked(2).map { it.toInt(16) }.chunked(BEAT_BYTES)
+    return chunks.mapIndexed { index, chunk ->
+        val data = chunk.flatMap { byte -> List(8) { bit -> (byte shr bit) and 1 == 1 } } +
+            List((BEAT_BYTES - chunk.size) * 8) { false }
+        val keep = List(BEAT_BYTES) { it < chunk.size }
+        Beat(data, keep, last = index == chunks.lastIndex)
+    }
+}
+
+/** A bus beat's 32 bytes in wire order, byte 0 first. */
+fun busBeatDataToHex(bits: List<Boolean>): String =
+    bits.chunked(8).joinToString("") { byte ->
+        byte.foldIndexed(0) { bit, value, set -> if (set) value or (1 shl bit) else value }.toString(16).padStart(2, '0')
+    }
+
+/** How a packet's bytes sit in a kernel's beats. */
+enum class BeatLayout {
+    /** The wrapped kernels': [hexToBeats], each beat a 256-bit number whose first byte is most significant. */
+    NUMBER,
+
+    /** The direct kernels': [hexToBusBeats], as on the bus. */
+    BUS;
+
+    fun beats(hex: String): List<Beat> = when (this) {
+        NUMBER -> hexToBeats(hex)
+        BUS -> hexToBusBeats(hex)
+    }
+
+    fun dataToHex(bits: List<Boolean>): String = when (this) {
+        NUMBER -> beatDataToHex(bits)
+        BUS -> busBeatDataToHex(bits)
+    }
+}
+
 fun beatKeepToHex(bits: List<Boolean>): String =
     bitsToUnsignedBigInteger(bits).toString(16)
 
@@ -157,6 +198,7 @@ private fun simulate(
     engine: Engine,
     tick: () -> Unit,
     ports: KernelPorts,
+    layout: BeatLayout,
     packets: List<List<Beat>>,
     firstPacketIndex: Int,
     maxIdleCycles: Int,
@@ -191,7 +233,7 @@ private fun simulate(
             println(
                 "Packet $packetIndex Input beat $beatIndex:\n" +
                     "  Cycle: $cycle\n" +
-                    "  Data:  ${beatDataToHex(beat.data)}\n" +
+                    "  Data:  ${layout.dataToHex(beat.data)}\n" +
                     "  Keep:  ${beatKeepToHex(beat.keep)}\n" +
                     "  Last:  ${beat.last}"
             )
@@ -203,7 +245,7 @@ private fun simulate(
             println(
                 "Packet $packetIndex Output beat ${outputs.last().size}:\n" +
                     "  Cycle: $cycle\n" +
-                    "  Data:  ${beatDataToHex(outBeat.data)}\n" +
+                    "  Data:  ${layout.dataToHex(outBeat.data)}\n" +
                     "  Keep:  ${beatKeepToHex(outBeat.keep)}\n" +
                     "  Last:  ${outBeat.last}"
             )
@@ -242,7 +284,7 @@ private fun padOutputs(actual: List<Beat>, expectedCount: Int): List<Beat> {
     return padded.mapIndexed { i, beat -> if (i == padded.size - 1) beat.copy(last = true) else beat }
 }
 
-private fun checkPacket(packetIndex: Int, expected: List<Beat>, rawActual: List<Beat>): Boolean {
+private fun checkPacket(layout: BeatLayout, packetIndex: Int, expected: List<Beat>, rawActual: List<Beat>): Boolean {
     val actual = padOutputs(rawActual, expected.size)
 
     if (expected.size != actual.size) {
@@ -265,8 +307,8 @@ private fun checkPacket(packetIndex: Int, expected: List<Beat>, rawActual: List<
         if (!matches) {
             System.err.println(
                 "Test Error: mismatch at packet $packetIndex, output $i\n" +
-                    "  Expected data: ${beatDataToHex(exp.data)}\n" +
-                    "  Actual data:   ${beatDataToHex(act.data)}\n" +
+                    "  Expected data: ${layout.dataToHex(exp.data)}\n" +
+                    "  Actual data:   ${layout.dataToHex(act.data)}\n" +
                     "  Expected keep: ${beatKeepToHex(exp.keep)}\n" +
                     "  Actual keep:   ${beatKeepToHex(act.keep)}\n" +
                     "  Expected last: ${exp.last}\n" +
@@ -276,7 +318,7 @@ private fun checkPacket(packetIndex: Int, expected: List<Beat>, rawActual: List<
         } else {
             System.err.println(
                 "Test Success: match at packet $packetIndex, output $i\n" +
-                    "  Data: ${beatDataToHex(act.data)}\n" +
+                    "  Data: ${layout.dataToHex(act.data)}\n" +
                     "  Keep: ${beatKeepToHex(act.keep)}\n" +
                     "  Last: ${act.last}"
             )
@@ -310,6 +352,8 @@ fun runSimKernelTest(
     maxIdleCycles: Int,
     oneEngine: Boolean = false,
     backpressureSeed: Int? = null,
+    preludes: List<File> = emptyList(),
+    layout: BeatLayout = BeatLayout.NUMBER,
 ): Boolean {
     if (inputs.size != expectedOutputs.size) {
         throw SimKernelTestException(
@@ -318,7 +362,8 @@ fun runSimKernelTest(
         )
     }
 
-    val analysis = Analyzer.analyzeFull(gaplFile.readText())
+    // The kernel first, so its diagnostics keep its own line numbers; GAPL does not mind a later declaration.
+    val analysis = Analyzer.analyzeFull((listOf(gaplFile) + preludes).joinToString("\n") { it.readText() })
     if (analysis.modules == null) {
         throw SimKernelTestException("failed to compile ${gaplFile.path}:\n" + analysis.diagnostics.joinToString("\n"))
     }
@@ -331,21 +376,25 @@ fun runSimKernelTest(
     val candidateRoots = InvocationGraph(modules).rootModules()
         .filterNot { it.invocation.gaplFunctionName in stdlibNames }
     val target: Module = try {
-        RootModuleResolver.resolve(candidateRoots, targetModuleName)
+        // A prelude function the kernel does not call (regex takes bus beats as they are, so never calls from_bus) is
+        // a root too, so with a prelude the kernel's top is named rather than inferred.
+        RootModuleResolver.resolve(candidateRoots, targetModuleName ?: "packet_body_processor".takeIf { preludes.isNotEmpty() })
     } catch (e: IllegalStateException) {
         throw SimKernelTestException(e.message ?: "cannot resolve the root module")
     }
 
     println("Using parameters...")
     println("  GAPL file: ${gaplFile.path}")
+    preludes.forEach { println("  Prelude:   ${it.path}") }
+    println("  Beats:     ${if (layout == BeatLayout.BUS) "as on the bus" else "256-bit numbers, first byte most significant"}")
     println("  Module:    ${target.invocation.gaplFunctionName}")
     println("  Packets:   ${inputs.size}")
     println("  Engine:    ${if (oneEngine) "one, packets back to back" else "fresh per packet"}")
     if (backpressureSeed != null) println("  Traffic:   random input gaps and output back-pressure, seed $backpressureSeed")
     if (waveformPath != null) println("  Waveform:  ${waveformPath.path}")
 
-    val inputPackets = inputs.map { hexToBeats(it) }
-    val expectedPackets = expectedOutputs.map { hexToBeats(it) }
+    val inputPackets = inputs.map { layout.beats(it) }
+    val expectedPackets = expectedOutputs.map { layout.beats(it) }
 
     var allPassed = true
     val ports = KernelPorts(target)
@@ -368,17 +417,17 @@ fun runSimKernelTest(
 
     val outputPackets = if (oneEngine) {
         val (engine, tick) = engineWithTick(waveformPath)
-        simulate(engine, tick, ports, inputPackets, firstPacketIndex = 0, maxIdleCycles, traffic)
+        simulate(engine, tick, ports, layout, inputPackets, firstPacketIndex = 0, maxIdleCycles, traffic)
     } else {
         inputPackets.mapIndexed { packetIndex, packetInputs ->
             val (engine, tick) = engineWithTick(waveformPath?.let { waveformPathForPacket(it, packetIndex, inputPackets.size) })
-            simulate(engine, tick, ports, listOf(packetInputs), firstPacketIndex = packetIndex, maxIdleCycles, traffic).single()
+            simulate(engine, tick, ports, layout, listOf(packetInputs), firstPacketIndex = packetIndex, maxIdleCycles, traffic).single()
         }
     }
 
     outputPackets.forEachIndexed { packetIndex, outputs ->
         println("Finished packet $packetIndex after ${outputs.size} output beat(s)")
-        if (!checkPacket(packetIndex, expectedPackets[packetIndex], outputs)) {
+        if (!checkPacket(layout, packetIndex, expectedPackets[packetIndex], outputs)) {
             allPassed = false
         }
     }
@@ -435,9 +484,23 @@ class SimKernelTest : CliktCommand(name = "sim-kernel-test") {
         help = "Random input gaps and random output ready, from this seed. Needs a @ready_valid kernel (an o\$\$ready port).",
     ).int()
 
+    private val preludes: List<File> by option(
+        "--prelude",
+        help = "GAPL source compiled after the kernel (a direct kernel's netfpga/kernels/prelude/*.gapl). Repeatable.",
+    ).file(mustExist = true, canBeDir = false, mustBeReadable = true).multiple()
+
+    private val busOrder: Boolean by option(
+        "--bus-order",
+        help = "Lay packets out in beats as on the NetFPGA's bus (byte 0 in data[7:0], a short beat last), as the direct " +
+            "kernels take them, instead of as 256-bit numbers whose first byte is most significant.",
+    ).flag()
+
     override fun run() {
         val passed = try {
-            runSimKernelTest(gaplFile, inputs, expectedOutputs, waveformPath, targetModule, maxIdleCycles, oneEngine, backpressureSeed)
+            runSimKernelTest(
+                gaplFile, inputs, expectedOutputs, waveformPath, targetModule, maxIdleCycles, oneEngine, backpressureSeed,
+                preludes, if (busOrder) BeatLayout.BUS else BeatLayout.NUMBER,
+            )
         } catch (e: SimKernelTestException) {
             println("Error: ${e.message}")
             exitProcess(1)

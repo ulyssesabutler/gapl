@@ -13,28 +13,23 @@
 
 /* NETFPGA PACKET BODY PROCESSOR */
 
-// One bus beat: the original's netfpga_packet_body without valid and last, which are now handshake ports.
-interface nf_beat {
-    data: byte[32];
-    keep: boolean[32];
-}
+// Beats are bus_beats (the prelude, netfpga/kernels/prelude/beat.gapl), taken as they come off the bus: byte 0 is
+// the first character. The original saw them byte-reversed, through gapl_wrapper.v's reverse_bytes.
 
 // One beat: its 32 characters through the NFA, in arrival order - the original's combinational fold, unchanged.
-function regex_step() b: nf_beat, s: state => next: state {
-    b.data
-        => declare reversed: reverse(character, 32)
-        => declare characters: character[32];
+function regex_step() b: bus_beat, s: state => next: state {
+    b.data => declare characters: character[32];
 
     characters, s
         => combinational_vector_fold(character, state, 32, email_regex_update_nfa)
         => next;
 }
 
-// The original's output beat: the result in byte 31 bit 0, every other bit zero, every byte kept.
-function result_beat() s: state => o: nf_beat {
-    s.result                                => o.data[31][0];
-    literal(7, 0)                           => o.data[31][1:7];
-    literal(8, 0) => declare zero_bytes: replicate(wire[8], 31) => o.data[0:30];
+// The original's output beat: the result in bit 0 of the first byte, every other bit zero, every byte kept.
+function result_beat() s: state => o: bus_beat {
+    s.result                                => o.data[0][0];
+    literal(7, 0)                           => o.data[0][1:7];
+    literal(8, 0) => declare zero_bytes: replicate(wire[8], 31) => o.data[1:31];
 
     literal(1, 1)
         => declare one: vector_to_wire()
@@ -43,14 +38,14 @@ function result_beat() s: state => o: nf_beat {
 }
 
 // One packet: a fold over its beats, from the all-false start state.
-@ready_valid function per_packet() i: stream(nf_beat) => o: state {
-    i, zeros(state)@ready_valid => fold(nf_beat, state, regex_step()) => o;
+@ready_valid function per_packet() i: stream(bus_beat) => o: state {
+    i, zeros(state)@ready_valid => fold(bus_beat, state, regex_step()) => o;
 }
 
 // Every packet's fold, then one result beat each.
-@ready_valid function packet_body_processor() i: infinite(stream(nf_beat)) => o: infinite(nf_beat) {
-    i => map_lifecycles(infinite(stream(nf_beat)), per_packet())
-      => map(infinite(state), nf_beat, result_beat())
+@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(bus_beat) {
+    i => map_lifecycles(infinite(stream(bus_beat)), per_packet())
+      => map(infinite(state), bus_beat, result_beat())
       => o;
 }
 

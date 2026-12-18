@@ -264,11 +264,8 @@ function aes_encrypt() i: wire[128], key: wire[128] => o: wire[128]
 
 /* NETFPGA PACKET BODY PROCESSOR - AES-128-CTR */
 
-// One bus beat. A beat's first 16 bytes are its upper half (data[128:255]).
-interface axi_beat {
-    data: wire[256];
-    keep: boolean[32];
-}
+// axi_beat, bus_beat, from_bus and to_bus come from the prelude, netfpga/kernels/prelude/beat.gapl.
+// A beat's first 16 bytes are its upper half (data[128:255]).
 
 // What a packet's scan carries: the next counter block, and whether the IV has been read yet.
 interface ctr_state {
@@ -318,8 +315,11 @@ function ctr_step() b: last(axi_beat), s: ctr_state => o: axi_beat, next: ctr_st
 }
 
 // Every packet, each with its own IV.
-@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
-    i => map_lifecycles(infinite(stream(axi_beat)), per_packet()) => o;
+@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(stream(bus_beat)) {
+    i => map(infinite(stream(bus_beat)), axi_beat, from_bus())
+      => map_lifecycles(infinite(stream(axi_beat)), per_packet())
+      => map(infinite(stream(axi_beat)), bus_beat, to_bus())
+      => o;
 }
 
 function round_constant(round_number: integer) null => o: aes_block_column

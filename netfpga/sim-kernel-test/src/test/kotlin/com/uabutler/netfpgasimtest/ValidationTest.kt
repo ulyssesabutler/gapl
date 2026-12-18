@@ -16,6 +16,10 @@ import kotlin.test.assertTrue
  * per packet too, so a harness change cannot pass the rewrites by breaking the comparison. The NetFPGA pipeline is
  * AXI-Stream, ready/valid both ways, so every layer-2 application is also run with random input gaps and random
  * output back-pressure, which only a @ready_valid kernel can take.
+ *
+ * A direct kernel is compiled with the prelude (`kernels/prelude/`) and takes its beats as on the bus; a wrapped one
+ * takes them as gapl_wrapper.v gives them. The two layouts agree on whole beats, which is all the shared vectors
+ * use except md5-stream's five-byte packet.
  */
 class ValidationTest {
 
@@ -43,9 +47,12 @@ class ValidationTest {
 
     private val backpressureSeeds = listOf(1, 2, 3)
 
+    private val preludes = File(kernelsRoot, "prelude").listFiles { file -> file.extension == "gapl" }!!.sortedBy { it.name }
+
     private fun run(application: String, oneEngine: Boolean, backpressureSeed: Int? = null): Boolean {
         val directory = File(kernelsRoot, application)
         val vectors = Properties().apply { File(directory, "test.properties").reader().use(::load) }
+        val direct = application.startsWith("direct/")
         fun csv(key: String) = vectors.getProperty(key).split(',').map { it.trim() }.filter { it.isNotEmpty() }
         return runSimKernelTest(
             gaplFile = File(directory, "processor.gapl"),
@@ -56,6 +63,8 @@ class ValidationTest {
             maxIdleCycles = 1000,
             oneEngine = oneEngine,
             backpressureSeed = backpressureSeed,
+            preludes = if (direct) preludes else emptyList(),
+            layout = if (direct) BeatLayout.BUS else BeatLayout.NUMBER,
         )
     }
 
@@ -107,7 +116,8 @@ class ValidationTest {
         // The control experiment: this is what the rewrites fix, and it shows the one-engine mode can tell. An original
         // fails either with wrong outputs or by never finishing (md5-stream's leftover state hangs it), which the
         // harness reports as a timeout.
-        for (application in listOf("cms", "regex", "bloom-filter", "md5-stream-simple", "md5-stream")) {
+        for (application in listOf("cms", "regex", "bloom-filter", "md5-stream-simple", "md5-stream").map { "wrapped/$it" }) {
+            check(File(kernelsRoot, application).isDirectory) { "$application not found" }
             assertTrue(!runCatching { run(application, oneEngine = true) }.getOrDefault(false), application)
         }
     }

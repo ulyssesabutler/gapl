@@ -119,6 +119,16 @@ val gaplTargetFile = File(gaplSrcRoot, "processor.gapl").also {
     if (!it.exists()) throw GradleException("Missing .gapl file under kernels/$programName (looked at ${it.absolutePath})")
 }
 
+// A direct kernel is compiled with the prelude after it: kernels/prelude/*.gapl, the bus beat and its conversions.
+// After, so the kernel's diagnostics keep its own line numbers. A direct kernel also takes its test vectors as on the
+// bus (sim-kernel-test --bus-order).
+val isDirectKernel = kernelWrapper == "direct"
+val preludeFiles: List<File> = if (isDirectKernel) {
+    layout.projectDirectory.dir("kernels/prelude").asFile.listFiles { f -> f.extension == "gapl" }!!.sortedBy { it.name }
+} else {
+    emptyList()
+}
+
 // Output directory for generated Verilog
 val gaplVerilogOut = layout.buildDirectory.dir("verilog")
 
@@ -249,6 +259,7 @@ tasks.register("generateGaplVerilog") {
     // touching processor.gapl left Gradle believing a stale previous variation's already-built
     // build/verilog/*.v was still UP-TO-DATE - silently shipping the wrong compiled design.
     inputs.files(gaplTargetFile)
+    inputs.files(preludeFiles)
     inputs.file(compilePropsFile)
     if (retime) {
         inputs.file(delayModelFile)
@@ -269,6 +280,7 @@ tasks.register("generateGaplVerilog") {
         val compilerCommand = buildList {
             add(compiler.absolutePath)
             add(gaplTargetFile.absolutePath)
+            preludeFiles.forEach { add(it.absolutePath) }
             add("--output")
             add(verilogFile.absolutePath)
 
@@ -1111,6 +1123,8 @@ tasks.register<Exec>("runSimKernelTest") {
         waveFile.parentFile.mkdirs()
 
         val args = mutableListOf("-f", gaplTargetFile.absolutePath)
+        preludeFiles.forEach { args += listOf("--prelude", it.absolutePath) }
+        if (isDirectKernel) args += "--bus-order"
         inputs.forEach { args += listOf("-i", it) }
         expected.forEach { args += listOf("-o", it) }
         args += listOf("-w", waveFile.absolutePath)

@@ -22,11 +22,7 @@ interface md5_state {
 
 /* NETFPGA PACKET BODY PROCESSOR */
 
-// One bus beat: the original's netfpga_packet_body without valid and last, which are now handshake ports.
-interface axi_beat {
-    data: wire[256];
-    keep: boolean[32];
-}
+// axi_beat, bus_beat, from_bus and to_bus come from the prelude, netfpga/kernels/prelude/beat.gapl.
 
 // One beat of a packet: fold it into the sketch and emit the sketch so far. Nothing here is about time.
 function cms_step() b: last(axi_beat), s: sketch4(16) => o: axi_beat, next: sketch4(16) {
@@ -57,8 +53,11 @@ function cms_step() b: last(axi_beat), s: sketch4(16) => o: axi_beat, next: sket
 }
 
 // Every packet, each from an empty sketch.
-@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
-    i => map_lifecycles(infinite(stream(axi_beat)), per_packet()) => o;
+@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(stream(bus_beat)) {
+    i => map(infinite(stream(bus_beat)), axi_beat, from_bus())
+      => map_lifecycles(infinite(stream(axi_beat)), per_packet())
+      => map(infinite(stream(axi_beat)), bus_beat, to_bus())
+      => o;
 }
 
 /* COUNT MIN SKETCH BODY */

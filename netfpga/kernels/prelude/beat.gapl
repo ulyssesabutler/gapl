@@ -1,0 +1,35 @@
+
+/* NETFPGA PRELUDE: BEATS */
+
+/*
+ * Shared declarations for the direct kernels (netfpga/kernels/direct/), which sit straight on the NetFPGA's
+ * AXI-Stream bus with no Verilog wrapper around them. The build compiles a direct kernel's processor.gapl followed
+ * by every .gapl file in this directory, so a kernel uses these names without declaring them, and its diagnostics
+ * keep its own line numbers.
+ */
+
+// One beat as it is on the bus: 32 bytes, byte 0 (tdata[7:0]) first on the wire, keep[k] saying byte k belongs
+// to the packet. A packet's last beat may be partial, its bytes then at the front (keep's low bits).
+interface bus_beat {
+    data: byte[32];
+    keep: boolean[32];
+}
+
+// One beat as a 256-bit number whose most significant byte came first: the layout gapl_wrapper.v's reverse_bytes
+// gives the wrapped kernels. keep is reversed with the data, so keep[k] still covers data bits 8k to 8k + 7, and a
+// partial last beat's bytes are at the top. (The wrapper reverses only the data, which is the same for every whole
+// beat.)
+interface axi_beat {
+    data: wire[256];
+    keep: boolean[32];
+}
+
+@pure function from_bus() i: bus_beat => o: axi_beat {
+    i.data => reverse(byte, 32) => vector_flatten(wire, 8, 32) => o.data;
+    i.keep => reverse(boolean, 32) => o.keep;
+}
+
+@pure function to_bus() i: axi_beat => o: bus_beat {
+    i.data => vector_chunk(wire, 8, 32) => reverse(byte, 32) => o.data;
+    i.keep => reverse(boolean, 32) => o.keep;
+}

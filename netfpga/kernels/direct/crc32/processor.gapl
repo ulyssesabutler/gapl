@@ -11,11 +11,7 @@
 
 /* NETFPGA PACKET BODY PROCESSOR */
 
-// One bus beat: the original's netfpga_packet_body without valid and last, which are now handshake ports.
-interface axi_beat {
-    data: wire[256];
-    keep: boolean[32];
-}
+// axi_beat, bus_beat, from_bus and to_bus come from the prelude, netfpga/kernels/prelude/beat.gapl.
 
 // One beat: its CRC in place of its data, its keep unchanged.
 function crc_beat() b: axi_beat => o: axi_beat {
@@ -24,8 +20,11 @@ function crc_beat() b: axi_beat => o: axi_beat {
 }
 
 // Every beat of every packet.
-@ready_valid function packet_body_processor() i: infinite(stream(axi_beat)) => o: infinite(stream(axi_beat)) {
-    i => map(infinite(stream(axi_beat)), axi_beat, crc_beat()) => o;
+@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(stream(bus_beat)) {
+    i => map(infinite(stream(bus_beat)), axi_beat, from_bus())
+      => map(infinite(stream(axi_beat)), axi_beat, crc_beat())
+      => map(infinite(stream(axi_beat)), bus_beat, to_bus())
+      => o;
 }
 
 /* CRC32 BODY */
