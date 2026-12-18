@@ -30,8 +30,8 @@ function zero() null => o: word {
 // Stage 3c.2: scan, fold and standing_scan under @ready_valid. `i` is a stream of packets feeding both a scan
 // and a fold (an eager fork); `j` is an independent infinite channel feeding a standing scan.
 @ready_valid function test() i: stream(word), j: infinite(word) => sums: stream(word), check: word, totals: infinite(word) {
-    i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
-    a, zero()@ready_valid => scan(word, word, word, sum_step()) => sums, discard(word);
-    b, zero()@ready_valid => fold(word, word, mix_step()) => check;
+    i => fork_eager(stream(word), 2) => declare copy[2]: stream(word);
+    copy[0], zero()@ready_valid => scan(word, word, word, sum_step()) => sums, discard(word);
+    copy[1], zero()@ready_valid => fold(word, word, mix_step()) => check;
     j, zero()@ready_valid => standing_scan(word, word, word, total_step()) => totals;
 }

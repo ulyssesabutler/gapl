@@ -22,21 +22,21 @@ function key_of() x: pair(hdr0, hdr1) => k: beat {
 @ready_valid function test() i: infinite(packet), x: infinite(hdr0), y: infinite(hdr1), z: infinite(stream(beat))
     => o: infinite(packet), bodies: infinite(stream(beat)), keys: infinite(stream(beat)), w: infinite(packet)
 {
-    i => fork_eager(infinite(packet), 3) => declare a: infinite(packet), declare b: infinite(packet), declare c: infinite(packet);
+    i => fork_eager(infinite(packet), 3) => declare copy[3]: infinite(packet);
 
     // Decapsulation: the headers dropped, the bodies kept.
-    a => split_stages(infinite(packet)) => declare a0: infinite(hdr0), declare a1: infinite(hdr1), declare a2: infinite(stream(beat));
+    copy[0] => split_stages(infinite(packet)) => declare a0: infinite(hdr0), declare a1: infinite(hdr1), declare a2: infinite(stream(beat));
     a0 => discard(infinite(hdr0));
     a1 => discard(infinite(hdr1));
     a2 => bodies;
 
     // A round trip: split, transform one stage, concatenate again.
-    b => split_stages(infinite(packet)) => declare b0: infinite(hdr0), declare b1: infinite(hdr1), declare b2: infinite(stream(beat));
+    copy[1] => split_stages(infinite(packet)) => declare b0: infinite(hdr0), declare b1: infinite(hdr1), declare b2: infinite(stream(beat));
     b1 => map(infinite(hdr1), hdr1, swap()) => declare swapped: infinite(hdr1);
     b0, swapped, b2 => join_stages(infinite(packet)) => o;
 
     // A join of two stages split apart: h0 waits in a buffer until h1 arrives.
-    c => split_stages(infinite(packet)) => declare c0: infinite(hdr0), declare c1: infinite(hdr1), declare c2: infinite(stream(beat));
+    copy[2] => split_stages(infinite(packet)) => declare c0: infinite(hdr0), declare c1: infinite(hdr1), declare c2: infinite(stream(beat));
     c2 => discard(infinite(stream(beat)));
     c0 => buffer(infinite(hdr0), 1) => declare held: infinite(hdr0);
     held, c1 => join_fields(infinite(pair(hdr0, hdr1))) => declare both: infinite(pair(hdr0, hdr1));

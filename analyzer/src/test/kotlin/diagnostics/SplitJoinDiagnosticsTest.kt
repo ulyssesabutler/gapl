@@ -106,6 +106,22 @@ class SplitJoinDiagnosticsTest {
     }
 
     @Test
+    fun `a fork's copies are an array, never a group`() {
+        for (fork in listOf("fork_eager", "fork_lazy")) {
+            singleError<BuilderDiagnosticKind.ArrayShapeMismatch>("""
+                @ready_valid function f() i: wire[8] => a: wire[8], b: wire[8] {
+                    i => $fork(wire[8], 2) => a, b;
+                }
+            """.trimIndent())
+            compiles("""
+                @ready_valid function f() i: wire[8] => o[2]: wire[8] {
+                    i => $fork(wire[8], 2) => o;
+                }
+            """.trimIndent())
+        }
+    }
+
+    @Test
     fun `fields need a record and elements a vector`() {
         singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             @ready_valid function f() i: wire[8][2] => a: wire[8], b: wire[8] {
@@ -195,7 +211,9 @@ class SplitJoinDiagnosticsTest {
     fun `map_lifecycles lifts a function of one output only`() {
         singleError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             @ready_valid function two() i: stream(wire[8]) => o: stream(wire[8]), p: stream(wire[8]) {
-                i => fork_eager(stream(wire[8]), 2) => o, p;
+                i => fork_eager(stream(wire[8]), 2) => declare op[2]: stream(wire[8]);
+                op[0] => o;
+                op[1] => p;
             }
             @ready_valid function f() i: infinite(stream(wire[8])) => o: infinite(stream(wire[8])), p: infinite(stream(wire[8])) {
                 i => map_lifecycles(infinite(stream(wire[8])), two()) => o, p;

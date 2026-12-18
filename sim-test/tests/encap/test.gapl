@@ -16,13 +16,13 @@ function no_bytes() b: beat => e: boolean {
 
 // Encapsulation: the first 14 bytes of a header frame, then the payload frame, data and keep spliced separately.
 @ready_valid function encapsulate() h: stream(beat), p: stream(beat) => o: stream(beat) {
-    h => fork_eager(stream(beat), 2) => declare h1: stream(beat), declare h2: stream(beat);
-    p => fork_eager(stream(beat), 2) => declare p1: stream(beat), declare p2: stream(beat);
-    h1 => map(stream(beat), wire[256], data_of()) => declare hd: stream(wire[256]);
-    p1 => map(stream(beat), wire[256], data_of()) => declare pd: stream(wire[256]);
+    h => fork_eager(stream(beat), 2) => declare hs[2]: stream(beat);
+    p => fork_eager(stream(beat), 2) => declare ps[2]: stream(beat);
+    hs[0] => map(stream(beat), wire[256], data_of()) => declare hd: stream(wire[256]);
+    ps[0] => map(stream(beat), wire[256], data_of()) => declare pd: stream(wire[256]);
     hd, pd => splice(stream(wire[256]), 112) => declare d: stream(wire[256]);
-    h2 => map(stream(beat), boolean[32], keep_of()) => declare hk: stream(boolean[32]);
-    p2 => map(stream(beat), boolean[32], keep_of()) => declare pk: stream(boolean[32]);
+    hs[1] => map(stream(beat), boolean[32], keep_of()) => declare hk: stream(boolean[32]);
+    ps[1] => map(stream(beat), boolean[32], keep_of()) => declare pk: stream(boolean[32]);
     hk, pk => splice(stream(boolean[32]), 14) => declare k: stream(boolean[32]);
     d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
         => trim_last(stream(beat), no_bytes()) => o;
@@ -30,9 +30,9 @@ function no_bytes() b: beat => e: boolean {
 
 // Decapsulation, made clean: the payload past byte 14, without the empty last beat drop_front can leave.
 @ready_valid function decapsulate() i: stream(beat) => o: stream(beat) {
-    i => fork_eager(stream(beat), 2) => declare a: stream(beat), declare b: stream(beat);
-    a => map(stream(beat), wire[256], data_of()) => drop_front(wire[256], 112) => declare d: stream(wire[256]);
-    b => map(stream(beat), boolean[32], keep_of()) => drop_front(boolean[32], 14) => declare k: stream(boolean[32]);
+    i => fork_eager(stream(beat), 2) => declare copy[2]: stream(beat);
+    copy[0] => map(stream(beat), wire[256], data_of()) => drop_front(wire[256], 112) => declare d: stream(wire[256]);
+    copy[1] => map(stream(beat), boolean[32], keep_of()) => drop_front(boolean[32], 14) => declare k: stream(boolean[32]);
     d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild())
         => trim_last(stream(beat), no_bytes()) => o;
 }

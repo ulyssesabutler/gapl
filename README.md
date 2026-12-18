@@ -291,8 +291,8 @@ overlay(T, V)                      base: T, v: V => o: T
 zeros(T)                           null => o: T
 
 // Explicit forks of a channel into n copies (required in @ready_valid bodies)
-fork_eager(D, n)                   i: D => o1 ... on: D
-fork_lazy(D, n)                    i: D => o1 ... on: D
+fork_eager(D, n)                   i: D => o[n]: D
+fork_lazy(D, n)                    i: D => o[n]: D
 
 // Per-beat and per-lifecycle transforms
 map(D, U, op: T => U)              i: D => o: D, with every T beat replaced by a U

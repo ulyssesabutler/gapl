@@ -131,7 +131,7 @@ datatype ipv4_frame of axi_beat seq {
 // scan_stages(D, E, S, { I, O -> f(I, O) }, init)   ISSUE 4: what f's ports are is undecided
 // join_stages(...)                   (3e) channels => one seq;      split_stages(D)  (3e) seq => one channel per stage
 // regroup(in_bytes, out_bytes)  (3e) i: stream(beat(in)) => o: stream(beat(out))
-// fork_eager(D, n), fork_lazy(D, n)   explicit forks, @ready_valid only
+// fork_eager(D, n), fork_lazy(D, n)   explicit forks, @ready_valid only; i: D => o[n]: D
 // zip, align, merge, select     rate-relationship family (type-system.md §6), undesigned beyond contracts
 // loop(n, round)                PROPOSED (type-system.md §1, 3c design: the planned lift): a multi-cycle,
 //     time-multiplexed iterate; i: single(S) => o: single(S) after n cycles; @ready_valid callers only.

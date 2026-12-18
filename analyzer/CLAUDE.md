@@ -294,7 +294,8 @@ input, one output) as any call and then shifts that call's channel flags down a 
 flag waits in a `LifecycleFlagQueueFunction` until the inner lifecycle made from it leaves, since the function may
 take time (under `@ready_valid` its input waits while the queue is full). **The split / join family** is the
 only place a port count varies with a parameter (type-system.md, "variable port counts live only in a family of splits
-and joins"), D always the combined side, wrapping included: `fork_eager` / `fork_lazy`; `split_stages` / `join_stages`
+and joins"), D always the combined side, wrapping included: `fork_eager` / `fork_lazy` (giving an array, `o[n]`);
+`split_stages` / `join_stages`
 (`lowerSplitStages` / `lowerJoinStages`, `lowerStages`' two halves with no calls); `split_fields_*` / `split_elements_*`,
 lowered as forks whose branches each take one part's bits (`SplitJoinParts`; `split_elements` gives an array); and
 `join_fields` / `join_elements` (`lowerJoinParts`, an `IslandControlFunction` join; `join_elements` takes an array);

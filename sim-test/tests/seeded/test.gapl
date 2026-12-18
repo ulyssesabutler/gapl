@@ -30,8 +30,8 @@ function total_step() b: word, s: word => o: word, next: word {
 @ready_valid function test() i: stream(word), s: word, t: word, j: infinite(word), u: word
     => sums: stream(word), finals: word, check: word, totals: infinite(word)
 {
-    i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
-    a, s => scan(word, word, word, sum_step()) => sums, finals;
-    b, t => fold(word, word, mix_step()) => check;
+    i => fork_eager(stream(word), 2) => declare copy[2]: stream(word);
+    copy[0], s => scan(word, word, word, sum_step()) => sums, finals;
+    copy[1], t => fold(word, word, mix_step()) => check;
     j, u => standing_scan(word, word, word, total_step()) => totals;
 }

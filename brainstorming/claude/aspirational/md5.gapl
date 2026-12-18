@@ -139,16 +139,16 @@ external @ready_valid function md5_kernel() i: frames => o: frames {        // I
 
 @ready_valid function md5_frame() i: frame => o: frame {
     // Two consumers of one frame: an explicit fork (@ready_valid forbids implicit ones, §5).
-    i => fork_eager(frame, 2) => declare to_header: frame, declare to_payload: frame;
+    i => fork_eager(frame, 2) => declare copy[2]: frame;
 
     // Payload: UDP payload starts at byte 42 = beat 1, byte 10. Not beat-aligned, so the hash cannot just take
     // a seq stage: it needs the bytes realigned to start a beat. ISSUE 5.
-    to_payload => drop_front(42) => md5_message() => declare digest: md5_digest;
+    copy[1] => drop_front(42) => md5_message() => declare digest: md5_digest;
 
     // Headers: the first 42 bytes, with the length fields rewritten for a 16-byte payload. The new lengths
     // depend only on the header itself (old lengths minus old payload plus 16), so there is no causality
     // problem — compare l4_load_balancer.gapl, where the rewrite needs a field from a LATER beat.
-    to_header => take_front(42)
+    copy[0] => take_front(42)
               => parse_as(reply_header)                        // INVENTED (ISSUE 8)
               => map_stages(reply_header, reply_header, { I, O -> fix_lengths(I, O) })
               => declare header: reply_header;

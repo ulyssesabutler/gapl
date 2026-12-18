@@ -105,10 +105,12 @@ class ProtocolDiagnosticsTest {
             $helpers
 
             @ready_valid function rv() i: wire[8] => a: wire[8], b: wire[8], c: wire[8], d: wire[8] {
-                i => fork_eager(wire[8], 2) => declare x: wire[8], declare y: wire[8];
-                x => inc()@ready_valid => a;
-                y => fork_lazy(wire[8], 3) => b, declare z: wire[8], d;
-                z => inc()@ready_valid => c;
+                i => fork_eager(wire[8], 2) => declare xy[2]: wire[8];
+                xy[0] => inc()@ready_valid => a;
+                xy[1] => fork_lazy(wire[8], 3) => declare lazy[3]: wire[8];
+                lazy[0] => b;
+                lazy[2] => d;
+                lazy[1] => inc()@ready_valid => c;
             }
         """.trimIndent())
     }
@@ -336,7 +338,9 @@ class ProtocolDiagnosticsTest {
     fun `fork primitives are only callable from @ready_valid`() {
         val diagnostics = compileFullExpectingDiagnostics("""
             @valid function v() i: wire => a: wire, b: wire {
-                i => fork_eager(wire, 2) => a, b;
+                i => fork_eager(wire, 2) => declare ab[2]: wire;
+                ab[0] => a;
+                ab[1] => b;
             }
         """.trimIndent())
 
@@ -368,9 +372,9 @@ class ProtocolDiagnosticsTest {
 
             @ready_valid function rv() i: wire[8] => o: wire[8] {
                 i => inc()@ready_valid => declare x: wire[8];
-                x => fork_eager(wire[8], 2) => declare a: wire[8], declare b: wire[8];
-                a => inc()@ready_valid => declare a2: wire[8];
-                a2, b => sum()@ready_valid => o;
+                x => fork_eager(wire[8], 2) => declare ab[2]: wire[8];
+                ab[0] => inc()@ready_valid => declare a2: wire[8];
+                a2, ab[1] => sum()@ready_valid => o;
             }
         """.trimIndent())
     }
@@ -381,9 +385,9 @@ class ProtocolDiagnosticsTest {
             $helpers
 
             @ready_valid function rv() i: wire[8] => o: wire[8] {
-                i => fork_lazy(wire[8], 2) => declare a: wire[8], declare b: wire[8];
-                a => inc()@ready_valid => declare a2: wire[8];
-                a2, b => sum()@ready_valid => o;
+                i => fork_lazy(wire[8], 2) => declare ab[2]: wire[8];
+                ab[0] => inc()@ready_valid => declare a2: wire[8];
+                a2, ab[1] => sum()@ready_valid => o;
             }
         """.trimIndent())
 

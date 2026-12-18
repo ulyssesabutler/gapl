@@ -79,7 +79,7 @@ function bloom_bit() k: five_tuple, old: boolean => seen: boolean, new: boolean 
  * ------------------------------------------------------------------------------------------------------ */
 
 external @ready_valid function bloom_kernel() i: frames => o: frames, seen: infinite(boolean) {   // INVENTED
-    i => fork_eager(frames, 2) => declare to_out: frames, declare to_check: frames;
-    to_out => o;
-    to_check => map(parse_as(ipv4_frame)) => map(parse_key_split()) => bloom(65536)@ready_valid => seen;
+    i => fork_eager(frames, 2) => declare copy[2]: frames;
+    copy[0] => o;
+    copy[1] => map(parse_as(ipv4_frame)) => map(parse_key_split()) => bloom(65536)@ready_valid => seen;
 }

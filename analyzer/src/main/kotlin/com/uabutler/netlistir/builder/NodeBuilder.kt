@@ -1431,9 +1431,11 @@ class NodeBuilder(
         loweredCallInputs += lowered.inputs.map { it.parentNode }
         loweredCallOutputs += lowered.outputs.map { it.parentNode }
         val groups = IOGroups.fromWireVectorGroups(inputs = lowered.inputs, outputs = lowered.outputs)
-        // split_elements gives an array, o[n]; fork and split_fields give a group, one position per output.
-        val splitsElements = SplitJoinParts.byFields(PredefinedFunctionNames.from(invocation.gaplFunctionName)) == false
-        return if (splitsElements) groups.copy(outputShape = listOf(lowered.outputs.size)) else groups
+        // fork and split_elements give an array, o[n]; split_fields a group, one position per field.
+        val name = PredefinedFunctionNames.from(invocation.gaplFunctionName)
+        val givesArray = name == PredefinedFunctionNames.FORK_EAGER || name == PredefinedFunctionNames.FORK_LAZY ||
+            SplitJoinParts.byFields(name) == false
+        return if (givesArray) groups.copy(outputShape = listOf(lowered.outputs.size)) else groups
     }
 
     /*
@@ -1549,12 +1551,10 @@ class NodeBuilder(
         }
     }
 
-    // fork_eager(T, n) / fork_lazy(T, n): n copies of the input. Only the wiring for now - the handshake
-    // that distinguishes eager from lazy arrives with @ready_valid's lowering (stage 2c).
     /*
-     * fork_*(D, n), and the splits that copy as a fork does - split_fields_*(D) and split_elements_*(D), each branch
-     * taking one part's bits (SplitJoinParts) rather than all of them. The handshake is the fork's: eager an identity
-     * island, lazy its own control (recordChannels).
+     * fork_*(D, n), n copies as an array, and the splits that copy as a fork does - split_fields_*(D) and
+     * split_elements_*(D), each branch taking one part's bits (SplitJoinParts) rather than all of them. The handshake
+     * is the fork's: eager an identity island, lazy its own control (recordChannels).
      */
     private fun lowerFork(invocation: Module.Invocation, callSiteSpan: SourceSpan): LoweredCall {
         val structure = invocation.interfaces[0]

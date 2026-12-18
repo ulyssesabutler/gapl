@@ -72,11 +72,11 @@ external @ready_valid function aes_ctr_kernel()                // INVENTED: `ext
 @ready_valid function ctr_frame_encrypt(rk: round_keys)        // ISSUE 18/21: rk wants to be a port
     i: frame => o: frame
 {
-    i => fork_eager(frame, 3) => declare to_iv: frame, declare to_header: frame, declare to_payload: frame;
+    i => fork_eager(frame, 3) => declare copy[3]: frame;
 
-    to_iv => parse_as(ctr_frame) => take_iv() => declare iv: wire[128];   // single per frame, ready at beat 1
+    copy[0] => parse_as(ctr_frame) => take_iv() => declare iv: wire[128];   // single per frame, ready at beat 1
 
-    to_payload => drop_front(58) => declare payload: stream(axi_beat);    // ISSUE 5: realign to byte 58
+    copy[2] => drop_front(58) => declare payload: stream(axi_beat);    // ISSUE 5: realign to byte 58
 
     payload, iv => scan(ctr_step(rk), ...)                    // <-- the counter must START at the IV:
         => declare o_payload: stream(axi_beat);               //     inexpressible as decided (below)
@@ -95,7 +95,7 @@ external @ready_valid function aes_ctr_kernel()                // INVENTED: `ext
      * that splits a frame needs it. The survey's conclusion should be qualified.
      */
 
-    to_header => take_front(58) => declare header: stream(axi_beat);     // headers + IV, unchanged
+    copy[1] => take_front(58) => declare header: stream(axi_beat);     // headers + IV, unchanged
     header, o_payload => join_stages() => o;                        // byte-packing concat (ISSUE 5)
 }
 

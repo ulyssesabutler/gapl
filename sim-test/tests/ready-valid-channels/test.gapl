@@ -20,8 +20,10 @@ function twin() i: wire[8] => p: wire[8], q: wire[8] {
 // independently), and a lazy fork whose branches never rejoin.
 @ready_valid function test() a: wire[8], b: wire[8] => s: wire[8], p: wire[8], q: wire[8], u: wire[8], v: wire[8] {
     a, b => sum()@ready_valid => declare t: wire[8];
-    t => fork_eager(wire[8], 3) => declare t1: wire[8], declare t2: wire[8], declare t3: wire[8];
-    t1 => step()@ready_valid => s;
-    t2 => twin()@ready_valid => p, q;
-    t3 => fork_lazy(wire[8], 2) => u, v;
+    t => fork_eager(wire[8], 3) => declare ts[3]: wire[8];
+    ts[0] => step()@ready_valid => s;
+    ts[1] => twin()@ready_valid => p, q;
+    ts[2] => fork_lazy(wire[8], 2) => declare uv[2]: wire[8];
+    uv[0] => u;
+    uv[1] => v;
 }

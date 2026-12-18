@@ -212,9 +212,9 @@ class CombinatorDiagnosticsTest {
         build("""
             $types
             @ready_valid function f() i: stream(word), s: word, t: word => o: stream(word), c: word {
-                i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
-                a, s => scan(word, word, word, sum_step()) => o, discard(word);
-                b, t => fold(word, word, fold_step()) => c;
+                i => fork_eager(stream(word), 2) => declare copy[2]: stream(word);
+                copy[0], s => scan(word, word, word, sum_step()) => o, discard(word);
+                copy[1], t => fold(word, word, fold_step()) => c;
             }
         """.trimIndent(), "f")
     }
@@ -255,9 +255,9 @@ class CombinatorDiagnosticsTest {
         singleBuilderError<BuilderDiagnosticKind.InvalidCombinatorCall>("""
             $types
             @ready_valid function f() i: stream(word) => o: word {
-                i => fork_eager(stream(word), 2) => declare a: stream(word), declare b: stream(word);
-                a, zero()@ready_valid => fold(word, word, fold_step()) => o;
-                b => discard(stream(word))@ready_valid;
+                i => fork_eager(stream(word), 2) => declare copy[2]: stream(word);
+                copy[0], zero()@ready_valid => fold(word, word, fold_step()) => o;
+                copy[1] => discard(stream(word))@ready_valid;
             }
         """.trimIndent())
     }

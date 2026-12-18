@@ -20,8 +20,10 @@ function flip() i: beat => o: beat {
 // function as an island (coercion C), and a lazy fork whose branches drain independently.
 @ready_valid function test() i: stream(beat) => a: stream(beat), b: stream(beat), c: stream(beat), d: stream(beat) {
     i => map(stream(beat), beat, inc()) => declare m: stream(beat);
-    m => fork_eager(stream(beat), 3) => declare m1: stream(beat), declare m2: stream(beat), declare m3: stream(beat);
-    m1 => bump() => a;
-    m2 => flipped()@ready_valid => b;
-    m3 => fork_lazy(stream(beat), 2) => c, d;
+    m => fork_eager(stream(beat), 3) => declare ms[3]: stream(beat);
+    ms[0] => bump() => a;
+    ms[1] => flipped()@ready_valid => b;
+    ms[2] => fork_lazy(stream(beat), 2) => declare cd[2]: stream(beat);
+    cd[0] => c;
+    cd[1] => d;
 }

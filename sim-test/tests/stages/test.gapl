@@ -46,7 +46,7 @@ function zero() null => o: beat {
 
 // Stage 3d.4: map_stages under @ready_valid, over a channel of packets, forked to both.
 @ready_valid function test() i: infinite(packet) => o: infinite(packet), s: infinite(summary) {
-    i => fork_eager(infinite(packet), 2) => declare a: infinite(packet), declare b: infinite(packet);
-    a => map_stages(infinite(packet), infinite(packet), { I, O -> rewrite(I, O) }) => o;
-    b => map_stages(infinite(packet), infinite(summary), { I, O -> summarize(I, O) }) => s;
+    i => fork_eager(infinite(packet), 2) => declare copy[2]: infinite(packet);
+    copy[0] => map_stages(infinite(packet), infinite(packet), { I, O -> rewrite(I, O) }) => o;
+    copy[1] => map_stages(infinite(packet), infinite(summary), { I, O -> summarize(I, O) }) => s;
 }

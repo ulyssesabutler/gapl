@@ -219,10 +219,10 @@ class IslandRetimingTest {
         }
 
         @ready_valid function test() i: stream(word), j: infinite(word), k: infinite(stream(word)) => sums: stream(word), check: word, ends: word, totals: infinite(word), packets: infinite(word) {
-            i => fork_eager(stream(word), 3) => declare a: stream(word), declare b: stream(word), declare c: stream(word);
-            a, zero()@ready_valid => scan(word, word, word, deep_sum()) => sums, discard(word);
-            b, zero()@ready_valid => fold(word, word, deep_mix()) => check;
-            c, zero()@ready_valid => fold_with_last(word, word, deep_mix_last()) => ends;
+            i => fork_eager(stream(word), 3) => declare copy[3]: stream(word);
+            copy[0], zero()@ready_valid => scan(word, word, word, deep_sum()) => sums, discard(word);
+            copy[1], zero()@ready_valid => fold(word, word, deep_mix()) => check;
+            copy[2], zero()@ready_valid => fold_with_last(word, word, deep_mix_last()) => ends;
             j, zero()@ready_valid => standing_scan(word, word, word, deep_total()) => totals;
             k => map_lifecycles(infinite(stream(word)), per_packet()@ready_valid) => packets;
         }
@@ -622,9 +622,8 @@ class IslandRetimingTest {
     // everything is @valid(*); under @ready_valid the fork is explicit.
     private fun liftedDesign(mark: String): String {
         val protocol = if (mark == "@valid") "@valid(*)" else mark
-        val (a, b) = if (mark == "@valid") "i" to "i" else "a" to "b"
-        val fork = if (mark == "@valid") "" else
-            "i => fork_eager(stream(stream(beat)), 2) => declare a: stream(stream(beat)), declare b: stream(stream(beat));"
+        val (a, b) = if (mark == "@valid") "i" to "i" else "copy[0]" to "copy[1]"
+        val fork = if (mark == "@valid") "" else "i => fork_eager(stream(stream(beat)), 2) => declare copy[2]: stream(stream(beat));"
         return latencyFunctions + """
 
             $protocol function per_packet() i: stream(beat) => o: stream(beat) {

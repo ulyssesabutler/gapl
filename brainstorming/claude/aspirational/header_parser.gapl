@@ -98,9 +98,9 @@ function key_step(I: stage of ipv4_frame) b: I, s: five_tuple => next: five_tupl
  * ------------------------------------------------------------------------------------------------------ */
 
 external @ready_valid function header_parser() i: frames => o: frames, keys: infinite(five_tuple) {
-    i => fork_eager(frames, 2) => declare to_out: frames, declare to_parse: frames;
-    to_out => o;
-    to_parse => map(parse_as(ipv4_frame)) => map(parse_key_split()) => keys;
+    i => fork_eager(frames, 2) => declare copy[2]: frames;
+    copy[0] => o;
+    copy[1] => map(parse_as(ipv4_frame)) => map(parse_key_split()) => keys;
     /*
      * Two outputs at different rates (header-parser-sketch.md finding 6): `o` advances per beat, `keys` per
      * frame, and nothing in the signature relates them. Under item 25's clocks they are `beats(i)` and

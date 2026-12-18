@@ -59,11 +59,11 @@ function crc_init() null => o: crc { 0xFFFFFFFF => o; }        // INVENTED: hex 
  * is a recurring pattern (FCS drop, policing by size, any trailer) and always costs a lifecycle-sized buffer.
  */
 @ready_valid function fcs_filter() i: frames => o: frames {
-    i => fork_eager(frames, 2) => declare to_check: frames, declare to_pass: frames;
-    to_check => map(fcs_ok()) => declare verdicts: infinite(boolean);
-    // NOT LEGAL as written: `verdicts` is ends(i), `to_pass` is beats(i).
-    to_pass, verdicts => filter_lifecycles() => o;             // INVENTED: keep lifecycle k iff verdict k
-    // Legal version: to_pass => store_and_forward(max_frame_beats) => ... with the verdict joined at the
+    i => fork_eager(frames, 2) => declare copy[2]: frames;
+    copy[0] => map(fcs_ok()) => declare verdicts: infinite(boolean);
+    // NOT LEGAL as written: `verdicts` is ends(i), `copy[1]` is beats(i).
+    copy[1], verdicts => filter_lifecycles() => o;             // INVENTED: keep lifecycle k iff verdict k
+    // Legal version: copy[1] => store_and_forward(max_frame_beats) => ... with the verdict joined at the
     // buffer's OUTPUT, where both are `ends`-aligned. store_and_forward is a memory (bloom_filter.gapl).
 }
 

@@ -31,15 +31,15 @@ function ks_seed() null => o: wire[32] { literal(32, 12345) => o; }
 
 // Bytes 0-41: Ethernet (14), IPv4 with no options (20), UDP (8). 42 bytes are 336 bits.
 @ready_valid function payload_xform() i: stream(beat) => o: stream(beat) {
-    i => fork_eager(stream(beat), 2) => declare a: stream(beat), declare b: stream(beat);
-    a => map(stream(beat), wire[256], data_of()) => fork_eager(stream(wire[256]), 2) => declare d1: stream(wire[256]), declare d2: stream(wire[256]);
-    b => map(stream(beat), boolean[32], keep_of()) => fork_eager(stream(boolean[32]), 2) => declare k1: stream(boolean[32]), declare k2: stream(boolean[32]);
+    i => fork_eager(stream(beat), 2) => declare copy[2]: stream(beat);
+    copy[0] => map(stream(beat), wire[256], data_of()) => fork_eager(stream(wire[256]), 2) => declare ds[2]: stream(wire[256]);
+    copy[1] => map(stream(beat), boolean[32], keep_of()) => fork_eager(stream(boolean[32]), 2) => declare ks[2]: stream(boolean[32]);
 
     // Split: the headers, and the payload realigned to start a beat.
-    d1 => take_front(wire[256], 336) => declare hd: stream(wire[256]);
-    d2 => drop_front(wire[256], 336) => declare pd: stream(wire[256]);
-    k1 => take_front(boolean[32], 42) => declare hk: stream(boolean[32]);
-    k2 => drop_front(boolean[32], 42) => declare pk: stream(boolean[32]);
+    ds[0] => take_front(wire[256], 336) => declare hd: stream(wire[256]);
+    ds[1] => drop_front(wire[256], 336) => declare pd: stream(wire[256]);
+    ks[0] => take_front(boolean[32], 42) => declare hk: stream(boolean[32]);
+    ks[1] => drop_front(boolean[32], 42) => declare pk: stream(boolean[32]);
 
     // Transform: the payload's data through the keystream, from the same seed every frame.
     pd, ks_seed()@ready_valid => scan(wire[256], wire[32], wire[256], ks_step()) => declare cd: stream(wire[256]), discard(wire[32]);

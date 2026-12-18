@@ -1677,6 +1677,7 @@ dependent port count.
 - *(2026-12-17: these built-ins become one family of splits and joins, "variable port counts live only in a family
   of splits and joins".)* *Port counts that vary with a parameter* exist today only in built-ins - `fork_eager(T, n)` / `fork_lazy(T, n)`
   (n outputs), `split(D)` / `concat(D)` (one channel per stage) - and they move onto arrays: a fork returns `o[n]`.
+  *(Built 2026-12-17: "Forks give an array", below.)*
   A user function cannot have one, and with arrays never needs to.
 
 **Channel arrays built (2026-12-16).** As decided above. The builder expands an array into c ordinary ports or
@@ -1954,6 +1955,58 @@ lane's ready low. Lanes have D's datatype. `@ready_valid` only; D's lifecycles m
 - *Not yet:* the other policies (`split_lifecycles_by_key`, least-loaded, as finished); a `@valid` pair (todo.md's
   minimum-bandwidth question); checking the one-lifecycle-per-lifecycle contract (todo.md); RAM-backed buffers, so
   real packet sizes fit a lane; lifecycles that are a `seq`.
+
+**Forks give an array (2026-12-17)**, as the family's table has it: `fork_eager(D, n)` / `fork_lazy(D, n)` give
+`o[n]`, like `split_elements` and `split_lifecycles`, so `i => fork_eager(D, 2) => a, b;` is now `ArrayShapeMismatch`
+and is written `i => fork_eager(D, 2) => declare copy[2]: D;`, then `copy[0]`, `copy[1]` (an array output port takes
+the whole array, `=> o;`). Only the builder's output shape changed; the wiring is the fork's as before. Every fork
+in the fixtures (sim-test and Verilator), the analyzer and compiler tests and `aspirational/` was rewritten so;
+`gapl-example` and netfpga have none. `SplitJoinDiagnosticsTest` pins both forms for both forks.
+
+**Decided 2026-12-18: the family's taxonomy, and its deliberate gaps.** Every member moves n things between one
+channel and several, and the n things differ on two axes - what they are, and whether they sit side by side in one
+beat (space) or one after another (time):
+
+| the n things | in space (side by side) | in time (one after another) |
+|---|---|---|
+| different types | record fields: `split_fields_*` / `join_fields` | `seq` stages: `split_stages` / `join_stages` |
+| same type | vector elements: `split_elements_*` / `join_elements` | lifecycles: `split_lifecycles` / `join_lifecycles` |
+| identical copies | `fork_eager` / `fork_lazy` (no join) | empty: repeating in time (below) |
+
+The rows pair up (a record and a `seq` are "different types" in space and in time, a vector and a run of lifecycles
+"same type"), so the grid is the completeness check: every cell has a split and a join unless a reason is recorded.
+
+- *Naming.* `split_<what>` / `join_<what>`, a plural noun. `_eager` / `_lazy` on exactly the space splits, where one
+  beat goes to several outputs at once; a time split sends each beat to one output, so the question does not arise.
+  Routing policies are suffixes on the time pair (`split_lifecycles_by_key`, `join_lifecycles_as_finished`). A count
+  parameter only where neither the types nor the wires give it (`fork(D, n)`, `split_lifecycles(D, c)`); joins read it
+  from the array wired in. `fork` is the one exception to the names, kept because it is universally known and because
+  it alone copies all of D rather than cutting D into parts.
+- *No join of copies*, on purpose: copies that rejoin have usually been processed differently, so they are no longer
+  copies; rejoining them is `join_elements`, then a `map`.
+- *Copies in time, the empty cell.* A fixed count, `repeat_lifecycles(D, n)` (each lifecycle n times back to back),
+  and its inverse (keep one lifecycle in n) are a recorded gap: repeating a packet means storing it, which should be a
+  buffer the user sizes rather than one hidden in a combinator (and waits on RAM-backed buffers), and nothing needs it.
+  A single beat repeated n times as one n-beat lifecycle is probably `replicate` into `T[n]`, then `regroup` back to
+  `T` (not checked that `regroup` takes that shape). The other form - one beat per lifecycle held across every beat of
+  another channel's lifecycle, a header or a key beside each body beat - is the "broadcasting joiner" above: a
+  `join_fields` with one input held over time, so `join_fields_held(D)` would fit the names. `scan`'s seed does it today
+  (the seed is taken once per lifecycle and carried in the state, as `payload-xform`'s keystream seed is), so it is the
+  likelier addition but not needed now.
+- *Other gaps, decided or planned elsewhere:* no user-defined varying port counts (2026-12-17, above); policies other
+  than in turn (`_by_key`, least loaded, `_as_finished`) not built; a lazy split feeding a join is a combinational loop
+  unless each branch is buffered (the loop check reports it). `regroup` / `to_stream` reshape one channel between space
+  and time and `map_*` lift a function over one, so none changes the channel count and none belongs in the grid.
+- *Considered and not taken.* **Removing fork** for `map(D, T[n], replicate(T, n))` then `split_elements_*(D over
+  T[n])`, mirroring "join of copies is `join_elements`, then a `map`": the same hardware for a `stream` or a single
+  beat, but the intermediate datatype of a `seq` channel ("a packet whose beats are all `beat[2]`") cannot be written,
+  `split_elements` refuses a `seq`, and the `stages` and `split-concat` fixtures (and md5 / aes in `aspirational/`)
+  fork packets. Fork is the lifecycle-level replicate: making n channels from one is where the outputs' readies meet,
+  so it cannot be a `@pure` function like `replicate` and must choose eager or lazy. A builder-side shorthand
+  expanding into the pair was rejected as no simpler. **Renaming the space splits `fork_fields_*` /
+  `fork_elements_*`** (fork: every output gets every beat; split: each beat to one output): accurate, but two verbs
+  are more to remember than one exception, and `fork_lifecycles` for all of them would mislead outright (lane 0
+  gets P1 and P3, not every packet).
 
 ---
 

@@ -158,7 +158,9 @@ class StreamDiagnosticsTest {
             val module = build("""
                 $types
                 @ready_valid function f() i: stream(beat) => a: stream(beat), b: stream(beat) {
-                    i => $fork(stream(beat), 2) => a, b;
+                    i => $fork(stream(beat), 2) => declare copy[2]: stream(beat);
+                    copy[0] => a;
+                    copy[1] => b;
                 }
             """.trimIndent(), "f")
             assertEquals("i$\$last", driverOfOutput(module, "a$\$last"), fork)
@@ -319,7 +321,9 @@ class StreamDiagnosticsTest {
             val module = build("""
                 $types
                 @ready_valid function f() i: stream(stream(beat)) => a: stream(stream(beat)), b: stream(stream(beat)) {
-                    i => $fork(stream(stream(beat)), 2) => a, b;
+                    i => $fork(stream(stream(beat)), 2) => declare copy[2]: stream(stream(beat));
+                    copy[0] => a;
+                    copy[1] => b;
                 }
             """.trimIndent(), "f")
             for (port in listOf("a", "b")) {

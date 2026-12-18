@@ -48,9 +48,9 @@ class RealignDiagnosticsTest {
         """.trimIndent())
         compiles("""
             @ready_valid function f() i: stream(byte[4]) => o: stream(pair(byte[4], byte[4])) {
-                i => fork_eager(stream(byte[4]), 2) => declare a: stream(byte[4]), declare b: stream(byte[4]);
-                a => drop_front(byte[4], 5) => declare d: stream(byte[4]);
-                d, b => join_fields(stream(pair(byte[4], byte[4]))) => o;
+                i => fork_eager(stream(byte[4]), 2) => declare copy[2]: stream(byte[4]);
+                copy[0] => drop_front(byte[4], 5) => declare d: stream(byte[4]);
+                d, copy[1] => join_fields(stream(pair(byte[4], byte[4]))) => o;
             }
         """.trimIndent())
     }

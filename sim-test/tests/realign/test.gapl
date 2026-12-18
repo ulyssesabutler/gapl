@@ -10,17 +10,17 @@ function rebuild() p: pair(wire[256], boolean[32]) => b: beat {
 
 // Realigns a frame's fields separately and zips them back: data counted in bits, keep in bytes, the same 14 bytes.
 @ready_valid function realign_bytes(BITS: integer, BYTES: integer) i: stream(beat) => o: stream(beat) {
-    i => fork_eager(stream(beat), 2) => declare a: stream(beat), declare b: stream(beat);
-    a => map(stream(beat), wire[256], data_of()) => drop_front(wire[256], BITS) => declare d: stream(wire[256]);
-    b => map(stream(beat), boolean[32], keep_of()) => drop_front(boolean[32], BYTES) => declare k: stream(boolean[32]);
+    i => fork_eager(stream(beat), 2) => declare copy[2]: stream(beat);
+    copy[0] => map(stream(beat), wire[256], data_of()) => drop_front(wire[256], BITS) => declare d: stream(wire[256]);
+    copy[1] => map(stream(beat), boolean[32], keep_of()) => drop_front(boolean[32], BYTES) => declare k: stream(boolean[32]);
     d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild()) => o;
 }
 
 // The same with take_front: the first 14 bytes, the rest of the frame dropped.
 @ready_valid function head_bytes(BITS: integer, BYTES: integer) i: stream(beat) => o: stream(beat) {
-    i => fork_eager(stream(beat), 2) => declare a: stream(beat), declare b: stream(beat);
-    a => map(stream(beat), wire[256], data_of()) => take_front(wire[256], BITS) => declare d: stream(wire[256]);
-    b => map(stream(beat), boolean[32], keep_of()) => take_front(boolean[32], BYTES) => declare k: stream(boolean[32]);
+    i => fork_eager(stream(beat), 2) => declare copy[2]: stream(beat);
+    copy[0] => map(stream(beat), wire[256], data_of()) => take_front(wire[256], BITS) => declare d: stream(wire[256]);
+    copy[1] => map(stream(beat), boolean[32], keep_of()) => take_front(boolean[32], BYTES) => declare k: stream(boolean[32]);
     d, k => join_fields(stream(pair(wire[256], boolean[32]))) => map(stream(pair(wire[256], boolean[32])), beat, rebuild()) => o;
 }
 
@@ -30,8 +30,8 @@ function rebuild() p: pair(wire[256], boolean[32]) => b: beat {
 @ready_valid function test() i: stream(beat), v: infinite(stream(byte[4]))
     => payload: stream(beat), header: stream(beat), w: infinite(stream(byte[4]))
 {
-    i => fork_eager(stream(beat), 2) => declare x: stream(beat), declare y: stream(beat);
-    x => realign_bytes(112, 14) => payload;
-    y => head_bytes(112, 14) => header;
+    i => fork_eager(stream(beat), 2) => declare copy[2]: stream(beat);
+    copy[0] => realign_bytes(112, 14) => payload;
+    copy[1] => head_bytes(112, 14) => header;
     v => map_lifecycles(infinite(stream(byte[4])), drop_front(byte[4], 1)) => w;
 }

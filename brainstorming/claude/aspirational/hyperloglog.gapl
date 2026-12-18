@@ -42,10 +42,10 @@ function empty_sketch() null => o: hll_sketch { zeros(hll_sketch) => o; }
 external @ready_valid function hll_kernel()                    // INVENTED: `external`
     i: frames => o: frames, sketch: infinite(hll_sketch)
 {
-    i => fork_eager(frames, 2) => declare to_out: frames, declare to_count: frames;
-    to_out => o;
+    i => fork_eager(frames, 2) => declare copy[2]: frames;
+    copy[0] => o;
 
-    to_count => map(parse_as(ipv4_frame)) => map(parse_key_split())         // infinite(five_tuple)
+    copy[1] => map(parse_as(ipv4_frame)) => map(parse_key_split())         // infinite(five_tuple)
              => standing_scan(hll_step(), empty_sketch())                    // infinite(hll_sketch)
              => sketch;
     /*
