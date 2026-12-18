@@ -65,11 +65,14 @@ class MinimalRegisterSolver<G, N, E>(
          *
          * Synthetic edges - super-source/sink, and the boundary edges hierarchical solvers add for an
          * already-solved child - carry no connections and so report no bits. That is deliberate: no
-         * hardware is emitted for them, so they should not be priced.
+         * hardware is emitted for them, so they should not be priced. Nor is a literal's bit: registers
+         * are never put on a literal's edges ([NetlistLeisersonCircuitConverter.isLiteralNode]).
          */
         fun netlistEdgeSourceBits(
             edge: WeightedGraph.Edge<Node, Collection<NetlistLeisersonCircuitConverter.NonRegisterConnection>>,
-        ): Collection<Any> = edge.value.map { it.source }
+        ): Collection<Any> = edge.value
+            .filterNot { NetlistLeisersonCircuitConverter.isLiteralNode(it.source.parentWireVector.parentGroup.parentNode) }
+            .map { it.source }
 
         // Sums of *absolute* edge weight, not signed weight: HierarchicalMinimalRegisterSolver's
         // per-child "expansion" edges are deliberately built with negative starting weight (see its

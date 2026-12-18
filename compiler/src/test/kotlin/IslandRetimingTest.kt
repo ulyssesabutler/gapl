@@ -8,6 +8,7 @@ import com.uabutler.netlistir.transformer.Flattener
 import com.uabutler.netlistir.util.IslandControlFunction
 import com.uabutler.netlistir.util.LaneScheduleFunction
 import com.uabutler.netlistir.util.LifecycleFlagQueueFunction
+import com.uabutler.netlistir.util.LiteralFunction
 import com.uabutler.netlistir.util.StageDelayFunction
 import com.uabutler.netlistir.util.ValidDelayFunction
 import com.uabutler.netlistir.util.isRegister
@@ -108,6 +109,49 @@ class IslandRetimingTest {
         assertEquals(3, equivalent(readyValidDesign, retimed(5)))
     }
 
+    private val lateConstantDesign = """
+        interface word wire[16]
+
+        function late_constant() i: word => o: word, k: word {
+            i, i => add(16) => declare a: word;
+            a, i => add(16) => declare b: word;
+            b, literal(16, 3) => add(16) => o;
+            literal(16, 9) => k;
+        }
+
+        @ready_valid function test() i: word => o: word, k: word {
+            i => late_constant()@ready_valid => o, k;
+        }
+    """.trimIndent()
+
+    // A constant delayed is the same constant, so retiming never puts a register after a literal: it would reset to
+    // 0, and before a lookup table it hides the table from synthesis (netfpga's AES S-boxes). An output driven by a
+    // literal alone then has no registers, and says nothing about the island's latency.
+    @Test
+    fun `no register is put after a literal, and a constant output does not count toward latency`() {
+        val island = module(PassEquivalence.transformed(lateConstantDesign, retimed(5)), "late_constant")
+        fun sourceNode(wire: com.uabutler.netlistir.netlist.InputWire) =
+            island.getConnectionForInputWire(wire).source.parentWireVector.parentGroup.parentNode
+        val registers = island.getBodyNodes().filter { it is PredefinedFunctionNode && it.predefinedFunction.isRegister }
+        assertTrue(registers.isNotEmpty(), "late_constant was not pipelined")
+        // A held register's input comes through its hold mux: look through it.
+        val registerSources = registers.flatMap { register ->
+            register.inputWires().map(::sourceNode).flatMap { source ->
+                if (source is PredefinedFunctionNode && source.predefinedFunction is com.uabutler.netlistir.util.MuxFunction)
+                    source.inputWires().map(::sourceNode)
+                else listOf(source)
+            }
+        }
+        assertTrue(
+            registerSources.none { it is PredefinedFunctionNode && it.predefinedFunction is LiteralFunction },
+            "a register holds a literal",
+        )
+        assertEquals(2, latencyIgnoringHold(island) { it == "o" })
+        val k = island.getOutputNodes().single { it.name() == "k" }
+        assertTrue(k.inputWires().all { sourceNode(it).let { n -> n is PredefinedFunctionNode && n.predefinedFunction is LiteralFunction } })
+        assertEquals(2, equivalent(lateConstantDesign, retimed(5)))
+    }
+
     @Test
     fun `a multi-output island's shallow output is delayed to its deep one's latency`() {
         val both = module(PassEquivalence.transformed(readyValidDesign, retimed(5)), "both")
@@ -116,9 +160,9 @@ class IslandRetimingTest {
 
     // IslandRetimer.latency walks first inputs, and a held register's mux has the enable first: count instead the
     // registers in front of each output along data inputs.
-    private fun latencyIgnoringHold(module: Module): Int {
+    private fun latencyIgnoringHold(module: Module, output: (String) -> Boolean = { true }): Int {
         val mutable = module.toMutableModule()
-        val depths = mutable.getOutputNodes().map { output ->
+        val depths = mutable.getOutputNodes().filter { output(it.name()) }.map { output ->
             var wire = mutable.getConnectionForInputWire(output.inputWires().first()).source
             var count = 0
             while (true) {

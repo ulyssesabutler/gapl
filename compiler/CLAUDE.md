@@ -98,6 +98,9 @@ bottom-up, coordinated across the call graph).
     exactly, which is what keeps the unit tests and any wire-less graph working unchanged. This has to
     stay in step with `NetlistLeisersonCircuitConverter.addSharedWeightedConnections`, which is what
     actually emits the shared registers; change one and the other is pricing hardware nobody builds.
+    Neither puts a register on a literal's edge (`isLiteralNode`): it would only delay a constant, reset
+    to 0 rather than the literal, and hide a lookup table's constants from synthesis and from the delay
+    model's `lookup` price (netfpga's AES S-boxes became 256:1 multiplexers, 2.751 ns each, not 0.685).
   - It solves **twice** on failure — first inside a cheap heuristic box derived from `FastSolver`'s
     register count, then, only if that reports infeasible, inside the `(|V| - 1) * max|b|`
     difference-constraint bound, since the heuristic box isn't a proof and can in principle exclude

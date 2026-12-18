@@ -17,6 +17,7 @@ import com.uabutler.netlistir.util.NodeCopier.copyBodyNode
 import com.uabutler.util.PropagationDelay
 import com.uabutler.netlistir.util.NodeCopier.copyInputNode
 import com.uabutler.netlistir.util.NodeCopier.copyOutputNode
+import com.uabutler.netlistir.util.LiteralFunction
 import com.uabutler.netlistir.util.RegisterFunction
 import com.uabutler.netlistir.util.isRegister
 import com.uabutler.util.AnonymousIdentifierGenerator
@@ -47,6 +48,16 @@ object NetlistLeisersonCircuitConverter {
 
     internal fun isRegisterNode(node: Node): Boolean {
         return node is PredefinedFunctionNode && node.predefinedFunction.isRegister
+    }
+
+    /**
+     * A literal's value is the same on every cycle, so registers on its edges would only delay a constant: they are
+     * never emitted ([addSharedWeightedConnections]) and never priced (`MinimalRegisterSolver.netlistEdgeSourceBits`).
+     * Emitting them would also hide the constant from synthesis - a lookup table's entries behind registers make a
+     * general multiplexer - and reset them to 0 rather than the literal.
+     */
+    fun isLiteralNode(node: Node): Boolean {
+        return node is PredefinedFunctionNode && node.predefinedFunction is LiteralFunction
     }
 
     internal fun getNonRegisterConnections(module: MutableModule): Collection<WeightedNonRegisterConnection> {
@@ -253,6 +264,11 @@ object NetlistLeisersonCircuitConverter {
         }
 
         byDrivingNode.forEach { (drivingNode, nodeConnections) ->
+            if (isLiteralNode(drivingNode)) {
+                nodeConnections.forEach { module.connect(it.sink, it.source) }
+                return@forEach
+            }
+
             // How deep each driven bit's shift register has to be: its most-delayed consumer.
             val requiredDepth = LinkedHashMap<OutputWire, Int>()
             nodeConnections.forEach { connection ->

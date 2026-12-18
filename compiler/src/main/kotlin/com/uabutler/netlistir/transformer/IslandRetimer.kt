@@ -399,34 +399,42 @@ class IslandRetimer(private val retimer: Retimer) : Transformer {
 
     companion object {
         /**
-         * The registers on every path from an input (or a constant) to an output of a retimed, once register-free
-         * module - the same on every path, since its inputs share one lag and its outputs another. Checked: a
-         * mismatch means the module was not register-free, or the retimer broke that guarantee.
+         * The registers on every path from an input to an output of a retimed, once register-free module - the same
+         * on every path, since its inputs share one lag and its outputs another. Checked: a mismatch means the module
+         * was not register-free, or the retimer broke that guarantee. A path from a constant says nothing: registers
+         * are never put on a literal's edges (`NetlistLeisersonCircuitConverter.isLiteralNode`), so an output driven
+         * by constants alone has none.
          */
         fun latency(module: MutableModule): Int {
-            val counted = HashMap<OutputWire, Int>()
-            fun registersBefore(start: OutputWire): Int {
-                // Walk back along each node's first input; registers are counted bit for bit.
-                var wire = start
-                var count = 0
-                while (true) {
-                    counted[wire]?.let { return count + it }
-                    val node = wire.parentWireVector.parentGroup.parentNode
-                    val inputs = node.inputWires()
-                    if (node is InputNode || inputs.isEmpty()) return count
-                    val next = if (node is PredefinedFunctionNode && node.predefinedFunction.isRegister) {
-                        count++
-                        inputs[node.outputWires().indexOf(wire)]
-                    } else {
-                        inputs.first()
+            // The registers on some path from an input to this wire, counted bit for bit; null if every path to it
+            // starts at a constant.
+            val counted = HashMap<OutputWire, Int?>()
+            val registersBefore = DeepRecursiveFunction<OutputWire, Int?> { wire ->
+                if (wire in counted) return@DeepRecursiveFunction counted[wire]
+                val node = wire.parentWireVector.parentGroup.parentNode
+                val inputs = node.inputWires()
+                val result = when {
+                    node is InputNode -> 0
+                    inputs.isEmpty() -> null
+                    node is PredefinedFunctionNode && node.predefinedFunction.isRegister ->
+                        callRecursive(module.getConnectionForInputWire(inputs[node.outputWires().indexOf(wire)]).source)
+                            ?.plus(1)
+                    else -> {
+                        var found: Int? = null
+                        for (input in inputs) {
+                            found = callRecursive(module.getConnectionForInputWire(input).source)
+                            if (found != null) break
+                        }
+                        found
                     }
-                    wire = module.getConnectionForInputWire(next).source
                 }
+                counted[wire] = result
+                result
             }
 
             val latencies = module.getOutputNodes().flatMap { output ->
                 output.inputWires().map { sink -> module.getConnectionForInputWire(sink).source }
-            }.map { source -> registersBefore(source).also { counted[source] = it } }.toSet()
+            }.mapNotNull { source -> registersBefore(source) }.toSet()
             check(latencies.size <= 1) {
                 "${module.invocation.gaplFunctionName}: paths of different latencies $latencies after island retiming - " +
                     "the island was not register-free, or retiming broke its IO lags; a compiler bug"
