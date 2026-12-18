@@ -14,6 +14,7 @@ void print_options(const options& opts)
     std::cout << "  Inputs:                  " << vec_to_string(opts.inputs) << std::endl;
     std::cout << "  Expected Outputs:        " << vec_to_string(opts.expected_outputs) << std::endl;
     std::cout << "  Waveform Path:           " << opts.waveform_path << std::endl;
+    if (opts.seed >= 0) std::cout << "  Traffic seed:            " << opts.seed << std::endl;
 }
 
 void print_help()
@@ -22,6 +23,7 @@ void print_help()
     std::cout << "  -i Inputs (specify as hex strings)" << std::endl;
     std::cout << "  -o Expected Outputs (specify as hex strings)" << std::endl;
     std::cout << "  -w Waveform Path" << std::endl;
+    std::cout << "  -s Seed for random input gaps and output back-pressure (stream_test only)" << std::endl;
 }
 
 options get_options(int argc, char** argv)
@@ -30,9 +32,10 @@ options get_options(int argc, char** argv)
     std::vector<std::string> expected_outputs;
 
     std::string waveform_path;
+    int seed = -1;
 
     int input;
-    while ((input = getopt(argc, argv, "i:o:w:h")) != -1)
+    while ((input = getopt(argc, argv, "i:o:w:s:h")) != -1)
     {
         switch (input)
         {
@@ -45,6 +48,9 @@ options get_options(int argc, char** argv)
             case 'w':
                 waveform_path = std::string(optarg);
                 break;
+            case 's':
+                seed = std::stoi(optarg);
+                break;
             case 'h':
             default:
                 print_help();
@@ -56,6 +62,7 @@ options get_options(int argc, char** argv)
     {
         .inputs = std::move(inputs),
         .expected_outputs = std::move(expected_outputs),
-        .waveform_path = std::move(waveform_path)
+        .waveform_path = std::move(waveform_path),
+        .seed = seed
     };
 }

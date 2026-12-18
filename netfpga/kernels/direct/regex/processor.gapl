@@ -6,8 +6,8 @@
  * from the all-false start state the original's register reset to, and its result becomes one output beat. The
  * NFA itself - everything from "EMAIL REGEX" on - is the original, verbatim.
  *
- * Simulation only: it waits for 2e's gapl_direct shell (brainstorming/claude/netfpga-integration.md) before any
- * hardware build. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/regex`, with and
+ * Simulation only: not yet tried in gapl_direct, 2e's shell for direct kernels
+ * (brainstorming/claude/netfpga-integration.md). Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/regex`, with and
  * without -PsimKernelOneEngine=true, against the original's test.properties.
  */
 

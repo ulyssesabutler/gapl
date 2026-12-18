@@ -58,8 +58,9 @@ Concretely, as Gradle subprojects:
   builds. The NetFPGA GAPL kernels live in `netfpga/kernels/<wrapper>/<application>/`, chosen with
   `-PprogramName=<wrapper>/<application>`: `wrapped/` holds `@pure` kernels driven through the hand-written
   Verilog wrapper (NetFPGA project `packet-processor/projects/gapl_wrapped`, formerly `reference_switch`),
-  `direct/` the `@ready_valid` rewrites, which go straight onto the AXI-Stream bus (project `gapl_direct`, being
-  built - `brainstorming/claude/netfpga-integration.md`). The wrapper picks the project.
+  `direct/` the `@ready_valid` rewrites, which go straight onto the AXI-Stream bus (project `gapl_direct`, whose
+  adapter `gapl_stream_wrapper.v` only renames ports; byte order is the kernel's, through the prelude
+  `netfpga/kernels/prelude/*.gapl`, compiled after it - `brainstorming/claude/netfpga-integration.md`). The wrapper picks the project.
 - **`latency-finder`** — a small utility subproject, works with retiming delay models
   (`latency-finder/delay.yaml`).
 - **`python-tests`** — standalone Python scripts, unrelated to the Gradle build.

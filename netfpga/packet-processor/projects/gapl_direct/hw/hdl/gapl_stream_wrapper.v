@@ -1,0 +1,59 @@
+/* GAPL STREAM WRAPPER
+ * ===================
+ * The direct kernels' boundary (netfpga/kernels/direct/): AXI-Stream names on the outside, the compiled @ready_valid
+ * kernel's ports on the inside, and nothing else. Unlike gapl_wrapped's gapl_wrapper.v there is no padder, mutual
+ * exclusion, controller or byte reversal: the kernel takes back-pressure itself (o$$ready), never needs freezing, and
+ * reads the bus's byte order through its prelude (netfpga/kernels/prelude/beat.gapl).
+ *
+ * The kernel must be stream to stream, `infinite(stream(bus_beat)) => infinite(stream(bus_beat))`, so that it has
+ * i$$last and o$$last: a kernel emitting one beat per packet has no o$$last, and does not fit here yet (2e, stage 2).
+ *
+ * Packaged, with the kernel, as the gapl_stream_kernel IP (lib/hw/contrib/cores/gapl_stream_kernel_v1_0_0/), whose
+ * instance packet_processor.v calls gapl_kernel_ip.
+ */
+module gapl_stream_wrapper
+#(
+    parameter TDATA_WIDTH = 256,
+    // A parameter, not a localparam: Vivado's IP packager leaves localparams out of its port-width model (see
+    // gapl_wrapped's gapl_wrapper.v).
+    parameter TKEEP_WIDTH = TDATA_WIDTH / 8
+) (
+    // Global Ports
+    input  wire                     axis_aclk,
+    input  wire                     axis_resetn,
+
+    // Module input
+    input  wire [TDATA_WIDTH - 1:0] packet_body_in_axis_tdata,
+    input  wire [TKEEP_WIDTH - 1:0] packet_body_in_axis_tkeep,
+    input  wire                     packet_body_in_axis_tvalid,
+    output wire                     packet_body_in_axis_tready,
+    input  wire                     packet_body_in_axis_tlast,
+
+    // Module output
+    output wire [TDATA_WIDTH - 1:0] packet_body_out_axis_tdata,
+    output wire [TKEEP_WIDTH - 1:0] packet_body_out_axis_tkeep,
+    output wire                     packet_body_out_axis_tvalid,
+    input  wire                     packet_body_out_axis_tready,
+    output wire                     packet_body_out_axis_tlast
+);
+
+    packet_body_processor gapl_processor
+    (
+        .clock(axis_aclk),
+        .reset(!axis_resetn),
+        .enable(1'b1),
+
+        .i$data(packet_body_in_axis_tdata),
+        .i$keep(packet_body_in_axis_tkeep),
+        .i$$valid(packet_body_in_axis_tvalid),
+        .i$$last(packet_body_in_axis_tlast),
+        .i$$ready(packet_body_in_axis_tready),
+
+        .o$data(packet_body_out_axis_tdata),
+        .o$keep(packet_body_out_axis_tkeep),
+        .o$$valid(packet_body_out_axis_tvalid),
+        .o$$last(packet_body_out_axis_tlast),
+        .o$$ready(packet_body_out_axis_tready)
+    );
+
+endmodule

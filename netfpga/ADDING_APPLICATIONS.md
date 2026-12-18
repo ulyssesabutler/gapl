@@ -8,8 +8,10 @@ built into its own NetFPGA project:
   Verilog wrapper (padder, mutual exclusion, controller, byte reversal) in project `gapl_wrapped`. The contract
   below is this one.
 - `netfpga/kernels/direct/<app-name>/` - a `@ready_valid` kernel over `infinite(stream(bus_beat))`, its handshake
-  ports going straight onto the AXI-Stream bus in project `gapl_direct`, which is still being built (2e; see
-  `brainstorming/claude/netfpga-integration.md`). It is compiled with the prelude, `netfpga/kernels/prelude/*.gapl`,
+  ports going straight onto the AXI-Stream bus in project `gapl_direct` (2e; see
+  `brainstorming/claude/netfpga-integration.md`). The project's adapter, `gapl_stream_wrapper.v`, only renames
+  ports, so the kernel must be stream to stream (it needs `o$$last`) and, while `packet_processor` still counts
+  beats, length-preserving. It is compiled with the prelude, `netfpga/kernels/prelude/*.gapl`,
   after it, which declares `bus_beat` (a beat as on the bus, byte 0 first), `axi_beat` (the 256-bit-number layout
   the wrapped kernels see) and `from_bus` / `to_bus` between them; byte order is the kernel's business, not a
   wrapper's. See an existing one for the contract.
@@ -128,6 +130,10 @@ Slower, higher-fidelity path - compiles GAPL to real Verilog and runs it through
 ```
 ./gradlew :netfpga:runKernelTest -PprogramName=wrapped/<app-name> -PprogramVariationName=<variation-name>
 ```
+
+A direct kernel runs through `kernel-test/stream_test.cpp` instead of `test.cpp`: its handshake ports, the bus's
+byte order, every packet back to back on one instance, and with `-PkernelTestSeed=<n>` random input gaps and
+output back-pressure. The whole switch, kernel included, simulates in Vivado with `runSimulation`.
 
 Both read the same `test.properties` and print a pass/fail per packet/beat. Get a new application
 passing `runSimKernelTest` first; only reach for `runKernelTest` once the vectors themselves are

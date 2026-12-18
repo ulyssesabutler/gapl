@@ -5,8 +5,8 @@
  * `map` over the packets' beats: valid and last ride the channel. Only the section headed "NETFPGA PACKET BODY
  * PROCESSOR" is new; every other function is the original, verbatim.
  *
- * Simulation only: it waits for 2e's gapl_direct shell (brainstorming/claude/netfpga-integration.md) before any
- * hardware build. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/aes`, with and
+ * Simulation only: not yet tried in gapl_direct, 2e's shell for direct kernels
+ * (brainstorming/claude/netfpga-integration.md). Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/aes`, with and
  * without -PsimKernelOneEngine=true, against the original's test.properties.
  */
 

@@ -14,8 +14,8 @@
  * its tests put them. On the bus a partial beat's bytes come first, so from_bus already puts them at the top, which
  * is where the wrapper puts them too: on hardware, the original's realign would move them off the top.
  *
- * Simulation only: it waits for 2e's gapl_direct shell (brainstorming/claude/netfpga-integration.md) before any
- * hardware build. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/md5-stream`, with
+ * Simulation only: not yet tried in gapl_direct, 2e's shell for direct kernels
+ * (brainstorming/claude/netfpga-integration.md). Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/md5-stream`, with
  * and without -PsimKernelOneEngine=true, against the original's test.properties.
  */
 

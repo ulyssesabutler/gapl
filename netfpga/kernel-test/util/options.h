@@ -13,6 +13,8 @@ typedef struct
     std::vector<std::string> inputs;
     std::vector<std::string> expected_outputs;
     std::string waveform_path;
+    // stream_test.cpp only: random input gaps and output back-pressure from this seed; negative for none.
+    int seed;
 } options;
 
 void print_options(const options& opts);

@@ -22,9 +22,11 @@
  * so its unkept lanes carry don't-care bytes. Every function outside the section headed "NETFPGA PACKET BODY
  * PROCESSOR" is netfpga/kernels/wrapped/aes's, verbatim.
  *
- * Simulation only until 2e's gapl_direct shell exists. Checked by
- * `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/aes-ctr`, with and without -PsimKernelOneEngine=true,
- * against test.properties - vectors computed by the `cryptography` library, independently of GAPL.
+ * Builds into gapl_direct, 2e's shell for direct kernels (brainstorming/claude/netfpga-integration.md). Checked
+ * against test.properties - vectors computed by the `cryptography` library, independently of GAPL - by
+ * `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/aes-ctr` (with and without -PsimKernelOneEngine=true),
+ * by `runKernelTest` (Verilator, with and without -PkernelTestSeed) and by `runSimulation` (the whole switch in
+ * Vivado).
  */
 
 interface aes_block_item wire[8]

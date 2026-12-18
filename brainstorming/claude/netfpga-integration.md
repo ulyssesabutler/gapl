@@ -109,6 +109,15 @@ Each stage ends on the board. Every application climbs the same test ladder:
   but whose kernel IP (`gapl_stream_kernel`, a new core beside `gapl_kernel`) is a thin adapter:
   - AXI-Stream names on the outside, the kernel's `i$$valid` / `i$$ready` / `i$$last` / `o$$…` ports on the inside;
   - nothing else, no padder, mutex or controller.
+  - Done (2026-12-18): `hw/hdl/gapl_stream_wrapper.v`, packaged by `lib/hw/contrib/cores/gapl_stream_kernel_v1_0_0/`.
+    The instance keeps its name, `gapl_kernel_ip`, so `packet_processor.v` and `run_impl.tcl`'s refresh logic are
+    unchanged; the build picks the core by the kernel's kind. The project drops the wrapper-only utilities
+    (padder, controller, `reverse_bytes`); `packet_processor`'s own mutual exclusion stays, since the beat-counting
+    hook needs one packet at a time. The adapter needs a stream-to-stream kernel (`o$$last`). `direct/crc32` and
+    `direct/aes-ctr` pass the whole-switch Vivado simulation (`runSimulation`); so does `wrapped/crc32`, still.
+  - Found on the way, a compiler bug: a constant of 2^31 or more in a wire wider than 32 bits was written as a bare
+    decimal, which Verilog reads as 32 bits. aes-ctr's 128-bit key reached Vivado as its low 32 bits, silently.
+    Fixed (`IntLiteral` writes such a constant sized); no other design's Verilog changes.
 - **Byte order moves into GAPL:** a shared prelude does what `reverse_bytes` did, with `reverse` from the stdlib.
   The adapter is then pure renaming.
   - Done (2026-12-18): `netfpga/kernels/prelude/beat.gapl` declares `bus_beat` (as on the bus, byte 0 first),
@@ -121,9 +130,12 @@ Each stage ends on the board. Every application climbs the same test ladder:
     on the board.
 - `netfpga/kernels/direct/<app>/` has the same layout as `kernels/wrapped/<app>/` (`processor.gapl`,
   `test.properties`, variation directories). Plus `netfpga/kernels/prelude/*.gapl`, a prelude of shared declarations (`axi_beat`, the header views, byte-order helpers),
-  concatenated before the application by the build. This is the same trick the stdlib uses.
+  concatenated after the application by the build (after, so the kernel's diagnostics keep its own line numbers).
+  This is the same trick the stdlib uses.
 - `kernel-test` learns the handshake contract: inputs offered with random gaps and held until taken, outputs with
   random `ready`, as `sim-kernel-test --backpressure` does. The same `test.properties` drives it.
+  - Done (2026-12-18): `kernel-test/stream_test.cpp`, chosen for a direct kernel: bus byte order, every packet back
+    to back on one instance, `-PkernelTestSeed=<n>` for random traffic. It is what found the literal bug above.
 - Variations: `unretimed`, and `retimed` with `flatten=all`, island retiming on `netfpga/delay.yaml`, and
   `--collapse-xor` where it helps.
 

@@ -10,8 +10,8 @@
  * beat. Only the section headed "NETFPGA PACKET BODY PROCESSOR" is new; every other function is the original,
  * verbatim, and the byte-lane convention is the original's (a block's earlier 32 bytes in its upper half).
  *
- * Simulation only: it waits for 2e's gapl_direct shell (brainstorming/claude/netfpga-integration.md) before any
- * hardware build. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/md5-stream-simple`,
+ * Simulation only: not yet tried in gapl_direct, 2e's shell for direct kernels
+ * (brainstorming/claude/netfpga-integration.md). Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/md5-stream-simple`,
  * with and without -PsimKernelOneEngine=true, against the original's test.properties.
  */
 

@@ -652,9 +652,15 @@ tasks.register("makeIPs") {
 // Packaged like every other core, but with Vivado's synthesis checkpoint left enabled (see
 // create_project.tcl and lib/hw/contrib/cores/gapl_kernel_v1_0_0/gapl_kernel.tcl for why). This
 // task's inputs are the freshly-installed GAPLprocessor.v (varies per application/variation) and
-// the static gapl_wrapper.v, so it - and therefore the expensive synthesis checkpoint it produces
+// the static wrapper, so it - and therefore the expensive synthesis checkpoint it produces
 // - only reruns when the selected application actually changes.
-val gaplKernelCoreDir = file("$sumeFolder/lib/hw/contrib/cores/gapl_kernel_v1_0_0")
+//
+// Which core depends on the kernel's kind: gapl_kernel (gapl_wrapper.v, with its padder, mutual exclusion,
+// controller and byte reversal) for a wrapped kernel, gapl_stream_kernel (gapl_stream_wrapper.v, which only renames
+// ports) for a direct one. Either way the project instantiates it as gapl_kernel_ip.
+val gaplKernelCoreName = if (isDirectKernel) "gapl_stream_kernel" else "gapl_kernel"
+val gaplKernelCoreDir = file("$sumeFolder/lib/hw/contrib/cores/${gaplKernelCoreName}_v1_0_0")
+val gaplKernelWrapperName = if (isDirectKernel) "gapl_stream_wrapper.v" else "gapl_wrapper.v"
 
 tasks.register<Exec>("packageCoreGaplKernel") {
     group = "netfpga-init"
@@ -666,14 +672,14 @@ tasks.register<Exec>("packageCoreGaplKernel") {
     mustRunAfter(netfpgaStdCoreBuildTasksBySuffix.getValue("FallthroughSmallFifo"))
 
     val installedGaplProcessor = file("$nfDesignDir/hw/hdl/GAPLprocessor.v")
-    val installedGaplWrapper = file("$nfDesignDir/hw/hdl/gapl_wrapper.v")
+    val installedGaplWrapper = file("$nfDesignDir/hw/hdl/$gaplKernelWrapperName")
     // gapl_wrapper.v isn't actually a self-contained leaf - it internally instantiates these
     // static NetFPGA infra utility modules (found the hard way: an OOC synthesis run for this IP
     // is an isolated compile scope containing only what's copied into this core's own hdl/, so
     // without these, Vivado can't find them - "module 'axis_pad_output' not found"). They're
     // static (not per-application), so no need to reinstall them each time, just keep in sync
-    // with what gapl_wrapper.v actually instantiates.
-    val staticUtilDeps = listOf(
+    // with what gapl_wrapper.v actually instantiates. gapl_stream_wrapper.v instantiates nothing but the kernel.
+    val staticUtilDeps = if (isDirectKernel) emptyList() else listOf(
         "util/axis/axis_pad_output.v",
         "util/axis/axis_mutual_exclusion.v",
         "util/axis/axis_queue.v",
@@ -688,14 +694,14 @@ tasks.register<Exec>("packageCoreGaplKernel") {
     inputs.file(installedGaplProcessor)
     inputs.file(installedGaplWrapper)
     inputs.files(staticUtilDeps.map { file("$nfDesignDir/hw/hdl/$it") })
-    inputs.file(gaplKernelCoreDir.resolve("gapl_kernel.tcl"))
+    inputs.file(gaplKernelCoreDir.resolve("$gaplKernelCoreName.tcl"))
     outputs.file(gaplKernelCoreDir.resolve("component.xml"))
     outputs.dir(gaplKernelCoreDir.resolve("xgui"))
 
     doFirst {
         coreHdlDir.mkdirs()
         installedGaplProcessor.copyTo(coreHdlDir.resolve("GAPLprocessor.v"), overwrite = true)
-        installedGaplWrapper.copyTo(coreHdlDir.resolve("gapl_wrapper.v"), overwrite = true)
+        installedGaplWrapper.copyTo(coreHdlDir.resolve(gaplKernelWrapperName), overwrite = true)
         staticUtilDeps.forEach {
             file("$nfDesignDir/hw/hdl/$it").copyTo(coreHdlDir.resolve(File(it).name), overwrite = true)
         }
@@ -705,7 +711,7 @@ tasks.register<Exec>("packageCoreGaplKernel") {
         set -euo pipefail
         [ -f "$vivadoSettings" ] || { echo "Vivado settings not found: $vivadoSettings" >&2; exit 2; }
         source "$vivadoSettings"
-        vivado -mode batch -source gapl_kernel.tcl
+        vivado -mode batch -source $gaplKernelCoreName.tcl
     """.trimIndent()))
 }
 
@@ -978,9 +984,11 @@ fun inferVerilatorTopFromMain(main: File): String {
         )
 }
 
-val kernelTestCppSources = fileTree(kernelTestDir) {
+// test.cpp drives a wrapped kernel's record ports; stream_test.cpp a direct kernel's handshake, with bus byte order.
+val kernelTestHarness = kernelTestDir.resolve(if (isDirectKernel) "stream_test.cpp" else "test.cpp")
+val kernelTestCppSources = (fileTree(kernelTestDir.resolve("util")) {
     include("**/*.cpp")
-}.files.sortedBy { it.absolutePath }
+}.files + kernelTestHarness).sortedBy { it.absolutePath }
 
 val kernelTestHeaders = fileTree(kernelTestDir) {
     include("**/*.h", "**/*.hpp")
@@ -1083,6 +1091,8 @@ tasks.register<Exec>("runKernelTest") {
         inputs.forEach { args += listOf("-i", it) }
         expected.forEach { args += listOf("-o", it) }
         args += listOf("-w", waveFile.absolutePath)
+        // -PkernelTestSeed=<n> (direct kernels): random input gaps and output back-pressure from that seed.
+        optPropOrEnv("kernelTestSeed", "KERNEL_TEST_SEED", null)?.let { args += listOf("-s", it) }
 
         workingDir = outDir
         commandLine(listOf(exe.absolutePath) + args)

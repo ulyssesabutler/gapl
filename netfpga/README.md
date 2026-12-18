@@ -22,7 +22,7 @@ Without this, the build will likely fail.
 ## Editing GAPL code
 
 The GAPL kernels are in `kernels/wrapped/<app>/` (inside the hand-written wrapper, NetFPGA project `gapl_wrapped`)
-and `kernels/direct/<app>/` (`@ready_valid`, project `gapl_direct`, not yet built; compiled with the prelude
+and `kernels/direct/<app>/` (`@ready_valid`, project `gapl_direct`; compiled with the prelude
 `kernels/prelude/*.gapl` after them). Choose one with `programName`
 in `gradle.properties` or `-PprogramName=wrapped/crc32`; the first part picks the NetFPGA project. See
 `ADDING_APPLICATIONS.md`.

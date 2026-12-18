@@ -5,8 +5,8 @@
  * kernel between packets. Here the per-packet state is a scan, reset at each packet's first beat by the scan
  * itself, and valid/last ride the channel. Everything below "COUNT MIN SKETCH BODY" is the original, verbatim.
  *
- * Simulation only: it waits for 2e's gapl_direct shell (brainstorming/claude/netfpga-integration.md) before any
- * hardware build. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/cms`, with and
+ * Simulation only: not yet tried in gapl_direct, 2e's shell for direct kernels
+ * (brainstorming/claude/netfpga-integration.md). Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/cms`, with and
  * without -PsimKernelOneEngine=true, against the original's test.properties.
  */
 

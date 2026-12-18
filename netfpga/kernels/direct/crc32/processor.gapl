@@ -4,9 +4,10 @@
  * through by hand. It holds no state, so the rewrite is one `map` over the packets' beats: valid and last ride the
  * channel. Everything from "CRC32 BODY" on is the original, verbatim.
  *
- * Simulation only: it waits for 2e's gapl_direct shell (brainstorming/claude/netfpga-integration.md) before any
- * hardware build. Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/crc32`, with and
- * without -PsimKernelOneEngine=true, against the original's test.properties.
+ * Builds into gapl_direct, 2e's shell for direct kernels (brainstorming/claude/netfpga-integration.md). Checked
+ * against the original's test.properties by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/crc32` (with
+ * and without -PsimKernelOneEngine=true), by `runKernelTest` (Verilator, with and without -PkernelTestSeed) and by
+ * `runSimulation` (the whole switch in Vivado).
  */
 
 /* NETFPGA PACKET BODY PROCESSOR */
