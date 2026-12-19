@@ -138,6 +138,19 @@ Each stage ends on the board. Every application climbs the same test ladder:
     to back on one instance, `-PkernelTestSeed=<n>` for random traffic. It is what found the literal bug above.
 - Variations: `unretimed`, and `retimed` with `flatten=all`, island retiming on `netfpga/delay.yaml`, and
   `--collapse-xor` where it helps.
+  - Done (2026-12-18): `direct/crc32/collapse-xor` (unretimed, `collapseXor=true`, a new variation setting: about
+    2 ns, so retiming would add nothing) and `direct/aes-ctr/retimed` (latency 2, a beat a cycle, 9.9 ns in the
+    model). Both pass `runKernelTest` with seeds 1-3 and `runSimulation`.
+  - aes-ctr had its AES cores inside the scan's step, so the loop ran through them, and island retiming stalls a
+    loop's step for its whole latency: one beat every 3 cycles, slower than unretimed. The step now gives out the
+    counters and a `map` after the scan (`ctr_cipher`) encrypts, as the kernel's header always said.
+  - Found on the way: retiming put registers on literals' edges. Before the S-box's 256-entry tables that hid the
+    constants, turning each lookup (0.685 ns) into a general multiplexer (2.751 ns), so `ctr_step` came out at 24.9
+    ns. Those registers also reset to 0 rather than the constant. The converter now never puts a register on a
+    literal's edge, and the minimal-register objective doesn't price one.
+  - The island hold muxes (`enable ? new : held`) the retimer adds after retiming are outside its budget: 0.18 ns
+    over the target on aes-ctr, so it retimes to 9.75 ns. On the FPGA a hold should become the flip-flop's clock
+    enable, which is free; stage 1's timing reports will say whether the model should stop pricing it.
 
 ### Stage 1 — body-only kernels with ready / valid (2e as originally scoped)
 

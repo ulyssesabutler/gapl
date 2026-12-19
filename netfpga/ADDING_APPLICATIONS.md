@@ -147,6 +147,7 @@ compiled with different settings (retiming on/off, which solver, flatten mode, c
 each with its own `compile.properties`. The exact set of available settings is subject to change -
 see `netfpga/build.gradle.kts`'s own property-reading code (`propString`/`propBool` calls) and an
 existing variation's `compile.properties` for the current options, rather than trusting this doc to
-stay in sync. At minimum, a new application needs at least one variation directory (an empty or
+stay in sync. (`collapseXor=true` runs the compiler's `--collapse-xor` pass, with or without retiming;
+`netfpga/kernels/direct/crc32/collapse-xor` uses it.) At minimum, a new application needs at least one variation directory (an empty or
 `retime=false` `compile.properties` is enough to get started) before `runKernelTest`, `runSimulation`,
 or a hardware build can target it.

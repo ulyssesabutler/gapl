@@ -8,7 +8,9 @@
  *
  * Why CTR: the keystream does not depend on the data, so a beat's two blocks are independent of each other and of
  * every other beat. The only state carried from beat to beat is the counter, and the only loop through it is a
- * 128-bit add - the two AES cores sit outside it, so retiming (2d) can pipeline them as deep as it likes. CBC or CFB
+ * 128-bit add - the two AES cores sit outside it (ctr_cipher, after the scan), so retiming (2d) can pipeline them as
+ * deep as it likes. Inside the scan's step they would be in the loop: island retiming stalls a loop's step for its
+ * whole latency, so a beat would take that many cycles. CBC or CFB
  * would put a whole encryption inside a beat-to-beat loop, the Fmax cliff MD5 has (aspirational ISSUE 9).
  *
  * Why a scan: per packet, from a counter of zero and "IV not yet seen"; the step reads the IV from the first beat and
@@ -285,35 +287,55 @@ function ctr_key() null => o: wire[128] {
     literal(128, 0x2b7e1516_28aed2a6_abf71588_09cf4f3c) => o;
 }
 
+// A beat with the counter blocks its two halves take; `started` is false on the first beat, whose upper half is the IV.
+interface ctr_block {
+    beat: axi_beat;
+    upper_counter: wire[128];
+    lower_counter: wire[128];
+    started: boolean;
+}
+
 /*
- * One beat. The first beat's upper half is the IV: it passes in clear, and its lower half takes AES(IV); the counter
- * goes on from IV + 1. Every later beat takes AES(counter) and AES(counter + 1), and the counter goes on two.
+ * One beat's counters. The first beat's lower half takes the IV itself, and the counter goes on from IV + 1. Every
+ * later beat takes the counter and the counter + 1, and the counter goes on two. Only this is in the scan's loop: the
+ * encryption is ctr_cipher's, after it, so retiming can pipeline the AES cores without slowing the loop.
  */
-function ctr_step() b: last(axi_beat), s: ctr_state => o: axi_beat, next: ctr_state {
-    ctr_key() => declare key: wire[128];
+function ctr_step() b: last(axi_beat), s: ctr_state => o: ctr_block, next: ctr_state {
     b.value.data[128:255] => declare upper: wire[128];
 
     s.counter, literal(128, 1) => add(128) => declare counter_plus_one: wire[128];
     s.counter, literal(128, 2) => add(128) => declare counter_plus_two: wire[128];
     upper, literal(128, 1) => add(128) => declare iv_plus_one: wire[128];
 
-    // The two keystream blocks: the upper half's (unused on the first beat) and the lower half's.
-    s.counter, key => aes_encrypt() => declare keystream_upper: wire[128];
-    s.started, counter_plus_one, upper => if_else(wire[128]) => declare counter_lower: wire[128];
-    counter_lower, key => aes_encrypt() => declare keystream_lower: wire[128];
-
-    upper, keystream_upper => bitwise_xor(128) => declare upper_ciphered: wire[128];
-    s.started, upper_ciphered, upper => if_else(wire[128]) => o.data[128:255];
-    b.value.data[0:127], keystream_lower => bitwise_xor(128) => o.data[0:127];
-    b.value.keep => o.keep;
+    b.value => o.beat;
+    s.counter => o.upper_counter;
+    s.started, counter_plus_one, upper => if_else(wire[128]) => o.lower_counter;
+    s.started => o.started;
 
     s.started, counter_plus_two, iv_plus_one => if_else(wire[128]) => next.counter;
     literal(1, 1) => vector_to_wire() => next.started;
 }
 
-// One packet: a scan over its beats, from no IV. The state at the packet's end is not needed.
+// One beat encrypted: each half XORed with AES of its counter, except the first beat's upper half (the IV).
+function ctr_cipher() i: ctr_block => o: axi_beat {
+    ctr_key() => declare key: wire[128];
+    i.beat.data[128:255] => declare upper: wire[128];
+
+    i.upper_counter, key => aes_encrypt() => declare keystream_upper: wire[128];
+    i.lower_counter, key => aes_encrypt() => declare keystream_lower: wire[128];
+
+    upper, keystream_upper => bitwise_xor(128) => declare upper_ciphered: wire[128];
+    i.started, upper_ciphered, upper => if_else(wire[128]) => o.data[128:255];
+    i.beat.data[0:127], keystream_lower => bitwise_xor(128) => o.data[0:127];
+    i.beat.keep => o.keep;
+}
+
+// One packet: a scan over its beats for their counters, from no IV, then the encryption. The state at the packet's
+// end is not needed.
 @ready_valid function per_packet() i: stream(axi_beat) => o: stream(axi_beat) {
-    i, ctr_seed()@ready_valid => scan(axi_beat, ctr_state, axi_beat, ctr_step()) => o, discard(ctr_state);
+    i, ctr_seed()@ready_valid => scan(axi_beat, ctr_state, ctr_block, ctr_step())
+        => declare blocks: stream(ctr_block), discard(ctr_state);
+    blocks => map(stream(ctr_block), axi_beat, ctr_cipher()) => o;
 }
 
 // Every packet, each with its own IV.

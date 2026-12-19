@@ -192,6 +192,10 @@ val retimingMaintainsTiming = propBool("retimingMaintainsTiming", false)
 
 val flattenMode = propString("flatten", "recursive")!!
 
+// The compiler's --collapse-xor timing pass (XOR-heavy designs: crc32). It needs a delay model: --retime's, or
+// the same file passed as --delay-model when the variation is not retimed.
+val collapseXor = propBool("collapseXor", false)
+
 // Bash runner
 fun bash(cmd: String) = listOf("bash", "-lc", cmd)
 
@@ -253,7 +257,7 @@ tasks.register("generateGaplVerilog") {
     // Incremental inputs/outputs. compilePropsFile is the resolved-at-configuration-time
     // compile.properties for the selected -PprogramVariationName - it's what drives every
     // compiler flag added below (retime, flatten, retimingClockPeriod, retimingSolver,
-    // retimingMaintainsTiming), and it resolves to a *different* physical file whenever the
+    // retimingMaintainsTiming, collapseXor), and it resolves to a *different* physical file whenever the
     // variation is switched. Without it declared here, this task's only tracked input was
     // gaplTargetFile (processor.gapl itself), so switching -PprogramVariationName without
     // touching processor.gapl left Gradle believing a stale previous variation's already-built
@@ -261,7 +265,7 @@ tasks.register("generateGaplVerilog") {
     inputs.files(gaplTargetFile)
     inputs.files(preludeFiles)
     inputs.file(compilePropsFile)
-    if (retime) {
+    if (retime || collapseXor) {
         inputs.file(delayModelFile)
     }
     outputs.dir(gaplVerilogOut)
@@ -284,10 +288,10 @@ tasks.register("generateGaplVerilog") {
             add("--output")
             add(verilogFile.absolutePath)
 
-            if (retime) {
-                if (!delayModelFile.exists())
-                    throw GradleException("Delay model file not found: ${delayModelFile.absolutePath}")
+            if ((retime || collapseXor) && !delayModelFile.exists())
+                throw GradleException("Delay model file not found: ${delayModelFile.absolutePath}")
 
+            if (retime) {
                 add("--retime")
                 add(delayModelFile.absolutePath)
 
@@ -299,6 +303,14 @@ tasks.register("generateGaplVerilog") {
                     add(retimingSolver.lowercase())
                 }
                 if (retimingMaintainsTiming) { add("--retiming-maintains-timing") }
+            }
+
+            if (collapseXor) {
+                if (!retime) {
+                    add("--delay-model")
+                    add(delayModelFile.absolutePath)
+                }
+                add("--collapse-xor")
             }
 
             add("--flatten")
