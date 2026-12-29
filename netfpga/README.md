@@ -66,6 +66,24 @@ The simulation can be run using `./gradlew :netfpga:runSimulation`.
 ./gradlew :netfpga:build
 ```
 
+Every build reports the routed design's timing and keeps its reports:
+
+- It prints the worst setup and hold slack (`[netfpga] timing (ns): wns=... whs=...`).
+- It archives Vivado's reports under `netfpga/build/reports/<kind>/<app>/<variation>/`, one directory per variation, so
+  builds can be compared side by side:
+  - `timing_summary.rpt` and `utilization.rpt` for the whole switch;
+  - `utilization_kernel.rpt` and `timing_kernel.rpt` for the GAPL kernel alone (the switch's totals are mostly the
+    NetFPGA shell);
+  - `utilization_hierarchical.rpt`;
+  - `build.properties`, the settings it was built with.
+- It writes the slack beside the bitstream (`bitfiles/<project>.timing.properties`).
+
+`./gradlew :netfpga:programFPGA` (which `:netfpga:hw-test:runTest` runs first) refuses a bitstream whose setup or hold
+slack is negative, or that has no timing report beside it, since such a bitstream can fail on the board for no
+visible reason or pass by luck. `-PallowTimingFailure=true` programs it anyway, with a warning. A slack measured
+against a period says only that the period was met: Vivado stops optimising once it is, so `period - wns` bounds the
+achievable clock rather than measuring it.
+
 ## Flashing the FPGA
 
 1. Log into the host

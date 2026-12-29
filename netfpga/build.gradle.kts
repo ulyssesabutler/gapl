@@ -796,6 +796,9 @@ tasks.register<Exec>("makeSynthShell") {
 // project, load_elf) rather than the project-level Makefile's `all`, to avoid its `clean`
 // prerequisite - see makeSynthShell's comment above for why that matters. `all` itself is left
 // untouched for anyone who wants a guaranteed from-scratch build.
+// The routed design's worst slack and totals, written by makeBuild beside the bitstream it describes.
+val bitfileTimingFile = file("$nfDesignDir/bitfiles/$nfProjectName.timing.properties")
+
 tasks.register<Exec>("makeBuild") {
     group = "netfpga"
     description = "Refresh the GAPL kernel checkpoint, implement, and export - reuses the shell synthesized by makeSynthShell"
@@ -823,6 +826,24 @@ tasks.register<Exec>("makeBuild") {
     // clock domain with no error or warning.
     inputs.file(file("$nfDesignDir/hw/project/$nfProjectName.runs/synth_1/top.dcp"))
     outputs.file(file("$nfDesignDir/bitfiles/$nfProjectName.bit"))
+    outputs.file(bitfileTimingFile)
+
+    // GAPL: run_impl.tcl writes the routed design's timing and utilization reports to hw/project/gapl_reports. They are
+    // copied below to build/reports/<kind>/<app>/<variation>/ (one directory per variation, so builds can be compared
+    // side by side; not a declared output, since a missing archive must not force a new place and route), and
+    // gapl_timing.properties beside the bitstream, which is what programFPGA checks.
+    val reportsArchive = layout.buildDirectory.dir("reports/$programName/$programVariationName").get().asFile
+    val buildInfo = listOf(
+        "programName=$programName",
+        "programVariationName=$programVariationName",
+        "nfProjectName=$nfProjectName",
+        "clockPeriodNs=$clockPeriodNs",
+        "retime=$retime",
+        "retimingClockPeriod=$retimingClockPeriod",
+        "retimingSolver=${retimingSolver ?: "default"}",
+        "flatten=$flattenMode",
+        "collapseXor=$collapseXor",
+    ).joinToString("\\n")
 
     commandLine(bash("""
         set -euo pipefail
@@ -836,6 +857,17 @@ tasks.register<Exec>("makeBuild") {
         make -C "${'$'}NF_DESIGN_DIR/hw" export_to_sdk
         make -C "${'$'}NF_DESIGN_DIR/sw/embedded" project
         make -C "${'$'}NF_DESIGN_DIR/hw" load_elf
+
+        reports="${'$'}NF_DESIGN_DIR/hw/project/gapl_reports"
+        [ -f "${'$'}reports/gapl_timing.properties" ] || { echo "[netfpga] run_impl.tcl wrote no timing report to ${'$'}reports" >&2; exit 1; }
+        cp "${'$'}reports/gapl_timing.properties" "${bitfileTimingFile.absolutePath}"
+        archive="${reportsArchive.absolutePath}"
+        rm -rf "${'$'}archive"
+        mkdir -p "${'$'}archive"
+        cp "${'$'}reports"/* "${'$'}archive/"
+        printf '%b\n' "$buildInfo" > "${'$'}archive/build.properties"
+        echo "[netfpga] timing (ns): ${'$'}(paste -sd' ' "${'$'}reports/gapl_timing.properties")"
+        echo "[netfpga] reports archived in ${'$'}archive"
     """.trimIndent()))
 }
 
@@ -1175,8 +1207,36 @@ tasks.register<Exec>("programFPGA") {
     dependsOn("build")
 
     val bitfile = file("$nfDesignDir/bitfiles/$nfProjectName.bit")
+    // -PallowTimingFailure=true programs a bitstream that misses timing anyway, with a warning.
+    val allowTimingFailure = (findProperty("allowTimingFailure") as String?).toBoolean()
 
     inputs.file(bitfile)
+
+    // GAPL: a bitstream that misses timing can fail on the board for no visible reason, or pass by luck, so it is not
+    // programmed unless asked for. The check reads what makeBuild wrote beside the bitstream: setup (wns) and hold (whs)
+    // slack must both be at least 0.
+    doFirst {
+        val problem = if (!bitfileTimingFile.exists()) {
+            "no timing report beside the bitstream (${bitfileTimingFile.name}); rebuild with :netfpga:makeBuild"
+        } else {
+            val timing = Properties().apply { bitfileTimingFile.inputStream().use { load(it) } }
+            val failing = listOf("wns" to "setup", "whs" to "hold").mapNotNull { (key, kind) ->
+                val slack = timing.getProperty(key)?.toDoubleOrNull()
+                when {
+                    slack == null -> "no $kind slack (${timing.getProperty(key) ?: "missing"})"
+                    slack < 0 -> "$kind slack $slack ns"
+                    else -> null
+                }
+            }
+            if (failing.isEmpty()) null else "the bitstream misses timing: ${failing.joinToString(", ")}"
+        }
+        when {
+            problem == null -> logger.lifecycle("[netfpga] timing met: ${bitfileTimingFile.readLines().joinToString(" ")}")
+            allowTimingFailure -> logger.warn("[netfpga] WARNING: programming anyway (-PallowTimingFailure): $problem")
+            else -> throw GradleException("Not programming: $problem. See the reports under build/reports/$programName/" +
+                "$programVariationName/, or pass -PallowTimingFailure=true to program it anyway.")
+        }
+    }
     // Deliberately always reprogram rather than trying to detect whether the board already has
     // this bitstream loaded - FPGA configuration here is volatile SRAM loaded over JTAG (not
     // flashed to nonvolatile memory), so it has no persistent identity Gradle could compare

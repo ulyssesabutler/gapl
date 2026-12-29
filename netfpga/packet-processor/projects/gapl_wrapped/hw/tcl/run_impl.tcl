@@ -165,6 +165,42 @@ launch_runs impl_1 -to_step write_bitstream -jobs ${jobs}
 wait_on_run impl_1
 gapl_fail_if_run_failed impl_1
 
+# GAPL: the routed design's timing and utilization. gapl_timing.properties is what :netfpga:programFPGA checks before
+# programming (a bitstream that misses timing is refused); the reports are what :netfpga:makeBuild archives under
+# netfpga/build/reports/<kind>/<app>/<variation>/, for comparing kernels (brainstorming/claude/netfpga-integration.md,
+# stage 1). Written fresh every build: nothing here may describe an older bitstream.
+open_run impl_1
+set gapl_reports "project/gapl_reports"
+file delete -force $gapl_reports
+file mkdir $gapl_reports
+report_timing_summary -max_paths 10 -report_unconstrained -file "$gapl_reports/timing_summary.rpt"
+report_utilization -file "$gapl_reports/utilization.rpt"
+report_utilization -hierarchical -hierarchical_depth 8 -file "$gapl_reports/utilization_hierarchical.rpt"
+# The kernel alone: the switch's totals are mostly the NetFPGA shell.
+set gapl_kernel_cells [get_cells -hierarchical -quiet -filter {REF_NAME =~ gapl_kernel_ip*}]
+if {[llength $gapl_kernel_cells] > 0} {
+    report_utilization -cells $gapl_kernel_cells -file "$gapl_reports/utilization_kernel.rpt"
+    report_timing -through $gapl_kernel_cells -max_paths 10 -file "$gapl_reports/timing_kernel.rpt"
+} else {
+    puts "GAPL: WARNING - no gapl_kernel_ip cell found, so no kernel-only reports"
+}
+# Worst setup and hold slack over the whole design, and their totals. A design with no constrained path has no slack
+# at all, which programFPGA treats as a failure.
+proc gapl_worst_slack {kind} {
+    set path [get_timing_paths -quiet $kind -max_paths 1 -nworst 1]
+    if {[llength $path] == 0} { return "none" }
+    return [get_property SLACK $path]
+}
+set gapl_timing_lines [list \
+    "wns=[gapl_worst_slack -setup]" \
+    "whs=[gapl_worst_slack -hold]" \
+    "tns=[get_property STATS.TNS [get_runs impl_1]]" \
+    "ths=[get_property STATS.THS [get_runs impl_1]]"]
+set gapl_timing [open "$gapl_reports/gapl_timing.properties" w]
+foreach line $gapl_timing_lines { puts $gapl_timing $line }
+close $gapl_timing
+puts "GAPL: timing (ns): [join $gapl_timing_lines {, }]"
+
 # GAPL: preserve the routed checkpoint for the next build's incremental_checkpoint.
 set routed_dcp_matches [glob -nocomplain "project/${design}.runs/impl_1/*_routed.dcp"]
 if {[llength $routed_dcp_matches] > 0} {

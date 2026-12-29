@@ -166,6 +166,12 @@ Each stage ends on the board. Every application climbs the same test ladder:
   is the first hardware number for what layer 3's `ready` path costs (§10 item 11), and the first check that the
   delay model's predictions hold on the board.
 - **Done when** `processor_controller` and the mutex are out of the build for these two, and both pass on the board.
+- Prepared (2026-12-29): every `makeBuild` archives the routed design's timing and utilization, the kernel's own
+  included, under `netfpga/build/reports/<kind>/<app>/<variation>/`, and `programFPGA` refuses a bitstream with
+  negative setup or hold slack (`-PallowTimingFailure=true` overrides). `netfpga/README.md`, "Building the project".
+  There is no `wrapped/aes-ctr`: the nearest comparison is `wrapped/aes`, whose AES cores are most of the hardware but
+  which has no counter. No test vector yet ends in a short beat (crc32's and aes-ctr's are whole beats), so `keep` is
+  untried by every check so far.
 
 ### Stage 2 — whole packets: kernels that write their own headers
 
