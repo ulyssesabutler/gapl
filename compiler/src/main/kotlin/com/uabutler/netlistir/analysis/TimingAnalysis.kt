@@ -186,21 +186,21 @@ class TimingAnalysis(private val module: Module, private val delay: PropagationD
         if (registers.isEmpty() || registers.size > MAX_LOOP_REGISTERS) return null
         val index = IdentityHashMap<Node, Int>().apply { registers.forEachIndexed { i, r -> put(r, i) } }
 
+        // The latest source of register sink's inputs that a path from the register reach was computed for gets to.
+        fun latestInto(sink: Node, reach: IdentityHashMap<Node, Pair<Int, Node?>>) = sink.inputWireVectorGroups.indices
+            .flatMap { sourcesOf(sink, it) }
+            .filter { it.node in members && reach.containsKey(it.node) }
+            .maxByOrNull { reach[it.node]!!.first }
+
         // weight[a][b]: the longest combinational path from register a's output to register b's input,
-        // through the component only (any path between two of its nodes stays inside it). -1: none.
+        // through the component only (any path between two of its nodes stays inside it). -1: none. The paths
+        // themselves are found again below for the reported cycle's edges only: kept for every pair, a component
+        // with thousands of registers (a pipeline sharing a handshake loop) ran out of memory.
         val weight = Array(registers.size) { IntArray(registers.size) { -1 } }
-        val via = Array(registers.size) { arrayOfNulls<List<PathStep>>(registers.size) }
         registers.forEachIndexed { a, register ->
             val reach = longestFrom(register, members)
             registers.forEachIndexed { b, sink ->
-                val latest = sink.inputWireVectorGroups.indices
-                    .flatMap { sourcesOf(sink, it) }
-                    .filter { it.node in members && reach.containsKey(it.node) }
-                    .maxByOrNull { reach[it.node]!!.first }
-                if (latest != null) {
-                    weight[a][b] = reach[latest.node]!!.first
-                    via[a][b] = stepsTo(latest.node, reach)
-                }
+                latestInto(sink, reach)?.let { weight[a][b] = reach[it.node]!!.first }
             }
         }
 
@@ -208,7 +208,8 @@ class TimingAnalysis(private val module: Module, private val delay: PropagationD
         val total = cycle.zipWithNext().sumOf { (a, b) -> weight[a][b] }
         val registersOnCycle = cycle.dropLast(1).map { registers[it] }
         val path = cycle.zipWithNext().flatMap { (a, b) ->
-            listOf(PathStep(Pin(registers[a], 0), 0, 0)) + via[a][b]!!
+            val reach = longestFrom(registers[a], members)
+            listOf(PathStep(Pin(registers[a], 0), 0, 0)) + stepsTo(latestInto(registers[b], reach)!!.node, reach)
         }
         return Loop(total.toDouble() / registersOnCycle.size, total, registersOnCycle, path)
     }
@@ -251,7 +252,11 @@ class TimingAnalysis(private val module: Module, private val delay: PropagationD
     private fun stepsTo(node: Node, reach: IdentityHashMap<Node, Pair<Int, Node?>>): List<PathStep> {
         val steps = mutableListOf<PathStep>()
         var current: Node? = node
-        while (current != null && !isRegisterNode(current)) {
+        // A loop between whole nodes that no single bit follows (one bit of a wide node feeding another of its bits)
+        // is not combinational, but longestFrom works on whole nodes, so its predecessors can then go round: stop
+        // at a node seen before rather than follow them forever.
+        val seen = java.util.Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
+        while (current != null && !isRegisterNode(current) && seen.add(current)) {
             steps += PathStep(Pin(current, 0), nodeDelay(current), reach[current]!!.first)
             current = reach[current]!!.second
         }

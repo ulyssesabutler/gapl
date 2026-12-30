@@ -254,6 +254,28 @@ Step 2, done (2026-12-30; the view-based passthrough passed on the board the sam
 - `axi_beat` has `user`, so each body-only kernel's beat function passes it on (`md5-stream`'s result beat, built
   from state alone, gives zero).
 
+Step 3, done in simulation (2026-12-30): crc32 and aes-ctr take whole frames.
+- Each is `frames_from_bus => map_stages(..., stage) => frames_to_bus`, the stage function running the old
+  pipeline on the body and passing the header stages through. `test.properties` adds `wholeFrames=true`; the
+  vectors stay the originals' payloads (`ValidationTest` now compares the vectors, not the whole file).
+- crc32: simengine, and Verilator on both variations under back-pressure, 19 beats in 19 cycles. The stage muxes
+  take its predicted critical path from 1.1 to 2.6 ns (collapse-xor).
+- aes-ctr: the IV is the payload's first 16 bytes, at beat 2, so the per-packet scan and cipher are unchanged.
+  `ctr_cipher` now gives a payload beat zero `tuser` instead of carrying 128 bits through the AES pipeline.
+  `retimed` retimes to 7.5 ns, the cross-island workaround that passed on the board. Its islands time as before
+  (`ctr_step` 1.5 ns, `ctr_cipher` 5.2 ns by the model).
+- **`map_stages` stalls between frames when a stage has latency.** It hands a stage's output on only while its
+  output tracker is on that stage, so the next frame's header waits for this frame's body to leave the pipeline,
+  which then runs empty: retimed aes-ctr took 66 cycles for 39 beats (9 frames, 3 cycles each, the AES latency).
+  The workaround is a one-item `buffer` on each header stage: 42 cycles. A deeper buffer adds latency to the header
+  path (depth 4: 46), and the unretimed variation, whose body has no latency, loses a cycle a frame to it (48 for
+  39); that variation is simulation-only. *TODO:* `map_stages` should buffer each stage's output itself, sized by
+  island retiming to the slowest stage's latency, as `map_lifecycles` sizes its queue.
+- The timing report ran out of memory on aes-ctr (8 GB heap), in its loop search: it kept a path for every pair of
+  registers in a loop's component, and the stage machinery puts thousands of registers in one. It now keeps the
+  reported cycle's paths only, and stops a path walk at a repeated node (a loop between whole nodes that no single
+  bit follows sent it round forever). Verilog unchanged. The build does not ask for the report.
+
 **Done when** the hook is gone and passthrough, crc32, aes-ctr and MD5 pass on the board as whole frames.
 
 **Deferred: the cross-island timing gap** (found by stage 1's first build, `direct/aes-ctr/retimed`, which missed 10

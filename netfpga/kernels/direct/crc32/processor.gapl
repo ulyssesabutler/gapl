@@ -4,6 +4,9 @@
  * through by hand. It holds no state, so the rewrite is one `map` over the packets' beats: valid and last ride the
  * channel. Everything from "CRC32 BODY" on is the original, verbatim.
  *
+ * It takes whole frames (2e, stage 2): the two header beats pass through unchanged and the map runs on the payload
+ * (beats 2 on), so test.properties says wholeFrames=true and its vectors stay the original's payloads.
+ *
  * Builds into gapl_direct, 2e's shell for direct kernels (brainstorming/claude/netfpga-integration.md). Checked
  * against the original's test.properties by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/crc32` (with
  * and without -PsimKernelOneEngine=true), by `runKernelTest` (Verilator, with and without -PkernelTestSeed) and by
@@ -12,7 +15,7 @@
 
 /* NETFPGA PACKET BODY PROCESSOR */
 
-// axi_beat, bus_beat, from_bus and to_bus come from the prelude, netfpga/kernels/prelude/beat.gapl.
+// axi_beat, udp_frame, bus_frame and the conversions come from the prelude, netfpga/kernels/prelude/.
 
 // One beat: its CRC in place of its data, its keep unchanged.
 function crc_beat() b: axi_beat => o: axi_beat {
@@ -21,11 +24,17 @@ function crc_beat() b: axi_beat => o: axi_beat {
     b.user => o.user;
 }
 
-// Every beat of every packet.
-@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(stream(bus_beat)) {
-    i => map(infinite(stream(bus_beat)), axi_beat, from_bus())
-      => map(infinite(stream(axi_beat)), axi_beat, crc_beat())
-      => map(infinite(stream(axi_beat)), bus_beat, to_bus())
+// The headers unchanged, every payload beat replaced by its CRC.
+@ready_valid function crc_stage(I: datatype stage of udp_frame, O: datatype stage of udp_frame) i: I => o: O {
+    if (I == stream(axi_beat)) { i => map(stream(axi_beat), axi_beat, crc_beat()) => o; }
+    else { i => o; }
+}
+
+// Every frame, whole (2e, stage 2): the prelude's frame (netfpga/kernels/prelude/frame.gapl).
+@ready_valid function packet_body_processor() i: infinite(bus_frame) => o: infinite(bus_frame) {
+    i => frames_from_bus()
+      => map_stages(infinite(udp_frame), infinite(udp_frame), { I, O -> crc_stage(I, O) })
+      => frames_to_bus()
       => o;
 }
 

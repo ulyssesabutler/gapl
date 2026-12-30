@@ -97,11 +97,12 @@ class ValidationTest {
 
     @Test
     fun `the rewrites carry their originals' vectors unchanged`() {
+        // The vectors, not the whole file: a rewrite taking whole frames adds wholeFrames=true, and its vectors are
+        // still the original's payloads.
+        fun vectors(application: String) = Properties().apply { File(kernelsRoot, "$application/test.properties").reader().use(::load) }
+            .let { it.getProperty("testInputs") to it.getProperty("testExpectedOutputs") }
         for ((rewrite, original) in rewrites) {
-            assertTrue(
-                File(kernelsRoot, "$rewrite/test.properties").readText() == File(kernelsRoot, "$original/test.properties").readText(),
-                "$rewrite's test.properties differs from $original's",
-            )
+            assertTrue(vectors(rewrite) == vectors(original), "$rewrite's vectors differ from $original's")
         }
     }
 
