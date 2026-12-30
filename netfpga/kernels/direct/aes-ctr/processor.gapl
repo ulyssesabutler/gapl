@@ -328,6 +328,7 @@ function ctr_cipher() i: ctr_block => o: axi_beat {
     i.started, upper_ciphered, upper => if_else(wire[128]) => o.data[128:255];
     i.beat.data[0:127], keystream_lower => bitwise_xor(128) => o.data[0:127];
     i.beat.keep => o.keep;
+    i.beat.user => o.user;
 }
 
 // One packet: a scan over its beats for their counters, from no IV, then the encryption. The state at the packet's

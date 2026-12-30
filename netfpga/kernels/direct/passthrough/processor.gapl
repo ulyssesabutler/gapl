@@ -1,7 +1,9 @@
 /*
- * PASSTHROUGH: every frame unchanged, headers and tuser included. The first kernel of 2e's stage 2
- * (brainstorming/claude/netfpga-integration.md), which gives the kernel whole frames: it tests the gapl_direct shell,
- * the harnesses' whole-frame mode and the board's path with no kernel logic to suspect.
+ * PASSTHROUGH: every frame unchanged, headers and tuser included, by way of the prelude's frame views
+ * (netfpga/kernels/prelude/frame.gapl): each frame is taken apart into its header stages and body and put back. The
+ * first kernel of 2e's stage 2 (brainstorming/claude/netfpga-integration.md). Its first version, `i => o`, tested the
+ * shell alone and passed on the board; this one adds the views and the stage machinery, with no kernel logic of its
+ * own. netfpga/sim-kernel-test's FrameTest checks the fields themselves.
  *
  * Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/passthrough` (with and without
  * -PsimKernelOneEngine=true), by `runKernelTest` (Verilator, with and without -PkernelTestSeed) and by
@@ -10,8 +12,8 @@
 
 /* NETFPGA PACKET BODY PROCESSOR */
 
-// bus_beat comes from the prelude, netfpga/kernels/prelude/beat.gapl.
+// bus_frame, udp_frame and the conversions come from the prelude, netfpga/kernels/prelude/.
 
-@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(stream(bus_beat)) {
-    i => o;
+@ready_valid function packet_body_processor() i: infinite(bus_frame) => o: infinite(bus_frame) {
+    i => frames_from_bus() => frames_to_bus() => o;
 }

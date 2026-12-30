@@ -33,6 +33,7 @@ function md5_beat() b: axi_beat => o: axi_beat {
            => o.data[128:255];
     literal(128, 0) => o.data[0:127];
     b.keep => o.keep;
+    b.user => o.user;
 }
 
 // Every beat of every packet.

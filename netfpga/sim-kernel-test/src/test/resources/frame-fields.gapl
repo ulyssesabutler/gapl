@@ -1,0 +1,64 @@
+/*
+ * FrameTest's kernel: reads and writes every field of the prelude's header views (netfpga/kernels/prelude/frame.gapl)
+ * so a field at the wrong offset, or a checksum update gone wrong, changes the frame. It swaps the MAC addresses,
+ * the UDP ports and tuser's source and destination, decrements the TTL and sets the identification, updating the IPv4
+ * checksum for each through ipv4_checksum_update. The test recomputes the checksum from scratch.
+ */
+
+function word() high: wire[8], low: wire[8] => o: wire[16] {
+    high => o[8:15];
+    low => o[0:7];
+}
+
+function rewrite0() i: frame_beat0 => o: frame_beat0 {
+    i.dst_mac => o.src_mac;
+    i.src_mac => o.dst_mac;
+    i.ethertype => o.ethertype;
+    i.version_ihl => o.version_ihl;
+    i.dscp_ecn => o.dscp_ecn;
+    i.total_length => o.total_length;
+    i.flags_fragment => o.flags_fragment;
+    i.protocol => o.protocol;
+    i.src_ip => o.src_ip;
+    i.dst_ip_high => o.dst_ip_high;
+    i.keep => o.keep;
+
+    i.ttl, literal(8, 1) => subtract(8) => declare ttl: wire[8];
+    ttl => o.ttl;
+    literal(16, 48879) => declare identification: wire[16];
+    identification => o.identification;
+
+    i.ttl, i.protocol => word() => declare old_word: wire[16];
+    ttl, i.protocol => word() => declare new_word: wire[16];
+    i.header_checksum, old_word, new_word => ipv4_checksum_update() => declare after_ttl: wire[16];
+    after_ttl, i.identification, identification => ipv4_checksum_update() => o.header_checksum;
+
+    i.meta_length => o.meta_length;
+    i.meta_source => o.meta_destination;
+    i.meta_destination => o.meta_source;
+    i.meta_rest => o.meta_rest;
+}
+
+function rewrite1() i: frame_beat1 => o: frame_beat1 {
+    i.dst_ip_low => o.dst_ip_low;
+    i.src_port => o.dst_port;
+    i.dst_port => o.src_port;
+    i.udp_length => o.udp_length;
+    i.udp_checksum => o.udp_checksum;
+    i.padding => o.padding;
+    i.keep => o.keep;
+    i.user => o.user;
+}
+
+@ready_valid function rewrite(I: datatype stage of udp_frame, O: datatype stage of udp_frame) i: I => o: O {
+    if (I == frame_beat0) { i => rewrite0()@ready_valid => o; }
+    else if (I == frame_beat1) { i => rewrite1()@ready_valid => o; }
+    else { i => o; }
+}
+
+@ready_valid function packet_body_processor() i: infinite(bus_frame) => o: infinite(bus_frame) {
+    i => frames_from_bus()
+      => map_stages(infinite(udp_frame), infinite(udp_frame), { I, O -> rewrite(I, O) })
+      => frames_to_bus()
+      => o;
+}

@@ -255,6 +255,7 @@ function aes_beat() b: axi_beat => o: axi_beat {
     b.data[0:127], key => aes_encrypt() => o.data[0:127];
     b.data[128:255], key => aes_encrypt() => o.data[128:255];
     b.keep => o.keep;
+    b.user => o.user;
 }
 
 // Every beat of every packet.

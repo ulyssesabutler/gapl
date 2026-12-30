@@ -1,0 +1,127 @@
+/* NETFPGA PRELUDE: FRAMES */
+
+/*
+ * A whole UDP frame as the direct kernels get it (2e, stage 2; brainstorming/claude/netfpga-integration.md): two
+ * header beats, then the payload, as a seq over axi_beat (beat.gapl), so each header beat has named fields.
+ *
+ * Requirements on the input, each to be removed later: IPv4 with no options (IHL = 5), and the UDP payload padded
+ * with 22 bytes so it starts at beat 2, the framing hw-test sends; and at least one payload byte, since a seq's stream
+ * stage has at least one beat.
+ *
+ * Byte order: a beat is an axi_beat (after from_bus), byte k of the beat in data bits 255 - 8k down to 248 - 8k, so a
+ * field read through a view is a big-endian number, network order, as written in the RFCs. That is the prelude's
+ * convention; it does not settle type-system.md §10 item 20 for the language.
+ *
+ * Each view covers every bit of its beat, keep and user included: a stage combinator lays a stage's beat back onto
+ * the base through its view, and the bits a view leaves out come back zero.
+ */
+
+// Beat 0, bytes 0 to 31: Ethernet, then IPv4 up to the first half of the destination address. tuser, NetFPGA's
+// metadata, is on this beat: the frame's length in bytes, the port it came in on and the ports it goes to, one-hot.
+view frame_beat0 of axi_beat {
+    dst_mac:          .data[208:255];
+    src_mac:          .data[160:207];
+    ethertype:        .data[144:159];
+    version_ihl:      .data[136:143];
+    dscp_ecn:         .data[128:135];
+    total_length:     .data[112:127];
+    identification:   .data[96:111];
+    flags_fragment:   .data[80:95];
+    ttl:              .data[72:79];
+    protocol:         .data[64:71];
+    header_checksum:  .data[48:63];
+    src_ip:           .data[16:47];
+    dst_ip_high:      .data[0:15];
+    keep:             .keep;
+    meta_length:      .user[0:15];
+    meta_source:      .user[16:23];
+    meta_destination: .user[24:31];
+    meta_rest:        .user[32:127];
+}
+
+// Beat 1, bytes 32 to 63: the rest of the IPv4 destination, the UDP header and the padding before the payload.
+view frame_beat1 of axi_beat {
+    dst_ip_low:   .data[240:255];
+    src_port:     .data[224:239];
+    dst_port:     .data[208:223];
+    udp_length:   .data[192:207];
+    udp_checksum: .data[176:191];
+    padding:      .data[0:175];
+    keep:         .keep;
+    user:         .user;
+}
+
+datatype udp_frame of axi_beat seq { h0: frame_beat0; h1: frame_beat1; body: stream(axi_beat); }
+
+// The same frame as it is on the bus: a whole-frame kernel's top takes and gives infinite(bus_frame), whose ports are
+// those of infinite(stream(bus_beat)), and converts with frames_from_bus and frames_to_bus:
+//
+//     i => frames_from_bus() => map_stages(infinite(udp_frame), infinite(udp_frame), { I, O -> step(I, O) })
+//       => frames_to_bus() => o;
+datatype bus_frame of bus_beat seq { h0: bus_beat; h1: bus_beat; body: stream(bus_beat); }
+
+@ready_valid function frames_from_bus() i: infinite(bus_frame) => o: infinite(udp_frame) {
+    i => map_stages(infinite(bus_frame), infinite(udp_frame), { I, O -> stage_from_bus(I, O) }) => o;
+}
+
+@ready_valid function frames_to_bus() i: infinite(udp_frame) => o: infinite(bus_frame) {
+    i => map_stages(infinite(udp_frame), infinite(bus_frame), { I, O -> stage_to_bus(I, O) }) => o;
+}
+
+@ready_valid function stage_from_bus(I: datatype stage of bus_frame, O: datatype stage of udp_frame) i: I => o: O {
+    if (O == frame_beat0) { i => beat0_from_bus()@ready_valid => o; }
+    else if (O == frame_beat1) { i => beat1_from_bus()@ready_valid => o; }
+    else { i => map(stream(bus_beat), axi_beat, from_bus()) => o; }
+}
+
+@ready_valid function stage_to_bus(I: datatype stage of udp_frame, O: datatype stage of bus_frame) i: I => o: O {
+    if (I == frame_beat0) { i => beat0_to_bus()@ready_valid => o; }
+    else if (I == frame_beat1) { i => beat1_to_bus()@ready_valid => o; }
+    else { i => map(stream(axi_beat), bus_beat, to_bus()) => o; }
+}
+
+// One per view: project and overlay take a view by name, not as a parameter.
+function beat0_from_bus() i: bus_beat => o: frame_beat0 {
+    i => from_bus() => project(axi_beat, frame_beat0) => o;
+}
+
+function beat1_from_bus() i: bus_beat => o: frame_beat1 {
+    i => from_bus() => project(axi_beat, frame_beat1) => o;
+}
+
+function beat0_to_bus() i: frame_beat0 => o: bus_beat {
+    zeros(axi_beat), i => overlay(axi_beat, frame_beat0) => to_bus() => o;
+}
+
+function beat1_to_bus() i: frame_beat1 => o: bus_beat {
+    zeros(axi_beat), i => overlay(axi_beat, frame_beat1) => to_bus() => o;
+}
+
+// a + b in ones' complement: the carry out of bit 15 added back in.
+function ones_complement_add() a: wire[16], b: wire[16] => o: wire[16] {
+    a => zero_extend_16() => declare a17: wire[17];
+    b => zero_extend_16() => declare b17: wire[17];
+    a17, b17 => add(17) => declare sum: wire[17];
+    sum[16:16] => zero_extend_1() => declare carry: wire[16];
+    sum[0:15], carry => add(16) => o;
+}
+
+function zero_extend_16() i: wire[16] => o: wire[17] {
+    i => o[0:15];
+    literal(1, 0) => o[16:16];
+}
+
+function zero_extend_1() i: wire[1] => o: wire[16] {
+    i => o[0:0];
+    literal(15, 0) => o[1:15];
+}
+
+// The IPv4 header checksum after one 16-bit field of the header changes from old_value to new_value, without the
+// rest of the header (RFC 1624, equation 3): ~(~checksum + ~old_value + new_value). The checksum is in beat 0 but the
+// header runs into beat 1, so a kernel rewriting beat 0 has not seen the whole header and cannot recompute it.
+function ipv4_checksum_update() checksum: wire[16], old_value: wire[16], new_value: wire[16] => o: wire[16] {
+    checksum => bitwise_not(16) => declare not_checksum: wire[16];
+    old_value => bitwise_not(16) => declare not_old: wire[16];
+    not_checksum, not_old => ones_complement_add() => declare partial: wire[16];
+    partial, new_value => ones_complement_add() => bitwise_not(16) => o;
+}

@@ -370,6 +370,7 @@ fun runSimKernelTest(
     preludes: List<File> = emptyList(),
     layout: BeatLayout = BeatLayout.NUMBER,
     wholeFrames: Boolean = false,
+    expectedFrames: List<Pair<String, List<Boolean>>>? = null,
 ): Boolean {
     if (inputs.size != expectedOutputs.size) {
         throw SimKernelTestException(
@@ -423,7 +424,14 @@ fun runSimKernelTest(
         return listOf(beats.first().copy(user = UdpFrame.tuser(frame.length / 2))) + beats.drop(1)
     }
     val inputPackets = inputs.map(::packet)
-    val expectedPackets = expectedOutputs.map(::packet)
+    // A test that changes the headers gives each expected frame whole (hex, and the first beat's tuser) instead.
+    val expectedPackets = expectedFrames?.map { (frame, user) ->
+        val beats = layout.beats(frame)
+        listOf(beats.first().copy(user = user)) + beats.drop(1)
+    } ?: expectedOutputs.map(::packet)
+    if (expectedFrames != null && (!wholeFrames || expectedFrames.size != inputs.size)) {
+        throw SimKernelTestException("expected frames are for whole frames, one per input")
+    }
 
     var allPassed = true
     if (backpressureSeed != null && !ports.acceptsBackpressure) {

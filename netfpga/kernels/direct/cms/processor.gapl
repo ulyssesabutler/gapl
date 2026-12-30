@@ -45,6 +45,7 @@ function cms_step() b: last(axi_beat), s: sketch4(16) => o: axi_beat, next: sket
         => o.data;
 
     b.value.keep => o.keep;
+    b.value.user => o.user;
 }
 
 // One packet: a scan over its beats, seeded with an empty sketch. The sketch at the packet's end is not needed.

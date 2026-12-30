@@ -12,10 +12,13 @@ built into its own NetFPGA project:
   `brainstorming/claude/netfpga-integration.md`). The project's adapter, `gapl_stream_wrapper.v`, only renames
   ports, so the kernel must be stream to stream (it needs `o$$last`). It gets **whole frames**, every beat of every
   packet with `tuser` (2e, stage 2), and must pass on beat 0's `tuser`, whose destination ports the output queues
-  route by. It is compiled with the prelude, `netfpga/kernels/prelude/*.gapl`, after it, which declares `bus_beat`
-  (a beat as on the bus, byte 0 first, with `user`), `axi_beat` (the 256-bit-number layout the wrapped kernels see)
-  and `from_bus` / `to_bus` between them; byte order is the kernel's business, not a wrapper's. `direct/passthrough`
-  is the smallest example. The other direct kernels still expect the body alone (stage 1): they pass their
+  route by. It is compiled with the prelude, `netfpga/kernels/prelude/*.gapl`, after it. `beat.gapl` declares
+  `bus_beat` (a beat as on the bus, byte 0 first), `axi_beat` (the 256-bit-number layout the wrapped kernels see),
+  both with `user`, and `from_bus` / `to_bus` between them; byte order is the kernel's business, not a wrapper's.
+  `frame.gapl` declares the frame: `bus_frame` for the kernel's ports, `udp_frame` with named header fields
+  (`frame_beat0`, `frame_beat1`, read as network-order numbers), `frames_from_bus` / `frames_to_bus` between them,
+  and `ipv4_checksum_update`. `direct/passthrough` is the smallest example; `sim-kernel-test`'s
+  `frame-fields.gapl` rewrites every field. The other direct kernels still expect the body alone (stage 1): they pass their
   simulations, which give them the body, but on the board they now see the headers too, until stage 2 ports them.
 
 An application is chosen as `-PprogramName=<wrapped|direct>/<app-name>`, and the first part picks the project. This doc covers the steps to add one and, in particular, how to write real

@@ -30,6 +30,7 @@ interface md5_state {
 function bloom_step() b: last(axi_beat), s: filter => o: axi_beat, next: filter {
     s, b.value.data => bloom_filter_process_item() => next, o.data;
     b.value.keep => o.keep;
+    b.value.user => o.user;
 }
 
 // One packet: a scan over its beats from an empty filter. The filter at the packet's end is not needed.

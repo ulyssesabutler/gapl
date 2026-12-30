@@ -203,6 +203,14 @@ now, as long as each is tracked to be removed, so this version keeps stage 1's f
   always gives 16 bytes, AES-CTR keeps the length. The IPv4 checksum is recomputed (or patched, RFC 1624); the UDP
   checksum is set to 0, which IPv4 allows.
 
+- **One beat type for whole frames:** `axi_beat` carries `user` too, and `from_bus` / `to_bus` pass it, so the
+  header views, the `seq` and the body share one type (decided 2026-12-30, over a separate `frame_beat`). A kernel
+  that builds an `axi_beat` itself passes `user` on.
+- **The IPv4 checksum is updated, not recomputed** (RFC 1624: ~(~old + ~old_field + new_field)). The checksum is in
+  beat 0 but the header it covers ends in beat 1 (the destination address ends at byte 33), so a kernel writing beat 0
+  cannot have seen all of it. An update needs only the old checksum and the old and new field, all in beat 0, which
+  covers MD5 (total length only). A kernel changing the addresses would need more.
+
 **Steps,** each checked in simulation before the board:
 1. The shell (`packet_processor`, `tuser` through `gapl_stream_wrapper` and the core), `user` in `bus_beat`, and a
    whole-frame mode in `sim-kernel-test` and the Verilator `stream_test` (frames built as `hw-test` builds them,
@@ -227,6 +235,24 @@ Step 1, done (2026-12-30; passthrough passed on the board the same day):
 - Every other direct kernel still expects the body alone. They pass their simulations, which give them the body,
   but on the board they would see the headers and zero `tuser`, so the output queues would drop everything:
   `makeSynthShell` refuses to build one (`-PallowBodyOnlyKernel=true` overrides) until step 3 ports it.
+
+Step 2, done in simulation (2026-12-30): `netfpga/kernels/prelude/frame.gapl`.
+- `udp_frame of axi_beat seq { h0: frame_beat0; h1: frame_beat1; body: stream(axi_beat) }`, every field of both
+  header beats named, `tuser` split into length, source and destination on h0.
+- A kernel's ports are `infinite(bus_frame)`, the same frame over `bus_beat` with the base itself as the header
+  stages; its ports are those of `infinite(stream(bus_beat))`, so the shell and the harnesses do not change.
+  `frames_from_bus` / `frames_to_bus` convert stage by stage with `map_stages`. A channel of `stream(axi_beat)`
+  does not connect to one of `udp_frame`; there is no conversion between a stream and a `seq` over the same base,
+  hence the bus-side `seq`. `project` and `overlay` take a view by name, not a parameter, so the converters are
+  one function per view.
+- `ipv4_checksum_update`, RFC 1624's equation 3, with the end-around carries written out (`add` is n bits).
+- `FrameTest` (sim-kernel-test): `frame-fields.gapl` rewrites the MACs, TTL, identification, checksum (two
+  updates), UDP ports and `tuser`, against frames built in Kotlin with the checksum recomputed from scratch, under
+  back-pressure. Swapping two fields' offsets or dropping the checksum's carry fails it.
+- `direct/passthrough` now goes through the views (`frames_from_bus => frames_to_bus`): simengine and Verilator
+  (seeds none, 1 to 3), still one beat a cycle.
+- `axi_beat` has `user`, so each body-only kernel's beat function passes it on (`md5-stream`'s result beat, built
+  from state alone, gives zero).
 
 **Done when** the hook is gone and passthrough, crc32, aes-ctr and MD5 pass on the board as whole frames.
 
