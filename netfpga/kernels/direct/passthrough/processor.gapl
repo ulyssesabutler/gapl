@@ -1,0 +1,17 @@
+/*
+ * PASSTHROUGH: every frame unchanged, headers and tuser included. The first kernel of 2e's stage 2
+ * (brainstorming/claude/netfpga-integration.md), which gives the kernel whole frames: it tests the gapl_direct shell,
+ * the harnesses' whole-frame mode and the board's path with no kernel logic to suspect.
+ *
+ * Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/passthrough` (with and without
+ * -PsimKernelOneEngine=true), by `runKernelTest` (Verilator, with and without -PkernelTestSeed) and by
+ * `runSimulation` (the whole switch in Vivado).
+ */
+
+/* NETFPGA PACKET BODY PROCESSOR */
+
+// bus_beat comes from the prelude, netfpga/kernels/prelude/beat.gapl.
+
+@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(stream(bus_beat)) {
+    i => o;
+}

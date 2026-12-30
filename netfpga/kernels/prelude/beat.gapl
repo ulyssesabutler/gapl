@@ -9,10 +9,13 @@
  */
 
 // One beat as it is on the bus: 32 bytes, byte 0 (tdata[7:0]) first on the wire, keep[k] saying byte k belongs
-// to the packet. A packet's last beat may be partial, its bytes then at the front (keep's low bits).
+// to the packet. A packet's last beat may be partial, its bytes then at the front (keep's low bits). user is
+// tuser, NetFPGA's metadata, meaningful on a frame's first beat only: the length in bytes ([15:0]), the source port
+// ([23:16]) and the destination ports ([31:24], by which the output queues route), one-hot.
 interface bus_beat {
     data: byte[32];
     keep: boolean[32];
+    user: wire[128];
 }
 
 // One beat as a 256-bit number whose most significant byte came first: the layout gapl_wrapper.v's reverse_bytes
@@ -24,6 +27,8 @@ interface axi_beat {
     keep: boolean[32];
 }
 
+// A kernel that works on the body alone (beats 2 and on, the payload) has no metadata: from_bus drops tuser and
+// to_bus gives zero. A kernel taking whole frames carries beat 0's tuser itself.
 @pure function from_bus() i: bus_beat => o: axi_beat {
     i.data => reverse(byte, 32) => vector_flatten(wire, 8, 32) => o.data;
     i.keep => reverse(boolean, 32) => o.keep;
@@ -32,4 +37,5 @@ interface axi_beat {
 @pure function to_bus() i: axi_beat => o: bus_beat {
     i.data => vector_chunk(wire, 8, 32) => reverse(byte, 32) => o.data;
     i.keep => reverse(boolean, 32) => o.keep;
+    literal(128, 0) => o.user;
 }

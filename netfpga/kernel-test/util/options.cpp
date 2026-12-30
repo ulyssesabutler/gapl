@@ -15,6 +15,7 @@ void print_options(const options& opts)
     std::cout << "  Expected Outputs:        " << vec_to_string(opts.expected_outputs) << std::endl;
     std::cout << "  Waveform Path:           " << opts.waveform_path << std::endl;
     if (opts.seed >= 0) std::cout << "  Traffic seed:            " << opts.seed << std::endl;
+    if (opts.whole_frames) std::cout << "  Frames:                  whole, payloads inside their headers, tuser on beat 0" << std::endl;
 }
 
 void print_help()
@@ -24,6 +25,7 @@ void print_help()
     std::cout << "  -o Expected Outputs (specify as hex strings)" << std::endl;
     std::cout << "  -w Waveform Path" << std::endl;
     std::cout << "  -s Seed for random input gaps and output back-pressure (stream_test only)" << std::endl;
+    std::cout << "  -F Whole frames: each -i / -o is a UDP payload, sent inside its headers (stream_test only)" << std::endl;
 }
 
 options get_options(int argc, char** argv)
@@ -33,9 +35,10 @@ options get_options(int argc, char** argv)
 
     std::string waveform_path;
     int seed = -1;
+    bool whole_frames = false;
 
     int input;
-    while ((input = getopt(argc, argv, "i:o:w:s:h")) != -1)
+    while ((input = getopt(argc, argv, "i:o:w:s:Fh")) != -1)
     {
         switch (input)
         {
@@ -51,6 +54,9 @@ options get_options(int argc, char** argv)
             case 's':
                 seed = std::stoi(optarg);
                 break;
+            case 'F':
+                whole_frames = true;
+                break;
             case 'h':
             default:
                 print_help();
@@ -63,6 +69,7 @@ options get_options(int argc, char** argv)
         .inputs = std::move(inputs),
         .expected_outputs = std::move(expected_outputs),
         .waveform_path = std::move(waveform_path),
-        .seed = seed
+        .seed = seed,
+        .whole_frames = whole_frames
     };
 }

@@ -10,11 +10,13 @@ built into its own NetFPGA project:
 - `netfpga/kernels/direct/<app-name>/` - a `@ready_valid` kernel over `infinite(stream(bus_beat))`, its handshake
   ports going straight onto the AXI-Stream bus in project `gapl_direct` (2e; see
   `brainstorming/claude/netfpga-integration.md`). The project's adapter, `gapl_stream_wrapper.v`, only renames
-  ports, so the kernel must be stream to stream (it needs `o$$last`) and, while `packet_processor` still counts
-  beats, length-preserving. It is compiled with the prelude, `netfpga/kernels/prelude/*.gapl`,
-  after it, which declares `bus_beat` (a beat as on the bus, byte 0 first), `axi_beat` (the 256-bit-number layout
-  the wrapped kernels see) and `from_bus` / `to_bus` between them; byte order is the kernel's business, not a
-  wrapper's. See an existing one for the contract.
+  ports, so the kernel must be stream to stream (it needs `o$$last`). It gets **whole frames**, every beat of every
+  packet with `tuser` (2e, stage 2), and must pass on beat 0's `tuser`, whose destination ports the output queues
+  route by. It is compiled with the prelude, `netfpga/kernels/prelude/*.gapl`, after it, which declares `bus_beat`
+  (a beat as on the bus, byte 0 first, with `user`), `axi_beat` (the 256-bit-number layout the wrapped kernels see)
+  and `from_bus` / `to_bus` between them; byte order is the kernel's business, not a wrapper's. `direct/passthrough`
+  is the smallest example. The other direct kernels still expect the body alone (stage 1): they pass their
+  simulations, which give them the body, but on the board they now see the headers too, until stage 2 ports them.
 
 An application is chosen as `-PprogramName=<wrapped|direct>/<app-name>`, and the first part picks the project. This doc covers the steps to add one and, in particular, how to write real
 (non-placeholder) test vectors - the part that isn't obvious from just reading an existing app's
@@ -99,6 +101,13 @@ expected-output entry per input entry (i.e. per *packet*, not per beat).
   one marked `last`. That is the wrapped kernels' layout. A direct kernel takes its packets as the bus
   delivers them (`hexToBusBeats`, `sim-kernel-test --bus-order`): 32 bytes a beat from the front, byte
   0 in `data[7:0]`, a short beat **last** with its bytes at the front. The two agree on whole beats.
+- **`wholeFrames=true`** in `test.properties` (a direct kernel that takes whole frames): each hex string is a UDP
+  payload, and the harnesses send it inside the frame `hw-test` sends - Ethernet, IPv4 and UDP headers, then 22
+  zero bytes so the payload starts at beat 2 - with `tuser` (length, in on nf0, out to nf1) on the first beat. The
+  expected output is built the same way around the expected payload, lengths and checksum recomputed, and its first
+  beat's `tuser` is checked too. `sim-kernel-test`'s `UdpFrame` and `stream_test.cpp`'s `udp_frame` build the
+  frames. The padding and a payload of at least one byte are requirements on the input, for now
+  (`brainstorming/claude/netfpga-integration.md`, stage 2).
 - **Every beat of the expected output is checked**, not just the last one - if your application
   echoes/transforms every beat (rather than emitting one result only at the end of a packet, the
   way `md5-stream` does), your expected-output hex string needs one 64-hex-char chunk per input

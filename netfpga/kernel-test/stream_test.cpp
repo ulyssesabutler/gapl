@@ -6,6 +6,9 @@
 //   o$$ready;
 // - a packet is laid out as the bus delivers it: 32 bytes a beat from the front, byte k of a beat in data bits 8k to
 //   8k + 7, keep's low bits set for the bytes present, a short beat last (sim-kernel-test --bus-order);
+// - the beat has tuser (i$user, o$user), which only a frame's first beat carries: with -F each -i / -o is a UDP payload,
+//   sent as the whole frame hw-test sends (udp_frame), tuser on its first beat, and the first output beat's tuser is
+//   checked too; without -F, tuser is zero and not checked;
 // - every packet goes through one instance, back to back, reset once at the start, as in hardware;
 // - with -s <seed>, the input offers its next beat only some cycles (holding it, once offered, until taken) and the
 //   output's ready is random, a beat counting only when valid and ready are both high.
@@ -28,11 +31,13 @@
 #include <vector>
 
 using Wire256 = std::array<uint32_t, 8>;
+using Wire128 = std::array<uint32_t, 4>;
 
 struct Beat {
     Wire256  data{};
     uint32_t keep = 0;
     bool     last = false;
+    Wire128  user{};
 };
 
 static VerilatedVcdC* waveform = nullptr;
@@ -57,6 +62,56 @@ std::vector<Beat> hex_to_bus_beats(const std::string& hex)
     return beats;
 }
 
+// The whole frame hw-test sends for a payload (network/packet.cpp's create_padded_udp_packet, with the Ethernet header
+// the operating system adds): Ethernet, IPv4 and UDP headers, then 22 zero bytes so the payload starts at beat 2.
+// sim-kernel-test's UdpFrame builds the same bytes, and its UdpFrameTest pins them.
+static constexpr uint32_t kSourcePort = 0x01;      // tuser[23:16], one-hot: in on nf0
+static constexpr uint32_t kDestinationPort = 0x04; // tuser[31:24]: out to nf1
+
+std::vector<uint8_t> udp_frame(const std::vector<uint8_t>& payload)
+{
+    constexpr size_t kPadding = 22;
+    const size_t udp_length = 8 + kPadding + payload.size();
+    const size_t ipv4_length = 20 + udp_length;
+    std::vector<uint8_t> frame = {
+        0x00, 0x18, 0x3E, 0x02, 0x0E, 0x74, // destination MAC (hw-test's generator.properties)
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x01, // source MAC, locally administered
+        0x08, 0x00,
+        0x45, 0x00, static_cast<uint8_t>(ipv4_length >> 8), static_cast<uint8_t>(ipv4_length),
+        0x00, 0x00, 0x00, 0x00, 0xFF, 0x11, 0x00, 0x00,
+        172, 24, 71, 241,
+        172, 24, 71, 238,
+        0x00, 0x01, 0x00, 0x01, static_cast<uint8_t>(udp_length >> 8), static_cast<uint8_t>(udp_length), 0x00, 0x00,
+    };
+    uint32_t sum = 0;
+    for (size_t k = 14; k < 34; k += 2) sum += (frame[k] << 8) | frame[k + 1];
+    while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+    frame[24] = static_cast<uint8_t>(~sum >> 8);
+    frame[25] = static_cast<uint8_t>(~sum);
+    frame.resize(frame.size() + kPadding, 0);
+    frame.insert(frame.end(), payload.begin(), payload.end());
+    return frame;
+}
+
+// A payload's frame, in beats, tuser on the first.
+std::vector<Beat> frame_beats(const std::string& payload_hex)
+{
+    const std::vector<uint8_t> frame = udp_frame(string_to_hex(payload_hex));
+    std::ostringstream hex;
+    for (uint8_t byte : frame) hex << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(byte);
+    std::cout << "Frame: " << hex.str() << std::endl;
+    std::vector<Beat> beats = hex_to_bus_beats(hex.str());
+    beats.front().user[0] = static_cast<uint32_t>(frame.size()) | (kSourcePort << 16) | (kDestinationPort << 24);
+    return beats;
+}
+
+static std::string user_to_string(const Wire128& user)
+{
+    std::ostringstream out;
+    for (int w = 3; w >= 0; --w) out << std::hex << std::setw(8) << std::setfill('0') << user[w];
+    return out.str();
+}
+
 // A beat's 32 bytes in wire order, byte 0 first.
 std::string bus_data_to_string(const Wire256& data)
 {
@@ -73,6 +128,7 @@ static void print_beat(const char* what, size_t packet, size_t index, size_t cyc
               << "  Data:        " << bus_data_to_string(beat.data) << '\n'
               << "  Keep:        " << std::hex << beat.keep << std::dec << '\n'
               << "  Last:        " << (beat.last ? "true" : "false") << std::endl;
+    if (beat.user != Wire128{}) std::cout << "  User:        " << user_to_string(beat.user) << std::endl;
 }
 
 // Settle the combinational outputs for the inputs just driven, without a clock edge.
@@ -98,6 +154,7 @@ static void drive(Vpacket_body_processor* top, const Beat* beat, bool output_rea
 {
     for (int w = 0; w < 8; ++w) top->i__024data[w] = beat ? beat->data[w] : 0;
     top->i__024keep = beat ? beat->keep : 0;
+    for (int w = 0; w < 4; ++w) top->i__024user[w] = beat ? beat->user[w] : 0;
     top->i__024__024valid = beat != nullptr;
     top->i__024__024last = beat ? beat->last : false;
     top->o__024__024ready = output_ready;
@@ -109,6 +166,7 @@ static Beat read_output(Vpacket_body_processor* top)
     for (int w = 0; w < 8; ++w) beat.data[w] = top->o__024data[w];
     beat.keep = top->o__024keep;
     beat.last = top->o__024__024last;
+    for (int w = 0; w < 4; ++w) beat.user[w] = top->o__024user[w];
     return beat;
 }
 
@@ -179,7 +237,8 @@ std::vector<std::vector<Beat>> simulate(
 
 // As test.cpp's check_simulation_success: a packet that comes out short is padded with zero beats, keep all ones, its
 // last moved to the end, so a kernel that emits one result beat per packet meets the original vectors.
-bool check(const std::vector<std::vector<Beat>>& expected, std::vector<std::vector<Beat>> actual)
+// With check_user, a packet's first beat's tuser is checked too.
+bool check(const std::vector<std::vector<Beat>>& expected, std::vector<std::vector<Beat>> actual, bool check_user)
 {
     bool success = true;
     for (size_t p = 0; p < expected.size(); ++p) {
@@ -201,7 +260,8 @@ bool check(const std::vector<std::vector<Beat>>& expected, std::vector<std::vect
         for (size_t i = 0; i < out.size(); ++i) {
             const Beat& exp = expected[p][i];
             const Beat& act = out[i];
-            if (exp.data == act.data && exp.keep == act.keep && exp.last == act.last) {
+            const bool user_matches = !check_user || i != 0 || exp.user == act.user;
+            if (exp.data == act.data && exp.keep == act.keep && exp.last == act.last && user_matches) {
                 std::cerr << "Test Success: match at packet " << p << ", output " << i << '\n'
                           << "  Data: " << bus_data_to_string(act.data) << std::endl;
             } else {
@@ -212,6 +272,9 @@ bool check(const std::vector<std::vector<Beat>>& expected, std::vector<std::vect
                           << "  Actual keep:   " << std::hex << act.keep << std::dec << '\n'
                           << "  Expected last: " << (exp.last ? "true" : "false") << '\n'
                           << "  Actual last:   " << (act.last ? "true" : "false") << std::endl;
+                if (!user_matches)
+                    std::cerr << "  Expected user: " << user_to_string(exp.user) << '\n'
+                              << "  Actual user:   " << user_to_string(act.user) << std::endl;
                 success = false;
             }
         }
@@ -241,8 +304,9 @@ int main(int argc, char** argv)
     }
 
     std::vector<std::vector<Beat>> inputs, expected;
-    for (const auto& hex : opts.inputs) inputs.push_back(hex_to_bus_beats(hex));
-    for (const auto& hex : opts.expected_outputs) expected.push_back(hex_to_bus_beats(hex));
+    const auto beats = opts.whole_frames ? frame_beats : hex_to_bus_beats;
+    for (const auto& hex : opts.inputs) inputs.push_back(beats(hex));
+    for (const auto& hex : opts.expected_outputs) expected.push_back(beats(hex));
 
     const auto outputs = simulate(top, inputs, opts.seed);
     top->final();
@@ -252,5 +316,5 @@ int main(int argc, char** argv)
     }
     delete top;
 
-    return check(expected, outputs) ? 0 : 1;
+    return check(expected, outputs, opts.whole_frames) ? 0 : 1;
 }

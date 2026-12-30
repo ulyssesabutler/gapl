@@ -166,6 +166,9 @@ fun propBool(name: String, default: Boolean = false): Boolean =
 
 val testInputs = providers.gradleProperty("testInputs").orNull ?: testProps.getProperty("testInputs")!!
 val testExpectedOutputs = providers.gradleProperty("testExpectedOutputs").orNull ?: testProps.getProperty("testExpectedOutputs")!!
+// wholeFrames=true in test.properties: the kernel takes whole frames (2e, stage 2), so each vector is a UDP payload that
+// the harnesses send inside its headers, with tuser, as hw-test does. Otherwise the kernel sees the body alone.
+val testWholeFrames = testProps.getProperty("wholeFrames")?.trim()?.toBooleanStrict() ?: false
 
 val retime = propBool("retime", true)
 
@@ -743,11 +746,30 @@ tasks.register<Exec>("packageCoreGaplKernel") {
 // needs the GAPL kernel IP's port interface (stable across applications) to exist in the IP catalog,
 // not its internal logic (which stays a synthesis-checkpointed black box until makeBuild's
 // run_impl-time link_design stitches in whichever application is currently installed).
+// gapl_direct gives the kernel whole frames (2e, stage 2), so a direct kernel that still expects the body alone
+// (test.properties without wholeFrames=true) would mangle every header and zero tuser, and the output queues would
+// drop every packet. -PallowBodyOnlyKernel=true builds it anyway.
+tasks.register("checkDirectKernelTakesFrames") {
+    group = "netfpga"
+    description = "Refuse to build a direct kernel that expects the body alone into gapl_direct"
+    val allowBodyOnly = (findProperty("allowBodyOnlyKernel") as String?).toBoolean()
+    doLast {
+        if (isDirectKernel && !testWholeFrames && !allowBodyOnly) {
+            throw GradleException(
+                "$programName expects the body alone (its test.properties has no wholeFrames=true), but gapl_direct " +
+                    "gives the kernel whole frames: on the board it would mangle every header and drop every packet. " +
+                    "Port it (brainstorming/claude/netfpga-integration.md, stage 2) or pass -PallowBodyOnlyKernel=true."
+            )
+        }
+    }
+}
+
 tasks.register<Exec>("makeSynthShell") {
     group = "netfpga"
     description = "Synthesize the static NetFPGA shell (create_project + run_synth), skipped when nothing static changed"
     workingDir = rootProject.projectDir
     exportNetfpgaEnv()
+    dependsOn("checkDirectKernelTakesFrames")
     dependsOn("installGaplVerilog", "installConstraints", "installClkWizConfig", "makeInit", "makeIPs", "packageCoreGaplKernel")
 
     inputs.files(fileTree(file("$nfDesignDir/hw/hdl")) { exclude("GAPLprocessor.v") })
@@ -1137,6 +1159,7 @@ tasks.register<Exec>("runKernelTest") {
         args += listOf("-w", waveFile.absolutePath)
         // -PkernelTestSeed=<n> (direct kernels): random input gaps and output back-pressure from that seed.
         optPropOrEnv("kernelTestSeed", "KERNEL_TEST_SEED", null)?.let { args += listOf("-s", it) }
+        if (testWholeFrames) args += "-F"
 
         workingDir = outDir
         commandLine(listOf(exe.absolutePath) + args)
@@ -1179,6 +1202,7 @@ tasks.register<Exec>("runSimKernelTest") {
         val args = mutableListOf("-f", gaplTargetFile.absolutePath)
         preludeFiles.forEach { args += listOf("--prelude", it.absolutePath) }
         if (isDirectKernel) args += "--bus-order"
+        if (testWholeFrames) args += "--whole-frames"
         inputs.forEach { args += listOf("-i", it) }
         expected.forEach { args += listOf("-o", it) }
         args += listOf("-w", waveFile.absolutePath)

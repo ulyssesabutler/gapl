@@ -35,6 +35,8 @@ function result_beat() s: state => o: bus_beat {
         => declare one: vector_to_wire()
         => declare ones: replicate(wire, 32)
         => o.keep;
+
+    literal(128, 0) => o.user;
 }
 
 // One packet: a fold over its beats, from the all-false start state.

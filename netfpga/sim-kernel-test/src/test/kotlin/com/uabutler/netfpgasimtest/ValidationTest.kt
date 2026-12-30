@@ -43,7 +43,7 @@ class ValidationTest {
     )
 
     // Applications written with layer 2 from the start, checked against reference vectors computed outside GAPL.
-    private val newApplications = listOf("direct/aes-ctr")
+    private val newApplications = listOf("direct/aes-ctr", "direct/passthrough")
 
     private val backpressureSeeds = listOf(1, 2, 3)
 
@@ -65,6 +65,7 @@ class ValidationTest {
             backpressureSeed = backpressureSeed,
             preludes = if (direct) preludes else emptyList(),
             layout = if (direct) BeatLayout.BUS else BeatLayout.NUMBER,
+            wholeFrames = vectors.getProperty("wholeFrames")?.trim()?.toBooleanStrict() ?: false,
         )
     }
 

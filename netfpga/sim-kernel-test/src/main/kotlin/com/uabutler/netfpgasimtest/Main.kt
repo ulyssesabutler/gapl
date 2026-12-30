@@ -11,6 +11,7 @@ import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.file
 import com.github.ajalt.clikt.parameters.types.int
 import com.uabutler.Analyzer
+import com.uabutler.netlistir.builder.util.RecordInterfaceStructure
 import com.uabutler.netlistir.netlist.Module
 import com.uabutler.netlistir.util.InvocationGraph
 import com.uabutler.simengine.Engine
@@ -29,9 +30,12 @@ import kotlin.system.exitProcess
 
 /**
  * A single beat on the netfpga_packet_body interface (data/keep/valid/last) - "valid" is implicit
- * (true for every beat that's actually driven/captured; idle cycles never produce a Beat at all).
+ * (true for every beat that's actually driven/captured; idle cycles never produce a Beat at all). user is tuser, which
+ * only a direct kernel's bus_beat has, and which only a frame's first beat carries.
  */
-data class Beat(val data: List<Boolean>, val keep: List<Boolean>, val last: Boolean)
+data class Beat(val data: List<Boolean>, val keep: List<Boolean>, val last: Boolean, val user: List<Boolean> = NO_USER)
+
+private val NO_USER = List(UdpFrame.TUSER_BITS) { false }
 
 private const val BEAT_BYTES = 32 // 256-bit data bus = 32 bytes/beat, mirroring netfpga/kernel-test
 private const val BEAT_HEX_CHARS = BEAT_BYTES * 2
@@ -136,6 +140,10 @@ private class KernelPorts(top: Module) {
     val protocol = VALID_IN in inputs
     val acceptsBackpressure = READY_OUT in inputs
 
+    /** Whether the beat has tuser: the prelude's bus_beat does. */
+    val hasUser = (top.getInputNode("i").outputWireVectorGroups.single().gaplStructure as? RecordInterfaceStructure)
+        ?.ports?.containsKey("user") == true
+
     fun drive(engine: Engine, beat: Beat?, outputReady: Boolean = true) {
         val data = PortValue.Bits(beat?.data ?: List(BEAT_BYTES * 8) { false })
         val keep = PortValue.Bits(beat?.keep ?: List(32) { false })
@@ -145,7 +153,8 @@ private class KernelPorts(top: Module) {
             engine.writeInputPort("i", PortValue.Fields(mapOf("data" to data, "keep" to keep, "valid" to valid, "last" to last)))
             return
         }
-        engine.writeInputPort("i", PortValue.Fields(mapOf("data" to data, "keep" to keep)))
+        val user = PortValue.Bits(beat?.user ?: NO_USER)
+        engine.writeInputPort("i", PortValue.Fields(mapOf("data" to data, "keep" to keep) + if (hasUser) mapOf("user" to user) else emptyMap()))
         engine.writeInputPort(VALID_IN, valid)
         if (LAST_IN in inputs) engine.writeInputPort(LAST_IN, last)
         if (ENABLE in inputs) engine.writeInputPort(ENABLE, listOf(true))
@@ -165,7 +174,8 @@ private class KernelPorts(top: Module) {
             return Beat(data, keep, (fields.getValue("last") as PortValue.Bits).bits.single())
         }
         if (!engine.readOutputPort(VALID_OUT).single()) return null
-        return Beat(data, keep, if (LAST_OUT in outputs) engine.readOutputPort(LAST_OUT).single() else true)
+        val user = if (hasUser) (fields.getValue("user") as PortValue.Bits).bits else NO_USER
+        return Beat(data, keep, if (LAST_OUT in outputs) engine.readOutputPort(LAST_OUT).single() else true, user)
     }
 
     private companion object {
@@ -235,7 +245,7 @@ private fun simulate(
                     "  Cycle: $cycle\n" +
                     "  Data:  ${layout.dataToHex(beat.data)}\n" +
                     "  Keep:  ${beatKeepToHex(beat.keep)}\n" +
-                    "  Last:  ${beat.last}"
+                    "  Last:  ${beat.last}" + userLine(beat)
             )
             inputIndex++
             offering = false
@@ -247,7 +257,7 @@ private fun simulate(
                     "  Cycle: $cycle\n" +
                     "  Data:  ${layout.dataToHex(outBeat.data)}\n" +
                     "  Keep:  ${beatKeepToHex(outBeat.keep)}\n" +
-                    "  Last:  ${outBeat.last}"
+                    "  Last:  ${outBeat.last}" + userLine(outBeat)
             )
             outputs.last() += outBeat
             if (outBeat.last) outputs += mutableListOf<Beat>()
@@ -284,7 +294,10 @@ private fun padOutputs(actual: List<Beat>, expectedCount: Int): List<Beat> {
     return padded.mapIndexed { i, beat -> if (i == padded.size - 1) beat.copy(last = true) else beat }
 }
 
-private fun checkPacket(layout: BeatLayout, packetIndex: Int, expected: List<Beat>, rawActual: List<Beat>): Boolean {
+private fun userLine(beat: Beat): String = if (beat.user.any { it }) "\n  User:  ${beatKeepToHex(beat.user)}" else ""
+
+/** With [checkUser], the first beat's tuser is checked too (the rest carry none). */
+private fun checkPacket(layout: BeatLayout, packetIndex: Int, expected: List<Beat>, rawActual: List<Beat>, checkUser: Boolean): Boolean {
     val actual = padOutputs(rawActual, expected.size)
 
     if (expected.size != actual.size) {
@@ -300,7 +313,8 @@ private fun checkPacket(layout: BeatLayout, packetIndex: Int, expected: List<Bea
     for (i in expected.indices) {
         val exp = expected[i]
         val act = actual[i]
-        val matches = exp.data == act.data && exp.keep == act.keep && exp.last == act.last
+        val userMatches = !checkUser || i != 0 || exp.user == act.user
+        val matches = exp.data == act.data && exp.keep == act.keep && exp.last == act.last && userMatches
 
         println("Packet $packetIndex Output $i")
 
@@ -312,7 +326,8 @@ private fun checkPacket(layout: BeatLayout, packetIndex: Int, expected: List<Bea
                     "  Expected keep: ${beatKeepToHex(exp.keep)}\n" +
                     "  Actual keep:   ${beatKeepToHex(act.keep)}\n" +
                     "  Expected last: ${exp.last}\n" +
-                    "  Actual last:   ${act.last}"
+                    "  Actual last:   ${act.last}" +
+                    (if (userMatches) "" else "\n  Expected user: ${beatKeepToHex(exp.user)}\n  Actual user:   ${beatKeepToHex(act.user)}")
             )
             success = false
         } else {
@@ -354,6 +369,7 @@ fun runSimKernelTest(
     backpressureSeed: Int? = null,
     preludes: List<File> = emptyList(),
     layout: BeatLayout = BeatLayout.NUMBER,
+    wholeFrames: Boolean = false,
 ): Boolean {
     if (inputs.size != expectedOutputs.size) {
         throw SimKernelTestException(
@@ -390,14 +406,26 @@ fun runSimKernelTest(
     println("  Module:    ${target.invocation.gaplFunctionName}")
     println("  Packets:   ${inputs.size}")
     println("  Engine:    ${if (oneEngine) "one, packets back to back" else "fresh per packet"}")
+    if (wholeFrames) println("  Frames:    whole, each payload inside Ethernet, IPv4 and UDP headers padded to beat 2, tuser on beat 0")
     if (backpressureSeed != null) println("  Traffic:   random input gaps and output back-pressure, seed $backpressureSeed")
     if (waveformPath != null) println("  Waveform:  ${waveformPath.path}")
 
-    val inputPackets = inputs.map { layout.beats(it) }
-    val expectedPackets = expectedOutputs.map { layout.beats(it) }
+    val ports = KernelPorts(target)
+    if (wholeFrames && (layout != BeatLayout.BUS || !ports.hasUser)) {
+        throw SimKernelTestException("whole frames are for a direct kernel, whose beat (the prelude's bus_beat) has user")
+    }
+
+    // With whole frames each vector is a payload, sent inside its headers with tuser on the first beat.
+    fun packet(hex: String): List<Beat> {
+        if (!wholeFrames) return layout.beats(hex)
+        val frame = UdpFrame.hex(hex)
+        val beats = layout.beats(frame)
+        return listOf(beats.first().copy(user = UdpFrame.tuser(frame.length / 2))) + beats.drop(1)
+    }
+    val inputPackets = inputs.map(::packet)
+    val expectedPackets = expectedOutputs.map(::packet)
 
     var allPassed = true
-    val ports = KernelPorts(target)
     if (backpressureSeed != null && !ports.acceptsBackpressure) {
         throw SimKernelTestException(
             "${target.invocation.gaplFunctionName} has no o\$\$ready, so it cannot take back-pressure - a kernel for the " +
@@ -427,7 +455,7 @@ fun runSimKernelTest(
 
     outputPackets.forEachIndexed { packetIndex, outputs ->
         println("Finished packet $packetIndex after ${outputs.size} output beat(s)")
-        if (!checkPacket(layout, packetIndex, expectedPackets[packetIndex], outputs)) {
+        if (!checkPacket(layout, packetIndex, expectedPackets[packetIndex], outputs, checkUser = wholeFrames)) {
             allPassed = false
         }
     }
@@ -495,11 +523,17 @@ class SimKernelTest : CliktCommand(name = "sim-kernel-test") {
             "kernels take them, instead of as 256-bit numbers whose first byte is most significant.",
     ).flag()
 
+    private val wholeFrames: Boolean by option(
+        "--whole-frames",
+        help = "Treat each -i / -o as a UDP payload and send the whole frame, headers and tuser included, as hw-test " +
+            "does (the payload padded to start at beat 2). Needs --bus-order and a kernel whose beat has user.",
+    ).flag()
+
     override fun run() {
         val passed = try {
             runSimKernelTest(
                 gaplFile, inputs, expectedOutputs, waveformPath, targetModule, maxIdleCycles, oneEngine, backpressureSeed,
-                preludes, if (busOrder) BeatLayout.BUS else BeatLayout.NUMBER,
+                preludes, if (busOrder) BeatLayout.BUS else BeatLayout.NUMBER, wholeFrames,
             )
         } catch (e: SimKernelTestException) {
             println("Error: ${e.message}")
