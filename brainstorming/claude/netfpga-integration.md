@@ -213,7 +213,7 @@ now, as long as each is tracked to be removed, so this version keeps stage 1's f
 4. MD5: the new lengths and checksum in the header, then the digest (an 80-byte frame).
 5. All four on the board. Then CMS and bloom (one result per packet).
 
-Step 1, done in simulation (2026-12-30):
+Step 1, done (2026-12-30; passthrough passed on the board the same day):
 - `packet_processor` (gapl_direct) is the kernel alone; `gapl_stream_wrapper.v` passes `tuser` both ways
   (`packet_in_axis_*` / `packet_out_axis_*`); the prelude's `bus_beat` has `user`, which `from_bus` drops and
   `to_bus` zeroes.
