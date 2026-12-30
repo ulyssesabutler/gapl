@@ -221,9 +221,9 @@ Step 1, done in simulation (2026-12-30):
   --whole-frames` (`UdpFrame`, pinned by `UdpFrameTest`) and `kernel_test -F` (`udp_frame`), byte-identical. The
   Vivado simulation (`run.py`) already sent whole frames.
 - `direct/passthrough` passes in simengine (per packet and one engine, back-pressure seeds 1 to 3) and Verilator
-  (seeds none, 1 to 3), with payloads of 1 to 100 bytes, so frames ending in short beats. Not yet run: the Vivado
-  simulation (`runSimulation`; Vivado on the development machine refuses to start), which is the first check of the
-  packaged core's new `tuser` ports.
+  (seeds none, 1 to 3), with payloads of 1 to 100 bytes, so frames ending in short beats, and in the Vivado
+  simulation of the whole switch (`runSimulation`, run on the FPGA machine), the first check of the packaged core's
+  new `tuser` ports.
 - Every other direct kernel still expects the body alone. They pass their simulations, which give them the body,
   but on the board they would see the headers and zero `tuser`, so the output queues would drop everything:
   `makeSynthShell` refuses to build one (`-PallowBodyOnlyKernel=true` overrides) until step 3 ports it.
