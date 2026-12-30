@@ -236,7 +236,7 @@ Step 1, done (2026-12-30; passthrough passed on the board the same day):
   but on the board they would see the headers and zero `tuser`, so the output queues would drop everything:
   `makeSynthShell` refuses to build one (`-PallowBodyOnlyKernel=true` overrides) until step 3 ports it.
 
-Step 2, done in simulation (2026-12-30): `netfpga/kernels/prelude/frame.gapl`.
+Step 2, done (2026-12-30; the view-based passthrough passed on the board the same day): `netfpga/kernels/prelude/frame.gapl`.
 - `udp_frame of axi_beat seq { h0: frame_beat0; h1: frame_beat1; body: stream(axi_beat) }`, every field of both
   header beats named, `tuser` split into length, source and destination on h0.
 - A kernel's ports are `infinite(bus_frame)`, the same frame over `bus_beat` with the base itself as the header
