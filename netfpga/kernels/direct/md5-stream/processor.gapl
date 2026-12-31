@@ -14,9 +14,14 @@
  * its tests put them. On the bus a partial beat's bytes come first, so from_bus already puts them at the top, which
  * is where the wrapper puts them too: on hardware, the original's realign would move them off the top.
  *
- * Simulation only: not yet tried in gapl_direct, 2e's shell for direct kernels
- * (brainstorming/claude/netfpga-integration.md). Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/md5-stream`, with
- * and without -PsimKernelOneEngine=true, against the original's test.properties.
+ * Whole frames (2e, stage 2; brainstorming/claude/netfpga-integration.md): each frame's payload is replaced by its
+ * 16-byte digest, so every frame leaves 80 bytes long. The output length is known before the payload arrives, so the
+ * header beats are rewritten as they pass (the prelude's frame_beat0_for_payload / frame_beat1_for_payload: lengths,
+ * IPv4 checksum, tuser) and the digest follows as a one-beat payload. Its vectors are the original's digests without
+ * the 16 zero bytes the original's 32-byte result beat carried. Besides the section headed "NETFPGA PACKET BODY
+ * PROCESSOR", one port is renamed (popcount32_step's). Checked by
+ * `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/md5-stream` (with and without
+ * -PsimKernelOneEngine=true), by `runKernelTest` (Verilator) and by `runSimulation` (the whole switch in Vivado).
  */
 
 interface word wire[32]
@@ -31,8 +36,8 @@ interface md5_state {
 
 /* NETFPGA PACKET BODY PROCESSOR - STREAMING MD5 */
 
-// axi_beat, bus_beat, from_bus and to_bus come from the prelude, netfpga/kernels/prelude/beat.gapl.
-// Only a packet's last beat's keep is read.
+// axi_beat, udp_frame, bus_frame and the conversions come from the prelude, netfpga/kernels/prelude/.
+// Only a payload's last beat's keep is read.
 
 // What a packet's fold carries: the running MD5 state, a beat waiting for its pair, whether one is, the length of
 // the beats before the last in bits, and the last beat.
@@ -107,8 +112,11 @@ function md5_finish() s: md5_fold_state => o: axi_beat {
 
     needs_length, state_one, state_two => if_else(md5_state) => md5_hash_output_from_state() => o.data[128:255];
     literal(128, 0) => o.data[0:127];
+    // The digest's 16 bytes only: the upper half, whose keep bits are the upper 16 (from_bus reversed them).
     literal(1, 1) => vector_to_wire() => declare one: wire;
-    one => replicate(wire, 32) => o.keep;
+    one => replicate(wire, 16) => o.keep[16:31];
+    literal(1, 0) => vector_to_wire() => declare zero: wire;
+    zero => replicate(wire, 16) => o.keep[0:15];
     literal(128, 0) => o.user;
 }
 
@@ -117,12 +125,18 @@ function md5_finish() s: md5_fold_state => o: axi_beat {
     i, md5_fold_seed()@ready_valid => fold_with_last(axi_beat, md5_fold_state, md5_fold_step()) => o;
 }
 
-// Every packet's fold, then its digest beat.
-@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(bus_beat) {
-    i => map(infinite(stream(bus_beat)), axi_beat, from_bus())
-      => map_lifecycles(infinite(stream(axi_beat)), per_packet())
-      => map(infinite(md5_fold_state), axi_beat, md5_finish())
-      => map(infinite(axi_beat), bus_beat, to_bus())
+// The headers rewritten for a 16-byte payload; the payload folded, and its digest as a one-beat payload.
+@ready_valid function md5_stage(I: datatype stage of udp_frame, O: datatype stage of udp_frame) i: I => o: O {
+    if (I == frame_beat0) { i => frame_beat0_for_payload(16)@ready_valid => o; }
+    else if (I == frame_beat1) { i => frame_beat1_for_payload(16)@ready_valid => o; }
+    else { i => per_packet() => md5_finish()@ready_valid => to_stream(axi_beat) => o; }
+}
+
+// Every frame, whole: the prelude's frame (netfpga/kernels/prelude/frame.gapl).
+@ready_valid function packet_body_processor() i: infinite(bus_frame) => o: infinite(bus_frame) {
+    i => frames_from_bus()
+      => map_stages(infinite(udp_frame), infinite(udp_frame), { I, O -> md5_stage(I, O) })
+      => frames_to_bus()
       => o;
 }
 
@@ -140,9 +154,11 @@ function popcount32() i: boolean[32] => o: wire[6]
     i, zero6 => combinational_vector_fold(boolean, wire[6], 32, popcount32_step) => o;
 }
 
-function popcount32_step() bit: boolean, acc: wire[6] => o: wire[6]
+// The original names its first port `bit`, a SystemVerilog keyword, which the compiler writes out as is and Verilator
+// rejects. Renamed here until the compiler escapes keywords.
+function popcount32_step() flag: boolean, acc: wire[6] => o: wire[6]
 {
-    bit => boolean_to_int(6) => declare bit_val: wire[6];
+    flag => boolean_to_int(6) => declare bit_val: wire[6];
     bit_val, acc => add(6) => o;
 }
 

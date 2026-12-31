@@ -125,3 +125,43 @@ function ipv4_checksum_update() checksum: wire[16], old_value: wire[16], new_val
     not_checksum, not_old => ones_complement_add() => declare partial: wire[16];
     partial, new_value => ones_complement_add() => bitwise_not(16) => o;
 }
+
+// The header beats of a frame whose payload is now `payload` bytes, for a kernel whose output length does not depend
+// on its input (one result per frame): the IPv4 total length (20 + 8 + 22 of padding + the payload), the checksum
+// updated to match, the UDP length (8 + 22 + the payload) and checksum (0: none, which IPv4 allows), and tuser's length
+// (64 + the payload). Every other field passes through. The output length is known before the payload arrives, so
+// the headers leave as they come.
+function frame_beat0_for_payload(payload: integer) i: frame_beat0 => o: frame_beat0 {
+    i.dst_mac => o.dst_mac;
+    i.src_mac => o.src_mac;
+    i.ethertype => o.ethertype;
+    i.version_ihl => o.version_ihl;
+    i.dscp_ecn => o.dscp_ecn;
+    i.identification => o.identification;
+    i.flags_fragment => o.flags_fragment;
+    i.ttl => o.ttl;
+    i.protocol => o.protocol;
+    i.src_ip => o.src_ip;
+    i.dst_ip_high => o.dst_ip_high;
+    i.keep => o.keep;
+    i.meta_source => o.meta_source;
+    i.meta_destination => o.meta_destination;
+    i.meta_rest => o.meta_rest;
+
+    literal(16, 50 + payload) => declare total_length: wire[16];
+    total_length => o.total_length;
+    i.header_checksum, i.total_length, total_length => ipv4_checksum_update() => o.header_checksum;
+    literal(16, 64 + payload) => o.meta_length;
+}
+
+function frame_beat1_for_payload(payload: integer) i: frame_beat1 => o: frame_beat1 {
+    i.dst_ip_low => o.dst_ip_low;
+    i.src_port => o.src_port;
+    i.dst_port => o.dst_port;
+    i.padding => o.padding;
+    i.keep => o.keep;
+    i.user => o.user;
+
+    literal(16, 30 + payload) => o.udp_length;
+    literal(16, 0) => o.udp_checksum;
+}

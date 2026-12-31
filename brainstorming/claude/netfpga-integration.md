@@ -280,6 +280,22 @@ collapse-xor pass is badly wrong about it.
   reported cycle's paths only, and stops a path walk at a repeated node (a loop between whole nodes that no single
   bit follows sent it round forever). Verilog unchanged. The build does not ask for the report.
 
+Step 4, done in simulation (2026-12-31): `md5-stream` takes whole frames and gives back its payload's digest.
+- Every output frame is 80 bytes (a 16-byte payload). The length does not depend on the input, so the headers are
+  rewritten as they pass: `frame_beat0_for_payload` / `frame_beat1_for_payload` (prelude) set the IPv4 total length
+  and update the checksum from the old one, set the UDP length and a zero UDP checksum, and set `tuser`'s length.
+  For CMS and bloom too. The payload is the old fold, then `md5_finish` (its keep now 16 bytes), as a one-beat
+  stream (`to_stream`).
+- The vectors are the original's digests without its 16 zero bytes (checked against `hashlib`); in
+  `ValidationTest` md5-stream moved from the rewrites to the applications with their own vectors.
+- `popcount32_step`'s port `bit`, a SystemVerilog keyword the compiler writes out as is, is renamed so Verilator
+  takes it. *TODO:* the compiler should escape Verilog keywords.
+- simengine, and Verilator under back-pressure: `unretimed` (one-cycle MD5, simulation only) 18 beats in 18
+  cycles; `retimed` (new, 7.5 ns as aes-ctr) 740 cycles. The fold's step is a loop through a whole MD5 block, which
+  island retiming stalls each beat for, so it runs at roughly one beat per 40 cycles: MD5's known throughput cliff
+  (aspirational ISSUE 9), correct but slow.
+- Not ported: `md5` (per beat) and `md5-stream-simple`; still body-only.
+
 **Done when** the hook is gone and passthrough, crc32, aes-ctr and MD5 pass on the board as whole frames.
 
 **Deferred: the cross-island timing gap** (found by stage 1's first build, `direct/aes-ctr/retimed`, which missed 10
