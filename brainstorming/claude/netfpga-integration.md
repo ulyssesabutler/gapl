@@ -280,7 +280,7 @@ collapse-xor pass is badly wrong about it.
   reported cycle's paths only, and stops a path walk at a repeated node (a loop between whole nodes that no single
   bit follows sent it round forever). Verilog unchanged. The build does not ask for the report.
 
-Step 4, done in simulation (2026-12-31): `md5-stream` takes whole frames and gives back its payload's digest.
+Step 4, done (2026-12-31; `retimed` passed on the board the same day): `md5-stream` takes whole frames and gives back its payload's digest.
 - Every output frame is 80 bytes (a 16-byte payload). The length does not depend on the input, so the headers are
   rewritten as they pass: `frame_beat0_for_payload` / `frame_beat1_for_payload` (prelude) set the IPv4 total length
   and update the checksum from the old one, set the UDP length and a zero UDP checksum, and set `tuser`'s length.
