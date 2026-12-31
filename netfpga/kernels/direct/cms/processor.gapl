@@ -5,9 +5,11 @@
  * kernel between packets. Here the per-packet state is a scan, reset at each packet's first beat by the scan
  * itself, and valid/last ride the channel. Everything below "COUNT MIN SKETCH BODY" is the original, verbatim.
  *
- * Simulation only: not yet tried in gapl_direct, 2e's shell for direct kernels
- * (brainstorming/claude/netfpga-integration.md). Checked by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/cms`, with and
- * without -PsimKernelOneEngine=true, against the original's test.properties.
+ * Whole frames (2e, stage 2; brainstorming/claude/netfpga-integration.md): the two header beats pass through
+ * unchanged and the scan runs on the payload, from an empty sketch per frame; the length does not change. Checked against
+ * the original's vectors, as payloads, by `./gradlew :netfpga:runSimKernelTest -PprogramName=direct/cms` (with and
+ * without -PsimKernelOneEngine=true), by `runKernelTest` (Verilator) and by `runSimulation` (the whole switch in
+ * Vivado).
  */
 
 interface word wire[32]
@@ -22,20 +24,32 @@ interface md5_state {
 
 /* NETFPGA PACKET BODY PROCESSOR */
 
-// axi_beat, bus_beat, from_bus and to_bus come from the prelude, netfpga/kernels/prelude/beat.gapl.
+// axi_beat, udp_frame, bus_frame and the conversions come from the prelude, netfpga/kernels/prelude/.
 
-// One beat of a packet: fold it into the sketch and emit the sketch so far. Nothing here is about time.
-function cms_step() b: last(axi_beat), s: sketch4(16) => o: axi_beat, next: sketch4(16) {
-    b.value.data, s
-        => declare updater: count_min_update_sketch4(
-            wire[256],
-            16,
-            count_min_int_hash0,
-            count_min_int_hash1,
-            count_min_int_hash2,
-            count_min_int_hash3,
-        )
-        => declare new_sketch: sketch4(16);
+// A beat's four sketch indices, one per hash, computed ahead of the scan: hashing is most of the work (each hash is
+// an MD5 round) and depends on the beat alone, so outside the scan's loop retiming can pipeline it freely. Inside,
+// it would stall every beat for the whole hash's latency. keep rides along; the data is not needed after.
+interface cms_indexed {
+    index: sketch_column_index[4];
+    keep: boolean[32];
+}
+
+function cms_hash() b: axi_beat => o: cms_indexed {
+    b.data => count_min_int_hash0() => o.index[0];
+    b.data => count_min_int_hash1() => o.index[1];
+    b.data => count_min_int_hash2() => o.index[2];
+    b.data => count_min_int_hash3() => o.index[3];
+    b.keep => o.keep;
+}
+
+// One beat of a packet: add it to the sketch (count_min_update_sketch4 without its hashing) and emit the sketch so
+// far.
+function cms_step() b: last(cms_indexed), s: sketch4(16) => o: axi_beat, next: sketch4(16) {
+    declare new_sketch: sketch4(16);
+    b.value.index[0], s[0] => count_min_increment_sketch_column(16) => new_sketch[0];
+    b.value.index[1], s[1] => count_min_increment_sketch_column(16) => new_sketch[1];
+    b.value.index[2], s[2] => count_min_increment_sketch_column(16) => new_sketch[2];
+    b.value.index[3], s[3] => count_min_increment_sketch_column(16) => new_sketch[3];
 
     new_sketch => next;
 
@@ -45,19 +59,38 @@ function cms_step() b: last(axi_beat), s: sketch4(16) => o: axi_beat, next: sket
         => o.data;
 
     b.value.keep => o.keep;
-    b.value.user => o.user;
+    // tuser means something on a frame's first beat only, a header beat.
+    literal(128, 0) => o.user;
 }
 
-// One packet: a scan over its beats, seeded with an empty sketch. The sketch at the packet's end is not needed.
+// One packet: its beats hashed, then a scan over them, seeded with an empty sketch. The sketch at the packet's end is
+// not needed.
 @ready_valid function per_packet() i: stream(axi_beat) => o: stream(axi_beat) {
-    i, zeros(sketch4(16))@ready_valid => scan(axi_beat, sketch4(16), axi_beat, cms_step()) => o, discard(sketch4(16));
+    // The buffer is a register between the hash's pipeline and the scan's step: islands are retimed as if their inputs
+    // came from registers, so without it the hash's last stage and the step would be one path nothing times.
+    i => map(stream(axi_beat), cms_indexed, cms_hash()) => buffer(stream(cms_indexed), 1)
+      => declare indexed: stream(cms_indexed);
+    indexed, zeros(sketch4(16))@ready_valid => scan(cms_indexed, sketch4(16), axi_beat, cms_step()) => o, discard(sketch4(16));
 }
 
-// Every packet, each from an empty sketch.
-@ready_valid function packet_body_processor() i: infinite(stream(bus_beat)) => o: infinite(stream(bus_beat)) {
-    i => map(infinite(stream(bus_beat)), axi_beat, from_bus())
-      => map_lifecycles(infinite(stream(axi_beat)), per_packet())
-      => map(infinite(stream(axi_beat)), bus_beat, to_bus())
+// The headers unchanged, each payload scanned from an empty sketch.
+//
+// Each header stage holds up to 64 beats in a RAM buffer. map_stages hands a stage's output on only while its output
+// side is on that stage, so a header waits for the previous frame's payload to leave the hash pipeline (about 40
+// cycles retimed), and without room for the frames behind it the pipeline runs empty between them: retimed, 3 frames
+// of 10 beats took 127 cycles unbuffered, 85 with one-item buffers (one frame ahead), 49 with these (the pipeline's
+// latency and no more). A frame is at least 3 beats, so 64 covers the pipeline. map_stages could buffer for itself;
+// brainstorming/claude/netfpga-integration.md, stage 2.
+@ready_valid function cms_stage(I: datatype stage of udp_frame, O: datatype stage of udp_frame) i: I => o: O {
+    if (I == stream(axi_beat)) { i => per_packet() => o; }
+    else { i => buffer_ram(I, 64) => o; }
+}
+
+// Every frame, whole: the prelude's frame (netfpga/kernels/prelude/frame.gapl).
+@ready_valid function packet_body_processor() i: infinite(bus_frame) => o: infinite(bus_frame) {
+    i => frames_from_bus()
+      => map_stages(infinite(udp_frame), infinite(udp_frame), { I, O -> cms_stage(I, O) })
+      => frames_to_bus()
       => o;
 }
 

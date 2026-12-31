@@ -258,7 +258,9 @@ Step 3 (2026-12-30): crc32 and aes-ctr take whole frames. aes-ctr (`retimed`) pa
 crc32 missed timing badly on the board (wns -7.198 ns, tns -1098, so about a 17 ns path at a 10 ns clock;
 variation not recorded, presumably `collapse-xor`) and has not been tested otherwise. It may predate stage 2: no
 crc32 bitstream had been timed before. Not investigated yet; the model predicts 2.6 ns, so the model or the
-collapse-xor pass is badly wrong about it.
+collapse-xor pass is badly wrong about it. Deferred by the author (2026-12-31), to come back to: an accurate timing
+model is not pressing. The routed report from the failed build (`netfpga/build/reports/direct/crc32/<variation>/` on
+the FPGA machine) should show the path.
 - Each is `frames_from_bus => map_stages(..., stage) => frames_to_bus`, the stage function running the old
   pipeline on the body and passing the header stages through. `test.properties` adds `wholeFrames=true`; the
   vectors stay the originals' payloads (`ValidationTest` now compares the vectors, not the whole file).
@@ -295,6 +297,19 @@ Step 4, done (2026-12-31; `retimed` passed on the board the same day): `md5-stre
   island retiming stalls each beat for, so it runs at roughly one beat per 40 cycles: MD5's known throughput cliff
   (aspirational ISSUE 9), correct but slow.
 - Not ported: `md5` (per beat) and `md5-stream-simple`; still body-only.
+
+Step 5, CMS and bloom, done in simulation (2026-12-31). Both are per-beat scans that keep the length (one output beat
+per input beat: the sketch so far, or whether the item was already present), not one result per packet as this plan
+first said, so they port as aes-ctr did: headers through, the scan on the payload, the original's vectors.
+- Each hashes its beat with MD5 rounds, about 185 ns unretimed, inside the scan's step: a loop, which island
+  retiming would stall every beat for. The hashing now runs in a `map` ahead of the scan (`cms_hash`,
+  `bloom_hash`, from the originals' own functions) and the step only updates the sketch or filter (0.8 and 4.3 ns).
+  A one-item `buffer` between them registers the path from the hash's last stage into the step.
+- `retimed` variations (new, 7.5 ns). The `map_stages` stall is worse here: the hash pipeline is about 40 cycles,
+  so 3 frames of 10 beats took 127 cycles, 85 with one-item header buffers (only one frame can get ahead), and 49
+  with 64-deep `buffer_ram`s on the header stages, the pipeline's latency and no more. The TODO above, for
+  `map_stages` to buffer for itself, would size this from the latency.
+- simengine, and Verilator: `retimed` under seeds none and 1 to 3, `unretimed` (simulation only) none and 1.
 
 **Done when** the hook is gone and passthrough, crc32, aes-ctr and MD5 pass on the board as whole frames.
 
