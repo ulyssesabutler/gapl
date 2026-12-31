@@ -254,7 +254,11 @@ Step 2, done (2026-12-30; the view-based passthrough passed on the board the sam
 - `axi_beat` has `user`, so each body-only kernel's beat function passes it on (`md5-stream`'s result beat, built
   from state alone, gives zero).
 
-Step 3, done in simulation (2026-12-30): crc32 and aes-ctr take whole frames.
+Step 3 (2026-12-30): crc32 and aes-ctr take whole frames. aes-ctr (`retimed`) passed on the board (2026-12-31).
+crc32 missed timing badly on the board (wns -7.198 ns, tns -1098, so about a 17 ns path at a 10 ns clock;
+variation not recorded, presumably `collapse-xor`) and has not been tested otherwise. It may predate stage 2: no
+crc32 bitstream had been timed before. Not investigated yet; the model predicts 2.6 ns, so the model or the
+collapse-xor pass is badly wrong about it.
 - Each is `frames_from_bus => map_stages(..., stage) => frames_to_bus`, the stage function running the old
   pipeline on the body and passing the header stages through. `test.properties` adds `wholeFrames=true`; the
   vectors stay the originals' payloads (`ValidationTest` now compares the vectors, not the whole file).
