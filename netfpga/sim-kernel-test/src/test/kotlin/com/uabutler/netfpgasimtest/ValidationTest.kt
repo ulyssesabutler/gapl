@@ -43,7 +43,7 @@ class ValidationTest {
 
     // Applications written with layer 2 from the start, checked against reference vectors computed outside GAPL; and
     // md5-stream, whose whole-frame output is its digest alone, not the original's 32-byte beat (the same digests).
-    private val newApplications = listOf("direct/aes-ctr", "direct/passthrough", "direct/md5-stream")
+    private val newApplications = listOf("direct/aes-ctr", "direct/passthrough", "direct/md5-stream", "direct/md5-stream-lanes")
 
     private val backpressureSeeds = listOf(1, 2, 3)
 

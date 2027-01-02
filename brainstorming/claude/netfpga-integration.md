@@ -330,6 +330,19 @@ These are new applications, not ports; each picked for what it proves:
   `map_channels` / lane sharing and `buffer_ram` on the board, and it is the first application whose throughput is
   worth measuring at line rate, which needs the traffic generator at rate rather than `hw-test`'s one packet at a
   time.
+  - Started as `direct/md5-stream-lanes` (2027-01-02), md5-stream with its payloads over 4 lanes, in simulation.
+    `retimed` keeps one `md5_fold_step` for all four, so lane sharing works with the loop nested (the lane is
+    `buffer_ram` then `per_packet`, which holds the `fold_with_last`). md5-stream's vectors, in Verilator: 740
+    cycles for md5-stream, 219 here; each frame still takes a beat per ~41 cycles, but up to four go at once.
+  - The lane buffers are what make it overlap. Without them it took 443 cycles: `split_lifecycles` holds the input
+    until the current lane has taken a whole payload, and a lane takes a beat only on its turn, so one long payload
+    held every frame behind it. With a 64-beat `buffer_ram` per lane (more than a full-size frame), the input is
+    taken a beat per cycle.
+  - The header stages use 64-deep `buffer_ram`s too, as CMS and bloom do, for the `map_stages` stall.
+  - The step's slots are mostly idle: its period is max(c, L + 1) = 41, so 4 lanes use 4 of every 41 cycles. More
+    lanes cost a buffer and a fold state each and no more step; 4 is for the first board run.
+  - simengine, and Verilator: `retimed` under seeds none and 1 to 3, `unretimed` none and 1. Not yet on the board,
+    and `hw-test` sends one packet at a time, so the board run checks correctness, not the gain.
 - **An L4 load balancer** (applications.md #4): rewrite the destination IP and port from a hash of the 5-tuple, and
   patch the IPv4 checksum incrementally. Header-only and length-preserving, so it exercises the `seq` header path
   without a payload kernel.
